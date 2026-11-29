@@ -141,10 +141,12 @@ mod tests {
         let mut r = GovernanceRecord {
             record_id: "rec-1".to_string(),
             trace_id: None,
+            span: Default::default(),
             surface_id: "surf-1".to_string(),
             surface_name: None,
             caller_identity_hash: None,
             caller_identity_kind: None,
+            caller_identity_verified: None,
             principal_key: None,
             attribution: Default::default(),
             timestamp: "2026-08-12T00:00:00Z".to_string(),

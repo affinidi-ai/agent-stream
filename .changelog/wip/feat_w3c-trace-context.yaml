@@ -1,0 +1,258 @@
+branch: feat/w3c-trace-context
+changes:
+  added:
+    - timestamp: '2026-11-20T14:20:00.000Z'
+      title: Continue the trace of a W3C traceparent header on Surface requests
+      description: >-
+        A request to a Surface that carries a valid W3C Trace Context `traceparent` header now
+        continues that trace: its trace id becomes the request's `trace_id`, and its span is
+        kept as the request's parent span. Versions `01` to `fe` are read forward-compatibly;
+        version `ff`, upper-case digits and all-zero ids are invalid. An invalid header is
+        treated as absent and no part of it is recorded or logged.
+    - timestamp: '2026-11-20T14:40:00.000Z'
+      title: Prefer X-Gateway-Trace-Id when it disagrees with traceparent
+      description: >-
+        When a request carries a valid `traceparent` and a valid `X-Gateway-Trace-Id` that name
+        different traces, the request continues the `X-Gateway-Trace-Id` trace, takes no parent
+        span from the `traceparent`, and Agent Stream logs one warning naming the two trace
+        ids, so a mismatch between the two headers is visible to the operator. The warning is
+        logged at most once every 10 seconds and counts the disagreeing requests it stands for,
+        so a caller cannot flood the log with it.
+    - timestamp: '2026-11-23T16:00:00.000Z'
+      title: Add the request's span ids to pipe.error and pipe.executed events
+      description: >-
+        `pipe.error` and `pipe.executed` events now carry `span_id`, `parent_span_id` and
+        `trace_source` beside `trace_id`, and offer them as the template values `TRACE_ID`,
+        `SPAN_ID`, `PARENT_SPAN_ID` and `TRACE_SOURCE` (`TRACE_ID` is new on `pipe.error`), so a
+        refusal or an answer can be placed in the caller's trace. Each is absent when unknown.
+    - timestamp: '2026-11-23T16:30:00.000Z'
+      title: Record the request's span ids on Governance Records
+      description: >-
+        A Governance Record of a request now carries `span_id`, `parent_span_id` and
+        `trace_source` beside its `trace_id`, inside the hashed and signed record. Records
+        written before keep their content hash and still verify. A binary older than this
+        release cannot verify a record that carries the new fields, so a rollback reports a
+        broken chain for records written after the upgrade.
+    - timestamp: '2026-11-23T17:30:00.000Z'
+      title: Add the request's span ids to policy decisions
+      description: >-
+        A policy decision under the request's trace id now carries `span_id`, `parent_span_id`
+        and `trace_source` in its `policy_audit` log event and in its audit-log record, and the
+        OpenTelemetry log export keeps span ids whole instead of redacting their digit runs. A
+        decision under another trace id carries no span of the request.
+    - timestamp: '2026-11-23T19:00:00.000Z'
+      title: Say on Governance Records whether the caller was verified
+      description: >-
+        A Governance Record now carries `caller_identity_verified` beside
+        `caller_identity_kind`: true when a JWT claim, an mTLS certificate field or an API key's
+        name named the caller, false when a request header or body field did, so a reader can
+        tell a verified caller from a claimed one. It is absent when no caller is named, and
+        records written before keep their content hash.
+    - timestamp: '2026-11-23T19:30:00.000Z'
+      title: Name the caller on pipe.error events
+      description: >-
+        A `pipe.error` event now names the request's caller as its Governance Record does:
+        `caller_identity_hash`, `caller_identity_kind` and `caller_identity_verified`, with
+        `member_id`, `caller_auth_method` and `principal_key`, so refusals can be counted per
+        caller and a claimed caller told apart from a verified one. No raw key name or header
+        value is sent.
+    - timestamp: '2026-11-23T20:00:00.000Z'
+      title: Connect a Kafka stream over TLS with Agent Gateway's security_protocol setting
+      description: >-
+        A Kafka stream now takes `security_protocol` (`plaintext`, `ssl`, `sasl_plaintext` or
+        `sasl_ssl`), as Agent Gateway does, so it can reach a broker that requires TLS. `ssl`
+        and `sasl_ssl` always verify the brokers' certificates and host names against the
+        system CA store; a save that names an unknown protocol or any TLS or certificate
+        setting is refused with `400`, naming the setting and its allowed values but never the
+        value sent. Without `security_protocol`, `auth_type` decides as before.
+    - timestamp: '2026-11-23T20:30:00.000Z'
+      title: Authenticate a Kafka stream with SASL SCRAM-SHA-256 or SCRAM-SHA-512
+      description: >-
+        A Kafka stream now takes `sasl_mechanism` (`PLAIN`, `SCRAM-SHA-256` or
+        `SCRAM-SHA-512`), as Agent Gateway does, so it can reach Amazon MSK and other
+        SASL/SCRAM brokers. A SASL protocol needs a mechanism, a `sasl_username` and the
+        password as a `sasl_password_secret_id` reference; a literal or `${VARIABLE}` password
+        is refused at save without repeating it, and an older `auth_type = "sasl"`
+        configuration without a password is refused. The resolved password never reaches a
+        log, an answer or an error.
+    - timestamp: '2026-11-24T09:00:00.000Z'
+      title: Choose the Kafka security protocol and SASL mechanism in the dashboard
+      description: >-
+        The Stream integration form now offers a Kafka stream's Security Protocol
+        (`plaintext`, `ssl`, `sasl_plaintext`, `sasl_ssl`) and, for a SASL protocol, its SASL
+        Mechanism (`PLAIN`, `SCRAM-SHA-256`, `SCRAM-SHA-512`), with the password only as a
+        secret from the secrets store, required on create. Editing keeps a saved protocol and
+        mechanism, and an integration saved with only `auth_type` opens with the protocol it
+        connects with.
+    - timestamp: '2026-11-24T12:00:00.000Z'
+      title: Give each integration event an id and the time it occurred
+      description: >-
+        `pipe.executed`, `pipe.error`, budget, usage-alert and drift events now carry
+        `event_id`, a random UUID, and `occurred_at`, the time the event was created, in
+        `NEW_STATE` and as the template values `EVENT_ID` and `OCCURRED_AT`; audit records
+        forwarded to integrations get both as template values, `OCCURRED_AT` being the
+        record's time. Every destination and every retry of one event sends the same two
+        values, so a consumer can count a retried delivery once and place it at the time it
+        happened. A Surface integration mapping's `variables` cannot replace `EVENT_ID` or
+        `OCCURRED_AT`: such a variable is ignored with a warning.
+    - timestamp: '2026-11-24T19:00:00.000Z'
+      title: Offer EVENT_ID and OCCURRED_AT to integrations of every category
+      description: >-
+        `EVENT_ID` and `OCCURRED_AT` are now general runtime variables, so a template of any
+        integration category, such as a user, gateway or Connection Point integration, can be
+        saved with them and renders them; before, only Surface, drift and audit templates could
+        use them. The dashboard's Email and Slack samples show the time as `${OCCURRED_AT}`
+        instead of the deprecated `${TIMESTAMP}`, so a new integration draws no startup warning.
+    - timestamp: '2026-11-24T17:00:00.000Z'
+      title: Bound each integration delivery to 120 seconds
+      description: >-
+        One delivery of an event to an integration now stops after 120 seconds, its attempts
+        and the waits between them included: an attempt still running then is cut off, and no
+        retry starts a wait that would end after it. Before, slow attempts and their retries
+        could hold a delivery for several minutes.
+    - timestamp: '2026-11-24T17:30:00.000Z'
+      title: Count integration event deliveries and skipped events
+      description: >-
+        The new Prometheus counter `agent_stream_integration_events_total` counts what became
+        of each event for each integration: `delivered`, `failed` (`retries_exhausted`,
+        `deadline_exceeded`, `not_retryable`) or, for a Surface event a mapped integration
+        did not receive, `skipped` (`inactive`, `integration_not_found`,
+        `storage_unavailable`, `unknown_type`). `event_type` is the name selected in an
+        integration mapping, or `other`; no label carries the Surface, caller, member, team,
+        tenant, trace id or error text. A lost event was only a log line before. A skipped
+        Surface event now logs one warning naming the integration, the event type and the
+        reason; an inactive integration logged two before.
+    - timestamp: '2026-11-24T21:00:00.000Z'
+      title: Store an event id in every audit log row
+      description: >-
+        Every row written to the audit log (policy decisions, audit-control changes, VP
+        injections, credential delegation) now stores `event_id`, a random UUID minted when the
+        row is created. The audit APIs answer it, and a Governance Audit integration sends it
+        as `EVENT_ID`, at the top level of a webhook or stream delivery and inside the embedded
+        record, so every integration, every retry and any later delivery of one row carry the
+        same id. Rows written before keep no id: they are answered and delivered without one.
+  changed:
+    - timestamp: '2026-11-23T14:30:00.000Z'
+      title: Ignore a traceparent or X-Gateway-Trace-Id header sent more than once
+      description: >-
+        A Surface request that carries `traceparent` more than once is now treated as carrying
+        none, and so is one that carries `X-Gateway-Trace-Id` more than once. Before, the first
+        value was continued, so a request could name two traces and records could follow either.
+        None of the repeated values is used or written to a record or a log; without a usable
+        other header the request starts a new trace, as W3C Trace Context requires.
+    - timestamp: '2026-11-23T21:00:00.000Z'
+      title: Accept a Kafka broker on any address, as Agent Gateway does
+      description: >-
+        A Kafka stream's `brokers` are no longer held to the strict outbound policy: a broker on
+        a private, loopback or link-local address is saved, tested and delivered to, so a
+        stream can reach a Kafka on the appliance's own network, as Agent Gateway's can. The
+        list is still checked for its shape. Email, Redis, Pulsar, webhook, Slack and Langfuse
+        destinations keep their address checks unchanged. Anyone holding the
+        `integrations.edit` permission can set the brokers, including a tenant-scoped access
+        token within its own tenant, and a connection test dials the address they name.
+  fixed:
+    - timestamp: '2026-11-24T19:30:00.000Z'
+      title: Fill a Connection Point message's DATE, TIME and DATETIME from its receipt
+      description: >-
+        A Connection Point message's `DATE`, `TIME` and `DATETIME` template values were the
+        time its delivery was built, so they could differ from `OCCURRED_AT`, `RECEIVED_AT`
+        and `TIMESTAMP`. All of them are now the instant the message was received, in UTC.
+    - timestamp: '2026-11-24T16:30:00.000Z'
+      title: Retry Kafka deliveries on retriable broker errors
+      description: >-
+        A Kafka delivery that failed with a timed-out message, a full queue, brokers that were
+        down or a leader or replicas that were not available was tried once, since its error
+        text did not match the retry's words. These errors, read from librdkafka's error
+        code, are now retried; authentication, authorisation, an unknown topic and a message
+        that is too large are still tried once.
+    - timestamp: '2026-11-24T16:00:00.000Z'
+      title: Retry integration deliveries on any transient failure
+      description: >-
+        A delivery was retried only when its error text held `timeout`, `connection` or
+        `network`, so a `503` or `429` from a webhook, Slack or Langfuse, or a timed-out
+        request, was tried once and lost. Each publisher now marks a failure transient or
+        permanent: a lost or refused connection, a timeout and the answers `408`, `425`,
+        `429`, `500`, `502`, `503` and `504` are retried, honouring a `Retry-After` of whole
+        seconds up to 16 seconds; authentication and other request errors, configuration
+        errors, refused destinations and secrets that cannot be resolved are tried once. A
+        destination whose address is refused when the connection is made, such as a host
+        that rebinds to a private address, is tried once too, never dialled, and so is a
+        webhook, Slack or Langfuse destination whose TLS certificate fails verification. A
+        secrets-store error is no longer retried.
+    - timestamp: '2026-11-24T15:00:00.000Z'
+      title: Send pipe.executed without holding the response
+      description: >-
+        A buffered Surface response and a Sandbox run waited for their `pipe.executed`
+        deliveries, retries included, before answering, so a slow or failing integration
+        delayed the caller. The event is now delivered in a background task, as a streamed
+        response's already was, and the response no longer waits for it.
+    - timestamp: '2026-11-20T15:20:00.000Z'
+      title: Return the request trace id on a response cache hit
+      description: >-
+        A response served from the response cache returned a fresh id in
+        `x-agent-stream-trace-id`, and recorded that id in the Surface's execution metrics, so
+        a cached answer could not be matched to the request's other records. A cache hit now
+        carries the request's own trace id, as every other response does.
+    - timestamp: '2026-11-20T15:40:00.000Z'
+      title: Mint fallback trace ids as 32 lowercase hexadecimal digits
+      description: >-
+        An execution that runs outside a request, and a streamed response without a request
+        trace id, minted a trace id as `pipe-<uuid>` or as a hyphenated UUID. Both now mint 32
+        lowercase hexadecimal digits, so every `trace_id` Agent Stream writes has one form. Such
+        an execution also logged one minted id and recorded another; it now mints one id once and
+        uses it in its log lines and its execution record.
+  removed: []
+  security:
+    - timestamp: '2026-11-24T20:00:00.000Z'
+      title: Update cookie, lettre, libz-sys, quinn-udp and url past their advisories
+      description: >-
+        The locked versions of five dependencies had published security advisories. cookie
+        0.18.1 is now 0.18.3 (RUSTSEC-2026-0594), lettre 0.11.22 is now 0.11.24
+        (RUSTSEC-2026-0560 to RUSTSEC-2026-0565; it brings email-encoding 0.4.1 to 0.4.3),
+        libz-sys 1.1.31 is now 1.1.33 (RUSTSEC-2026-0544), quinn-udp 0.5.14 is now 0.5.16
+        (RUSTSEC-2026-0538) and url 2.5.8 is now 2.5.9 (RUSTSEC-2026-0592; it brings
+        form_urlencoded 1.2.2 to 1.2.3). No requirement in Cargo.toml changed.
+  breaking:
+    - timestamp: '2026-11-20T13:52:11.000Z'
+      title: Write trace ids as 32 lowercase hexadecimal digits
+      description: >-
+        `trace_id` on `pipe.executed`, `pipe.error`, Governance Records, policy decisions and
+        usage telemetry, and the `x-agent-stream-trace-id` response header, now hold 32
+        lowercase hexadecimal digits instead of a hyphenated UUID, the form Agent Gateway and
+        Agent Watch use. An `X-Gateway-Trace-Id` in the hyphenated form is still continued and
+        is written without hyphens; a braced or `urn:uuid:` value and an all-zero id are no
+        longer continued. Migration: a consumer that stores or compares these ids must remove
+        the hyphens and lowercase the ids it already holds before matching them.
+    - timestamp: '2026-11-24T18:00:00.000Z'
+      title: Send event_id and occurred_at at the top level of webhook and stream deliveries
+      description: >-
+        Every webhook and stream delivery of an event now carries `event_id` (a lower-case
+        hyphenated UUID, the same on every destination and retry) and `occurred_at` (when the
+        event happened, RFC 3339 with an offset) at the top level of its body, whatever the
+        integration's template writes there, and no top-level `timestamp`; the default
+        payload of an integration without a template loses its `timestamp` too. Kafka records
+        carry no `event_id` header. Every event is stamped, Surface lifecycle,
+        member, user, gateway, channel, Connection Point message, Governance Record and manual
+        trigger events included. The `TIMESTAMP` template value is deprecated and renders the
+        same time as `OCCURRED_AT`, and a Surface mapping variable cannot replace it. Each
+        time the appliance becomes Active it logs one warning, naming the integration's id
+        and name, for every saved integration whose template still uses `TIMESTAMP` or, on a
+        webhook or stream, writes a top-level `timestamp`. `X-Webhook-Timestamp`, signed
+        Governance Records and Slack, email and Langfuse messages are unchanged. Migration:
+        read an event's time from `occurred_at` and its id from `event_id` at the top level
+        of the body, not from `timestamp`, the event's state or a Kafka header, and replace
+        `${TIMESTAMP}` with `${OCCURRED_AT}` in every template.
+    - timestamp: '2026-11-24T21:30:00.000Z'
+      title: Name an audit log row's time occurred_at
+      description: >-
+        An audit log row's time is now written as `occurred_at`, the field every event uses
+        for the time it happened, instead of `timestamp`. `GET /api/v1/audit` and
+        `GET /api/v1/delegation-audit` answer `occurred_at` and no `timestamp` for every row,
+        and the record a Governance Audit integration embeds (`AUDIT_RECORD`) carries the same
+        `event_id` and `occurred_at` as the delivery around it and no `timestamp`. Rows on disk
+        are never rewritten: one written before keeps `timestamp` in the file and is read with
+        that time as `occurred_at`; a row naming both is read at `occurred_at`. An earlier
+        release cannot read rows written in the new shape and leaves them out of its audit
+        APIs and dashboard until it is upgraded again. Migration: readers of the audit APIs
+        and of an embedded audit record read the time from `occurred_at` instead of
+        `timestamp`.

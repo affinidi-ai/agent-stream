@@ -8,6 +8,7 @@ use crate::bdd_support::appliance_process::{ApplianceProcess, LaunchOptions, Lau
 use crate::bdd_support::config::EncryptionSettings;
 use crate::bdd_support::mock_affinidi_well::MockAffinidiWell;
 use crate::bdd_support::mock_llm::MockLlmProvider;
+use crate::bdd_support::redis_stream::RedisStreamStandIn;
 
 pub struct ProviderActor {
     pub server: MockLlmProvider,
@@ -15,6 +16,14 @@ pub struct ProviderActor {
 
 pub struct ScenarioInfra {
     pub _appliance: ApplianceProcess,
+}
+
+/// The trace a caller named in the trace header it sent: the trace id as 32
+/// lowercase hexadecimal digits, and the caller's own span when a
+/// `traceparent` named one.
+pub struct CallerTrace {
+    pub trace_id: String,
+    pub span_id: Option<String>,
 }
 
 #[derive(World)]
@@ -28,6 +37,7 @@ pub struct SurfaceWorld {
     pub caller_response: Option<RecordedResponse>,
     pub terms_submission: Option<serde_json::Value>,
     pub last_caller_prompt: Option<String>,
+    pub caller_trace: Option<CallerTrace>,
     pub expected_governance_records: usize,
     pub surface_routes: HashMap<String, String>,
     pub member_ids: HashMap<String, String>,
@@ -37,6 +47,8 @@ pub struct SurfaceWorld {
     pub management_tokens: HashMap<String, String>,
     /// Each named caller's JWT, minted once so a caller keeps one identity.
     pub caller_jwts: HashMap<String, String>,
+    /// Each stored caller API key by its name, the secret that holds it.
+    pub caller_api_keys: HashMap<String, String>,
     pub terms_enabled: bool,
     pub affinidi_cache_seeded: bool,
     pub affinidi_well_available: bool,
@@ -46,6 +58,9 @@ pub struct SurfaceWorld {
     pub appliance_launch: Option<LaunchOutcome>,
     /// A Standby appliance sharing the serving appliance's storage.
     pub standby: Option<ApplianceProcess>,
+    /// The Redis stream an operator's integration delivers events to, started
+    /// with the scenario's appliance so the appliance may reach it.
+    pub integration_stream: Option<RedisStreamStandIn>,
 }
 
 impl std::fmt::Debug for SurfaceWorld {
@@ -82,6 +97,7 @@ impl SurfaceWorld {
             caller_response: None,
             terms_submission: None,
             last_caller_prompt: None,
+            caller_trace: None,
             expected_governance_records: 0,
             surface_routes: HashMap::new(),
             member_ids: HashMap::new(),
@@ -90,6 +106,7 @@ impl SurfaceWorld {
             human_clients: HashMap::new(),
             management_tokens: HashMap::new(),
             caller_jwts: HashMap::new(),
+            caller_api_keys: HashMap::new(),
             terms_enabled: false,
             affinidi_cache_seeded: false,
             affinidi_well_available: true,
@@ -108,6 +125,7 @@ impl SurfaceWorld {
             encryption: None,
             appliance_launch: None,
             standby: None,
+            integration_stream: None,
         }
     }
 
@@ -159,9 +177,11 @@ impl SurfaceWorld {
                 )
                 .expect("Affinidi Terms cache should be written");
             }
+            let integration_stream = RedisStreamStandIn::start().await;
             let appliance = ApplianceProcess::start_with_terms(
                 self.temp_dir.path(),
                 &self.provider_base_urls(),
+                &[integration_stream.allowlist_entry()],
                 self.terms_enabled,
                 self.affinidi_well
                     .as_ref()
@@ -180,7 +200,14 @@ impl SurfaceWorld {
                 self.admin_client = Some(admin_client);
             }
             self.infra = Some(ScenarioInfra { _appliance: appliance });
+            self.integration_stream = Some(integration_stream);
         }
+    }
+
+    pub fn integration_stream(&self) -> &RedisStreamStandIn {
+        self.integration_stream
+            .as_ref()
+            .expect("the scenario's appliance should be running")
     }
 
     fn provider_base_urls(&self) -> Vec<String> {

@@ -69,30 +69,7 @@ impl IntegrationPublisher for StreamPublisher {
             .and_then(|v| v.as_str())
             .context("Stream topic/stream name is required")?;
 
-        // Build event payload from content template with variable substitution
-        let event_payload = if !integration.content.is_null()
-            && integration
-                .content
-                .is_object()
-        {
-            // Use JSON-safe variable substitution to preserve JSON structure
-            substitute_variables_in_json(
-                &integration.content,
-                integration
-                    .category
-                    .as_deref(),
-                variables,
-            )
-        } else {
-            // Default payload with standard fields
-            serde_json::json!({
-                "subject": subject,
-                "message": message,
-                "timestamp": chrono::Utc::now().to_rfc3339(),
-                "integration_id": integration.id,
-                "integration_name": integration.name,
-            })
-        };
+        let event_payload = super::delivery_body(integration, subject, message, variables);
 
         debug!("Stream event payload: {:?}", event_payload);
 
@@ -169,32 +146,7 @@ impl IntegrationPublisher for StreamPublisher {
             .get(platform)
             .ok_or_else(|| anyhow::anyhow!("Unsupported streaming platform: {}", platform))?;
 
-        // Build all event payloads
-        let mut events = Vec::new();
-        for (subject, message, variables) in items {
-            let event_payload = if !integration.content.is_null()
-                && integration
-                    .content
-                    .is_object()
-            {
-                substitute_variables_in_json(
-                    &integration.content,
-                    integration
-                        .category
-                        .as_deref(),
-                    variables,
-                )
-            } else {
-                serde_json::json!({
-                    "subject": subject,
-                    "message": message,
-                    "timestamp": chrono::Utc::now().to_rfc3339(),
-                    "integration_id": integration.id,
-                    "integration_name": integration.name,
-                })
-            };
-            events.push(event_payload);
-        }
+        let events = batch_bodies(integration, &items);
 
         debug!("Stream batch contains {} events", events.len());
 
@@ -215,5 +167,70 @@ impl IntegrationPublisher for StreamPublisher {
             }
             Ok(results)
         }
+    }
+}
+
+/// The bodies of a batch, each item's in the form one delivery of it sends.
+fn batch_bodies(
+    integration: &Integration,
+    items: &[(&str, &str, &HashMap<String, String>)],
+) -> Vec<Value> {
+    items
+        .iter()
+        .map(|(subject, message, variables)| super::delivery_body(integration, subject, message, variables))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::integrations::event_stamp::EventStamp;
+
+    #[test]
+    fn each_item_of_a_stream_batch_carries_its_own_events_stamp() {
+        let integration = Integration::new(
+            "events".to_string(),
+            String::new(),
+            "stream".to_string(),
+            serde_json::json!({ "platform": "kafka", "topic": "events" }),
+            serde_json::json!({ "event_type": "${EVENT_TYPE}", "timestamp": "${TIMESTAMP}" }),
+            "active".to_string(),
+            None,
+        );
+        let stamps = [
+            EventStamp::at("2026-11-24T09:00:00+00:00".to_string()),
+            EventStamp::at("2026-11-24T09:00:01+00:00".to_string()),
+        ];
+        let values: Vec<HashMap<String, String>> = stamps
+            .iter()
+            .zip(["pipe.error", "pipe.executed"])
+            .map(|(stamp, event_type)| {
+                let mut values = HashMap::from([("EVENT_TYPE".to_string(), event_type.to_string())]);
+                stamp.insert_into(&mut values);
+                values
+            })
+            .collect();
+        let items: Vec<(&str, &str, &HashMap<String, String>)> = values
+            .iter()
+            .map(|values| ("subject", "message", values))
+            .collect();
+
+        let bodies = batch_bodies(&integration, &items);
+
+        assert_eq!(
+            bodies,
+            [
+                serde_json::json!({
+                    "event_type": "pipe.error",
+                    "event_id": stamps[0].event_id,
+                    "occurred_at": stamps[0].occurred_at,
+                }),
+                serde_json::json!({
+                    "event_type": "pipe.executed",
+                    "event_id": stamps[1].event_id,
+                    "occurred_at": stamps[1].occurred_at,
+                }),
+            ]
+        );
     }
 }

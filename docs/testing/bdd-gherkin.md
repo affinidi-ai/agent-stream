@@ -61,6 +61,18 @@ Prioritize core product workflows. Use BDD for user journeys and visible orchest
 - Scenario temp directories honour `BDD_TEMP_DIR_ROOT` and `BDD_TEMP_DIR_PREFIX`.
 - For debug runs, support `DEBUG=1` to run serially and include only `@debug` scenarios.
 
+## Integration events
+
+Scenarios observe integration deliveries through a Redis Streams stand-in (`tests/bdd_support/redis_stream.rs`). It answers the commands a Redis client sends on connect and records every `XADD` entry with its stream name and fields.
+
+- Every scenario gets one. `SurfaceWorld::ensure_operator` starts it before the appliance, and `SurfaceWorld::integration_stream` returns it.
+- Its address reaches the appliance's test endpoint allowlist through `LaunchOptions.integration_endpoints`; `endpoint_allowlist` in `tests/bdd_support/config.rs` appends it after the provider entries. `allowlist_entry` gives the `http://127.0.0.1:<port>` form, since a Redis destination is matched by host and port. Never add a stand-in address to a product default.
+- Helpers live in `tests/surface_bdd/steps/support/integration_events.rs`. `report_surface_events_to_integration` stores the stream URL as a secret, creates a `stream` integration on the `redis` platform, and maps the Surface's `pipe.error` and `pipe.executed` events to it, as an operator would. `delivered_event` waits a bounded time for the one event of a type and returns its state as JSON; it fails with every entry received when none or more than one arrives. `delivered_entries` returns every entry as received, for assertions on the raw fields, such as a value that must not appear.
+
+## Surface routes
+
+The BDD appliance serves Surfaces only on the route prefixes listed under `pipe_paths` in `tests/bdd_support/config.rs`. A scenario whose Surface uses a new route prefix needs an entry there first; without one, the caller gets 404 before any Surface stage runs.
+
 ## Terms authentication and routes
 
 Terms scenarios use the test-only authentication route to create real persisted users and sessions through the shared Terms-aware session finalizer. A per-scenario Affinidi Well collaborator serves mutable current metadata; the harness uses a one-second refresh interval and may seed the durable cache before startup. This covers consent-pending session, central update, and last-known-good behavior without claiming to exercise a WebAuthn ceremony or SAML assertion. Passkey registration version validation remains covered by manager unit tests around the Terms registration contract; full passkey and SAML protocol journeys require dedicated authenticator and identity-provider harnesses.

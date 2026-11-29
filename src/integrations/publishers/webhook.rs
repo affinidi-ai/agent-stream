@@ -71,41 +71,7 @@ impl IntegrationPublisher for WebhookPublisher {
             .unwrap_or("POST")
             .to_uppercase();
 
-        // Get signing secret if provided (for HMAC authentication)
-        let signing_secret = integration
-            .configuration
-            .get("signing_secret")
-            .and_then(|v| v.as_str());
-
-        // Build webhook payload from content template with variable substitution
-        let payload = if !integration.content.is_null()
-            && integration
-                .content
-                .is_object()
-        {
-            // Use JSON-safe variable substitution to preserve JSON structure
-            substitute_variables_in_json(
-                &integration.content,
-                integration
-                    .category
-                    .as_deref(),
-                variables,
-            )
-        } else {
-            // Default payload with standard fields
-            serde_json::json!({
-                "subject": subject,
-                "message": message,
-                "timestamp": chrono::Utc::now().to_rfc3339(),
-                "integration_id": integration.id,
-                "integration_name": integration.name,
-            })
-        };
-
-        debug!(payload_kind = %payload_kind(&payload), "Prepared webhook payload");
-
-        // Convert payload to JSON string for body and signing
-        let payload_json = serde_json::to_string(&payload).context("Failed to serialize payload")?;
+        let signed = delivery_request(integration, subject, message, variables, chrono::Utc::now())?;
 
         // Send HTTP request
         let client = crate::http_client::with_strict_validating_resolver(std::time::Duration::from_secs(
@@ -121,29 +87,9 @@ impl IntegrationPublisher for WebhookPublisher {
             }
         };
 
-        // Add timestamp for replay attack prevention
-        let timestamp = chrono::Utc::now()
-            .timestamp()
-            .to_string();
-        request = request.header("X-Webhook-Timestamp", &timestamp);
-
-        // Add HMAC signature if signing secret is provided
-        if let Some(secret) = signing_secret {
-            use hmac::{Hmac, Mac};
-            use sha2::Sha256;
-
-            // Create HMAC signature: HMAC-SHA256(secret, timestamp + "." + payload)
-            let signed_content = format!("{}.{}", timestamp, payload_json);
-
-            type HmacSha256 = Hmac<Sha256>;
-            let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).context("Invalid HMAC key")?;
-            mac.update(signed_content.as_bytes());
-            let signature = mac.finalize();
-            let signature_hex = hex::encode(signature.into_bytes());
-
-            // Send signature in header (following GitHub/Stripe webhook pattern)
-            request = request.header("X-Webhook-Signature-256", format!("sha256={}", signature_hex));
-
+        request = request.header("X-Webhook-Timestamp", &signed.timestamp);
+        if let Some(signature) = &signed.signature {
+            request = request.header("X-Webhook-Signature-256", signature);
             info!("Added HMAC-SHA256 signature to webhook request");
         }
 
@@ -170,7 +116,7 @@ impl IntegrationPublisher for WebhookPublisher {
 
         let response = request
             .header("Content-Type", "application/json")
-            .body(payload_json)
+            .body(signed.body)
             .send()
             .await
             .map_err(|e| {
@@ -184,18 +130,13 @@ impl IntegrationPublisher for WebhookPublisher {
                 );
                 e
             })
-            .context("Failed to send webhook")?;
+            .map_err(|e| super::unanswered(e, "Failed to send webhook"))?;
 
         if response.status().is_success() {
             info!("Webhook notification sent successfully via integration: {}", integration.name);
             Ok(())
         } else {
-            let status = response.status();
-            let body = response
-                .text()
-                .await
-                .unwrap_or_default();
-            Err(super::refused_by_destination("Webhook", status, &body))
+            Err(super::refusal("Webhook", response).await)
         }
     }
 
@@ -234,7 +175,7 @@ impl IntegrationPublisher for WebhookPublisher {
             })
         };
 
-        let payload_json = serde_json::to_string(&payload).context("Failed to serialize payload")?;
+        let signed = signed_request(&payload, signing_secret, chrono::Utc::now())?;
 
         let client = crate::http_client::with_strict_validating_resolver(std::time::Duration::from_secs(
             crate::http_client::EXTERNAL_TIMEOUT_SECS,
@@ -249,24 +190,9 @@ impl IntegrationPublisher for WebhookPublisher {
             }
         };
 
-        let timestamp = chrono::Utc::now()
-            .timestamp()
-            .to_string();
-        request = request.header("X-Webhook-Timestamp", &timestamp);
-
-        if let Some(secret) = signing_secret {
-            use hmac::{Hmac, Mac};
-            use sha2::Sha256;
-
-            let signed_content = format!("{}.{}", timestamp, payload_json);
-
-            type HmacSha256 = Hmac<Sha256>;
-            let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).context("Invalid HMAC key")?;
-            mac.update(signed_content.as_bytes());
-            let signature = mac.finalize();
-            let signature_hex = hex::encode(signature.into_bytes());
-
-            request = request.header("X-Webhook-Signature-256", format!("sha256={}", signature_hex));
+        request = request.header("X-Webhook-Timestamp", &signed.timestamp);
+        if let Some(signature) = &signed.signature {
+            request = request.header("X-Webhook-Signature-256", signature);
         }
 
         if let Some(headers) = config
@@ -283,7 +209,7 @@ impl IntegrationPublisher for WebhookPublisher {
 
         let response = request
             .header("Content-Type", "application/json")
-            .body(payload_json)
+            .body(signed.body)
             .send()
             .await
             .map_err(reqwest::Error::without_url)
@@ -292,14 +218,58 @@ impl IntegrationPublisher for WebhookPublisher {
         if response.status().is_success() {
             Ok(test_success_message(webhook_url, response.status()))
         } else {
-            let status = response.status();
-            let body = response
-                .text()
-                .await
-                .unwrap_or_default();
-            Err(super::refused_by_destination("Webhook test", status, &body))
+            Err(super::refusal("Webhook test", response).await)
         }
     }
+}
+
+/// What one webhook request sends: its body, its `X-Webhook-Timestamp` (Unix
+/// seconds) and, with a signing secret, its `X-Webhook-Signature-256`, an
+/// HMAC-SHA256 over the timestamp, a dot and that same body.
+struct SignedRequest {
+    body: String,
+    timestamp: String,
+    signature: Option<String>,
+}
+
+/// The request one delivery of an event sends: the body
+/// [`delivery_body`](super::delivery_body) gives, signed with the
+/// integration's signing secret when it has one.
+fn delivery_request(
+    integration: &Integration,
+    subject: &str,
+    message: &str,
+    variables: &HashMap<String, String>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<SignedRequest> {
+    let payload = super::delivery_body(integration, subject, message, variables);
+    debug!(payload_kind = %payload_kind(&payload), "Prepared webhook payload");
+    let signing_secret = integration
+        .configuration
+        .get("signing_secret")
+        .and_then(|v| v.as_str());
+    signed_request(&payload, signing_secret, now)
+}
+
+fn signed_request(
+    payload: &Value,
+    signing_secret: Option<&str>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<SignedRequest> {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+
+    let body = serde_json::to_string(payload).context("Failed to serialize payload")?;
+    let timestamp = now.timestamp().to_string();
+    let signature = match signing_secret {
+        Some(secret) => {
+            let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).context("Invalid HMAC key")?;
+            mac.update(format!("{timestamp}.{body}").as_bytes());
+            Some(format!("sha256={}", hex::encode(mac.finalize().into_bytes())))
+        }
+        None => None,
+    };
+    Ok(SignedRequest { body, timestamp, signature })
 }
 
 /// Names only the webhook's host, since the rest of its URL can carry a token.
@@ -320,6 +290,86 @@ mod tests {
             test_success_message("https://user:pw@hooks.example.com/in/secret-path?token=t1", reqwest::StatusCode::OK);
 
         assert_eq!(message, "Test webhook sent successfully to hooks.example.com (200 OK)");
+    }
+
+    /// Whether `signature` is `sha256=` and the HMAC-SHA256 of `signed` under
+    /// `key`, checked through the `hmac` crate's own verification.
+    fn signs(
+        signature: &str,
+        key: &str,
+        signed: &str,
+    ) -> bool {
+        use hmac::{Hmac, Mac};
+        let Some(Ok(bytes)) = signature
+            .strip_prefix("sha256=")
+            .map(hex::decode)
+        else {
+            return false;
+        };
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(key.as_bytes()).expect("any key length");
+        mac.update(signed.as_bytes());
+        mac.verify_slice(&bytes)
+            .is_ok()
+    }
+
+    #[test]
+    fn a_webhook_request_signs_its_timestamp_and_the_body_it_sends() {
+        let payload = serde_json::json!({ "event_id": "e-1", "message": "héllo \"quoted\"", "n": 1 });
+        let now = chrono::DateTime::from_timestamp(1_764_000_000, 0).expect("a valid instant");
+
+        let signed = signed_request(&payload, Some("test-signing-key"), now).expect("a signed request");
+
+        assert_eq!(signed.body, r#"{"event_id":"e-1","message":"héllo \"quoted\"","n":1}"#);
+        assert_eq!(signed.timestamp, "1764000000");
+        let signature = signed
+            .signature
+            .as_deref()
+            .unwrap_or_default();
+        assert!(
+            signs(signature, "test-signing-key", &format!("1764000000.{}", signed.body)),
+            "{signature} signs the timestamp, a dot and the body sent"
+        );
+        assert!(!signs(signature, "another-key", &format!("1764000000.{}", signed.body)));
+
+        let unsigned = signed_request(&payload, None, now).expect("an unsigned request");
+        assert_eq!((unsigned.body, unsigned.timestamp, unsigned.signature), (signed.body, signed.timestamp, None));
+    }
+
+    #[test]
+    fn a_webhook_delivery_sends_and_signs_the_body_carrying_the_events_stamp() {
+        let integration = Integration::new(
+            "events".to_string(),
+            String::new(),
+            "webhook".to_string(),
+            serde_json::json!({ "url": "https://hooks.example.com/in", "signing_secret": "test-signing-key" }),
+            serde_json::json!({ "event_type": "${EVENT_TYPE}", "timestamp": "${TIMESTAMP}" }),
+            "active".to_string(),
+            None,
+        );
+        let mut variables = HashMap::from([("EVENT_TYPE".to_string(), "pipe.error".to_string())]);
+        let stamp = crate::integrations::event_stamp::EventStamp::at("2026-11-24T09:00:00.123456+00:00".to_string());
+        stamp.insert_into(&mut variables);
+        let now = chrono::DateTime::from_timestamp(1_764_000_000, 0).expect("a valid instant");
+
+        let signed = delivery_request(&integration, "subject", "message", &variables, now).expect("a signed delivery");
+
+        let body: Value = serde_json::from_str(&signed.body).expect("a JSON body");
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "event_type": "pipe.error",
+                "event_id": stamp.event_id,
+                "occurred_at": stamp.occurred_at,
+            })
+        );
+        let signature = signed
+            .signature
+            .as_deref()
+            .unwrap_or_default();
+        assert!(
+            signs(signature, "test-signing-key", &format!("{}.{}", signed.timestamp, signed.body)),
+            "{signature} signs the body sent"
+        );
     }
 
     fn make_config(url: &str) -> Value {

@@ -16,7 +16,9 @@ pub mod stage_stream;
 pub mod system_metrics;
 pub mod task_monitor;
 pub mod tasks;
+pub mod trace_context;
 pub mod trace_registry;
+pub mod warn_throttle;
 pub mod websocket_log_layer;
 
 pub use dashboard::*;

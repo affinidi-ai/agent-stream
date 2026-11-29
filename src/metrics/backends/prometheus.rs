@@ -225,6 +225,19 @@ lazy_static! {
         counter
     };
 
+    /// Integration events by outcome. Written only through
+    /// `integrations::delivery::record`, so every label value comes from a
+    /// fixed list.
+    pub static ref INTEGRATION_EVENTS: IntCounterVec = {
+        let opts = Opts::new(
+            names::INTEGRATION_EVENTS_TOTAL,
+            "Integration events by outcome (result = delivered|failed|skipped; reason = retries_exhausted|deadline_exceeded|not_retryable for failed, inactive|integration_not_found|storage_unavailable|unknown_type for skipped, empty for delivered)",
+        );
+        let counter = IntCounterVec::new(opts, &["event_type", "integration_id", "result", "reason"]).unwrap();
+        REGISTRY.register(Box::new(counter.clone())).unwrap();
+        counter
+    };
+
     /// Number of identities seen
     pub static ref UNIQUE_IDENTITIES: IntGauge = {
         let opts = Opts::new(names::UNIQUE_IDENTITIES, "Number of unique agent identities observed");
@@ -657,6 +670,18 @@ pub fn track_audit_forward(
 ) {
     AUDIT_FORWARD
         .with_label_values(&[result, integration_id.unwrap_or_default()])
+        .inc();
+}
+
+/// Count one integration event outcome.
+pub fn track_integration_event(
+    event_type: &str,
+    integration_id: &str,
+    result: &str,
+    reason: &str,
+) {
+    INTEGRATION_EVENTS
+        .with_label_values(&[event_type, integration_id, result, reason])
         .inc();
 }
 

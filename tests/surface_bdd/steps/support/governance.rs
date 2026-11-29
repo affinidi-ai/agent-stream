@@ -3,7 +3,23 @@ use crate::world::SurfaceWorld;
 use serde_json::{Value, json};
 use std::time::Duration;
 
-use super::update_surface;
+use super::{caller_response, route_for_surface, send_chat_prompt_with_headers, update_surface};
+
+/// Send `prompt` to the LLM Surface with `headers`, and confirm Prompt Guard
+/// refused it, so the refusal's governance record is expected.
+pub(crate) async fn send_rejected_chat_prompt<const N: usize>(
+    world: &mut SurfaceWorld,
+    surface_name: &str,
+    prompt: &str,
+    headers: [(&str, &str); N],
+) {
+    let route = route_for_surface(world, surface_name);
+    send_chat_prompt_with_headers(world, &route, prompt, headers).await;
+    let response = caller_response(world);
+    assert_eq!(response.status, 403, "expected Prompt Guard rejection, got {}: {}", response.status, response.text);
+    assert_eq!(response.body["error"]["type"], "prompt_guard_violation");
+    world.expected_governance_records += 1;
+}
 
 const GOVERNANCE_POLL_ATTEMPTS: usize = 50;
 const GOVERNANCE_POLL_INTERVAL: Duration = Duration::from_millis(100);

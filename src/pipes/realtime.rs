@@ -2185,6 +2185,7 @@ mod tests {
             teams: Vec::new(),
             provisioned: None,
             call_budget: None,
+            member_verified: false,
         };
 
         bill_jury_usage(Some(&team), &StageUsage::call(1000, 1000, 0.25, 0, KeySource::Platform)).await;

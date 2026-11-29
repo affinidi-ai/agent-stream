@@ -9,7 +9,7 @@
 //! The audit file rotates daily and is written under `{log_directory}/delegation-audit.jsonl`
 //! or `_storage/audit/delegation-audit.jsonl` if no log directory is configured.
 
-use chrono::Utc;
+use crate::integrations::event_stamp::EventStamp;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -42,8 +42,12 @@ static AUDIT_IDENTITY_BINDING_VP: AtomicBool = AtomicBool::new(false);
 /// A delegation vault audit event
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct DelegationAuditEvent {
-    /// ISO-8601 timestamp
-    pub timestamp: String,
+    /// `event_id`, a random UUID minted when the row is created (a row written
+    /// before rows carried one has none), and `occurred_at`, RFC 3339, when it
+    /// was created. Rows on disk are never rewritten, so one written before keeps
+    /// its time as `timestamp` and is read through [`stored_stamp`].
+    #[serde(flatten, deserialize_with = "stored_stamp")]
+    pub stamp: EventStamp,
     /// The type of audit event
     pub event: DelegationAuditAction,
     /// Agent endpoint used as vault namespace key (equals target_endpoint)
@@ -98,6 +102,10 @@ pub struct DelegationAuditEvent {
     /// (policy decisions, VP injection, credential delegation).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trace_id: Option<String>,
+    /// `span_id`, `parent_span_id` and `trace_source` of the request whose trace
+    /// id the record carries.
+    #[serde(flatten)]
+    pub span: crate::observability::request_context::RequestSpan,
     /// Tenant that owns the surface the record was written for; absent for an
     /// appliance-wide surface.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -105,6 +113,31 @@ pub struct DelegationAuditEvent {
     /// Additional context
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+}
+
+/// A stored row's stamp. Its time is `occurred_at`, else `timestamp`, the name
+/// rows were written with before; a row naming both is read at `occurred_at`
+/// and one naming neither does not parse. A row without an `event_id`, or with
+/// a null one, has none.
+fn stored_stamp<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<EventStamp, D::Error> {
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct Stored {
+        event_id: Option<String>,
+        occurred_at: Option<String>,
+        timestamp: Option<String>,
+    }
+    let stored = Stored::deserialize(deserializer)?;
+    Ok(EventStamp {
+        event_id: stored
+            .event_id
+            .unwrap_or_default(),
+        occurred_at: stored
+            .occurred_at
+            .or(stored.timestamp)
+            .ok_or_else(|| serde::de::Error::missing_field("occurred_at"))?,
+    })
 }
 
 /// Serde default for `PolicyDecision.flow` so pre-existing audit entries (all of
@@ -482,7 +515,7 @@ pub fn audit_configuration_event(
     trace_id: Option<String>,
 ) -> DelegationAuditEvent {
     DelegationAuditEvent {
-        timestamp: Utc::now().to_rfc3339(),
+        stamp: EventStamp::now(),
         event: DelegationAuditAction::AuditConfigurationChanged {
             actor_id: actor_id.to_string(),
             operation,
@@ -507,6 +540,7 @@ pub fn audit_configuration_event(
         vp_jwt: None,
         vp_fingerprint: None,
         trace_id,
+        span: Default::default(),
         tenant_id: None,
         detail: None,
     }
@@ -521,7 +555,7 @@ pub fn audit_event(
     channel_id: Option<&str>,
 ) -> DelegationAuditEvent {
     DelegationAuditEvent {
-        timestamp: Utc::now().to_rfc3339(),
+        stamp: EventStamp::now(),
         event: action,
         agent_did: agent_did.map(String::from),
         agent_identity_did: None,
@@ -540,6 +574,7 @@ pub fn audit_event(
         vp_jwt: None,
         vp_fingerprint: None,
         trace_id: None,
+        span: Default::default(),
         tenant_id: None,
         detail: None,
     }
@@ -634,12 +669,18 @@ pub async fn read_audit_log(
         .await
         .unwrap_or_default();
 
-    let filter_lower = opts
-        .text
-        .map(|f| f.to_lowercase());
+    Ok(filter_and_paginate(rows_newest_first(&content, opts.text), page, page_size, opts))
+}
 
-    // Parse all lines, most-recent first, applying the text filter before parsing.
-    let events: Vec<DelegationAuditEvent> = content
+/// The rows of the audit log's `content` that parse, most recent first, keeping
+/// only lines that contain `text` (case-insensitive) when it is set.
+fn rows_newest_first(
+    content: &str,
+    text: Option<&str>,
+) -> Vec<DelegationAuditEvent> {
+    let filter_lower = text.map(|f| f.to_lowercase());
+
+    content
         .lines()
         .rev()
         .filter_map(|line| {
@@ -657,9 +698,7 @@ pub async fn read_audit_log(
             }
             serde_json::from_str::<DelegationAuditEvent>(line).ok()
         })
-        .collect();
-
-    Ok(filter_and_paginate(events, page, page_size, opts))
+        .collect()
 }
 
 /// Apply the [`AuditLogFilter`] (excluding the text filter, which is applied at
@@ -768,7 +807,7 @@ pub fn audit_policy_decision(
     flow: &str,
 ) {
     let event = DelegationAuditEvent {
-        timestamp: Utc::now().to_rfc3339(),
+        stamp: EventStamp::now(),
         event: DelegationAuditAction::PolicyDecision {
             scope: scope.to_string(),
             flow: flow.to_string(),
@@ -833,6 +872,7 @@ pub fn audit_policy_decision(
         trace_id: trace_id
             .filter(|t| !t.is_empty())
             .map(str::to_string),
+        span: crate::observability::request_context::RequestSpan::current_for(trace_id),
         tenant_id: crate::observability::request_context::current().and_then(|ctx| ctx.usage.tenant_id),
         detail: None,
     };
@@ -974,6 +1014,213 @@ mod tests {
     }
 
     #[test]
+    fn every_audit_row_gets_its_own_event_id_when_it_is_created() {
+        let state = AuditConfigurationState {
+            enabled: true,
+            policies: true,
+            trust_checks: false,
+            identity: false,
+        };
+        let deferred = Arc::new(Mutex::new(Vec::new()));
+        AUDIT_DEFER_QUEUE.sync_scope(deferred.clone(), || {
+            audit_policy_decision(
+                "pipe",
+                "deny",
+                "data.llm.policy.allow",
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some("pipe-1"),
+                None,
+                None,
+                None,
+                None,
+                false,
+                None,
+                None,
+                None,
+                "access_point",
+            )
+        });
+        let mut rows = deferred
+            .lock()
+            .unwrap()
+            .clone();
+        rows.push(audit_event(DelegationAuditAction::TokenInjected, None, None, None, None));
+        rows.push(audit_configuration_event(
+            "admin-1",
+            AuditConfigurationOperation::Update,
+            AuditConfigurationOutcome::Succeeded,
+            state.clone(),
+            state,
+            None,
+        ));
+        assert_eq!(rows.len(), 3);
+
+        let mut ids = std::collections::HashSet::new();
+        for row in &rows {
+            let event_id = &row.stamp.event_id;
+            let id = uuid::Uuid::parse_str(event_id).unwrap_or_else(|_| panic!("a UUID: {event_id:?}"));
+            assert_eq!(id.get_version(), Some(uuid::Version::Random), "{row:?}");
+            assert_eq!(serde_json::to_value(row).unwrap()["event_id"], event_id.as_str(), "the row stores its id");
+            ids.insert(event_id.clone());
+        }
+        assert_eq!(ids.len(), 3, "each row is its own event");
+    }
+
+    #[test]
+    fn an_audit_row_read_without_an_event_id_has_none() {
+        let line = r#"{"timestamp":"2026-08-07T00:00:00Z","event":"token_injected","via_fabric":false}"#;
+        let row: DelegationAuditEvent = serde_json::from_str(line).unwrap();
+
+        assert_eq!(row.stamp.event_id, "");
+        let written = serde_json::to_value(&row).unwrap();
+        assert!(
+            written
+                .get("event_id")
+                .is_none(),
+            "{written}"
+        );
+    }
+
+    const OLD_ROW: &str = r#"{"timestamp":"2026-08-07T00:00:00Z","event":"token_injected","via_fabric":false}"#;
+    const NEW_ROW: &str = r#"{"event_id":"0f9c4d2e-6b1a-4c55-9d0e-7a2b8c1d3e44","occurred_at":"2026-08-07T00:00:01Z","event":"token_injected","via_fabric":false}"#;
+
+    #[test]
+    fn an_audit_row_is_written_with_its_occurrence_time_and_no_timestamp() {
+        let row = audit_event(DelegationAuditAction::TokenInjected, None, None, None, None);
+
+        let written = serde_json::to_value(&row).unwrap();
+
+        assert_eq!(written["occurred_at"], row.stamp.occurred_at.as_str(), "{written}");
+        assert!(chrono::DateTime::parse_from_rfc3339(&row.stamp.occurred_at).is_ok(), "{written}");
+        assert!(
+            written
+                .get("timestamp")
+                .is_none(),
+            "{written}"
+        );
+    }
+
+    #[test]
+    fn an_audit_row_written_with_a_timestamp_is_read_at_that_time() {
+        let row: DelegationAuditEvent = serde_json::from_str(OLD_ROW).unwrap();
+
+        assert_eq!(row.stamp.occurred_at, "2026-08-07T00:00:00Z");
+        let written = serde_json::to_value(&row).unwrap();
+        assert_eq!(written["occurred_at"], "2026-08-07T00:00:00Z", "{written}");
+        assert!(
+            written
+                .get("timestamp")
+                .is_none(),
+            "{written}"
+        );
+    }
+
+    #[test]
+    fn an_audit_row_naming_both_times_is_read_at_its_occurrence_time() {
+        let line = r#"{"occurred_at":"2026-08-07T00:00:00Z","timestamp":"2026-08-07T00:00:05Z","event":"token_injected","via_fabric":false}"#;
+
+        let row: DelegationAuditEvent = serde_json::from_str(line).unwrap();
+
+        assert_eq!(row.stamp.occurred_at, "2026-08-07T00:00:00Z");
+        assert!(
+            serde_json::to_value(&row)
+                .unwrap()
+                .get("timestamp")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn an_audit_row_without_a_time_is_not_read() {
+        let line = r#"{"event_id":"0f9c4d2e-6b1a-4c55-9d0e-7a2b8c1d3e44","event":"token_injected","via_fabric":false}"#;
+
+        assert!(serde_json::from_str::<DelegationAuditEvent>(line).is_err());
+    }
+
+    #[test]
+    fn an_audit_page_answers_the_occurrence_time_of_old_and_new_rows() {
+        let content = format!("{OLD_ROW}\n{NEW_ROW}\n");
+
+        let page = filter_and_paginate(rows_newest_first(&content, None), 1, 50, AuditLogFilter::default());
+
+        assert_eq!(page.total, 2, "every row is read");
+        let answered: Vec<serde_json::Value> = serde_json::to_value(&page).unwrap()["events"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let times: Vec<&serde_json::Value> = answered
+            .iter()
+            .map(|row| &row["occurred_at"])
+            .collect();
+        assert_eq!(times, ["2026-08-07T00:00:01Z", "2026-08-07T00:00:00Z"], "newest first");
+        assert!(
+            answered
+                .iter()
+                .all(|row| row.get("timestamp").is_none()),
+            "{answered:?}"
+        );
+        assert_eq!(answered[0]["event_id"], "0f9c4d2e-6b1a-4c55-9d0e-7a2b8c1d3e44");
+        assert!(
+            answered[1]
+                .get("event_id")
+                .is_none(),
+            "{answered:?}"
+        );
+    }
+
+    /// Reads `OLD_ROW`, then `unreadable`, then `NEW_ROW` and checks that the
+    /// unreadable row is left out and the two others are answered, newest first.
+    fn assert_the_rows_around_an_unreadable_row_are_answered(unreadable: &str) {
+        let content = format!("{OLD_ROW}\n{unreadable}\n{NEW_ROW}\n");
+
+        let page = filter_and_paginate(rows_newest_first(&content, None), 1, 50, AuditLogFilter::default());
+
+        assert_eq!(page.total, 2, "the unreadable row is left out");
+        assert_eq!(
+            page.category_counts
+                .get("token_injected"),
+            Some(&2)
+        );
+        let answered: Vec<serde_json::Value> = serde_json::to_value(&page).unwrap()["events"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let times: Vec<&serde_json::Value> = answered
+            .iter()
+            .map(|row| &row["occurred_at"])
+            .collect();
+        assert_eq!(times, ["2026-08-07T00:00:01Z", "2026-08-07T00:00:00Z"], "newest first");
+        assert_eq!(
+            answered[0]["event_id"], "0f9c4d2e-6b1a-4c55-9d0e-7a2b8c1d3e44",
+            "the row written after it is answered"
+        );
+        assert!(
+            !serde_json::to_string(&page)
+                .unwrap()
+                .contains("5b7e1c3a-2d4f-4e6a-8b9c-0d1e2f3a4b5c"),
+            "{answered:?}"
+        );
+    }
+
+    #[test]
+    fn an_audit_row_that_is_not_json_is_left_out_and_the_rows_around_it_are_answered() {
+        assert_the_rows_around_an_unreadable_row_are_answered(
+            r#"{"event_id":"5b7e1c3a-2d4f-4e6a-8b9c-0d1e2f3a4b5c","occurred_at":"2026-08-07T00:00:00Z","event":"tok"#,
+        );
+    }
+
+    #[test]
+    fn an_audit_row_without_a_time_is_left_out_and_the_rows_around_it_are_answered() {
+        assert_the_rows_around_an_unreadable_row_are_answered(
+            r#"{"event_id":"5b7e1c3a-2d4f-4e6a-8b9c-0d1e2f3a4b5c","event":"token_injected","via_fabric":false}"#,
+        );
+    }
+
+    #[test]
     fn test_audit_without_init_does_not_panic() {
         // audit() should silently drop when logger is not initialized
         let evt = audit_event(DelegationAuditAction::TokenInjected, None, None, None, None);
@@ -1063,7 +1310,10 @@ mod tests {
         decision: &str,
     ) -> DelegationAuditEvent {
         DelegationAuditEvent {
-            timestamp: "2026-08-07T00:00:00Z".to_string(),
+            stamp: EventStamp {
+                event_id: String::new(),
+                occurred_at: "2026-08-07T00:00:00Z".to_string(),
+            },
             event: DelegationAuditAction::PolicyDecision {
                 scope: scope.to_string(),
                 flow: flow.to_string(),
@@ -1100,6 +1350,7 @@ mod tests {
             vp_jwt: None,
             vp_fingerprint: None,
             trace_id: Some("trace-1".to_string()),
+            span: Default::default(),
             tenant_id: None,
             detail: None,
         }
@@ -1391,5 +1642,68 @@ mod tests {
         assert_eq!(decision["policy_name"], "Block unknown callers");
         assert_eq!(decision["caller_principal"], "billing-bot");
         assert_eq!(decision["caller_auth_method"], "api_key");
+    }
+
+    #[tokio::test]
+    async fn a_policy_decision_carries_the_request_span_ids() {
+        use crate::observability::request_context::{RequestContext, scope};
+        fn decide(trace_id: &str) {
+            audit_policy_decision(
+                "pipe",
+                "deny",
+                "data.llm.policy.allow",
+                None,
+                None,
+                None,
+                None,
+                Some("refused"),
+                Some("pipe-1"),
+                None,
+                None,
+                None,
+                None,
+                false,
+                None,
+                None,
+                Some(trace_id),
+                "access_point",
+            );
+        }
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            "traceparent",
+            axum::http::HeaderValue::from_static("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
+        );
+        let request = RequestContext::for_request(&headers);
+        let span_id = request.span_id.clone();
+
+        let in_request = Arc::new(Mutex::new(Vec::new()));
+        scope(
+            request,
+            AUDIT_DEFER_QUEUE.scope(in_request.clone(), async {
+                decide("4bf92f3577b34da6a3ce929d0e0e4736");
+                decide("0af7651916cd43dd8448eb211c80319c");
+            }),
+        )
+        .await;
+        let outside = Arc::new(Mutex::new(Vec::new()));
+        AUDIT_DEFER_QUEUE
+            .scope(outside.clone(), async { decide("4bf92f3577b34da6a3ce929d0e0e4736") })
+            .await;
+
+        let in_request = in_request.lock().unwrap();
+        let own = serde_json::to_value(&in_request[0]).unwrap();
+        assert_eq!(own["trace_id"], "4bf92f3577b34da6a3ce929d0e0e4736");
+        assert_eq!(own["span_id"], span_id.as_str());
+        assert_eq!(own["parent_span_id"], "00f067aa0ba902b7");
+        assert_eq!(own["trace_source"], "header");
+
+        let of_another_trace = serde_json::to_value(&in_request[1]).unwrap();
+        let outside = serde_json::to_value(&outside.lock().unwrap()[0]).unwrap();
+        for record in [of_another_trace, outside] {
+            for field in ["span_id", "parent_span_id", "trace_source"] {
+                assert!(record.get(field).is_none(), "{field} names no span of this request: {record}");
+            }
+        }
     }
 }

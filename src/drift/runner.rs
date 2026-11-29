@@ -258,6 +258,8 @@ async fn replay_owner(config: &PipeConfig) -> Option<TeamUsageContext> {
         // Nothing was auto-provisioned: this resolved an existing member or none.
         provisioned: None,
         call_budget,
+        // The surface's configuration names this member, not a caller.
+        member_verified: false,
     })
 }
 
@@ -936,14 +938,13 @@ async fn replay_session(
     messages: &Value,
 ) -> Result<ReplayOutcome, ReplayFailure> {
     let body = json!({ "model": model, "messages": messages });
-    let trace_id = uuid::Uuid::new_v4().to_string();
     match executor
         .execute_with_path_and_auth(
             body,
             default_path,
             crate::pipes::key_source::CallerCredentials::default(),
             None,
-            Some(trace_id),
+            None,
             None,
             Some(DRIFT_RUNNER_IDENTITY.to_string()),
             None,
@@ -1122,6 +1123,7 @@ mod tests {
             provisioned: None,
             budget_period_anchor: None,
             call_budget: None,
+            member_verified: false,
         };
         let (member_id, team_ids) = attribution(Some(&ctx));
         assert_eq!(member_id, "acct-member", "not the synthetic drift-runner member");

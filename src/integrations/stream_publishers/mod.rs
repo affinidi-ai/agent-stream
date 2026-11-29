@@ -9,10 +9,24 @@ mod kinesis;
 mod pulsar;
 mod redis_streams;
 
-pub use kafka::KafkaPublisher;
+pub use kafka::{KafkaPublisher, KafkaSettingsError};
 pub use kinesis::KinesisPublisher;
 pub use pulsar::PulsarPublisher;
 pub use redis_streams::RedisPublisher;
+
+/// Checks the platform settings of a stream configuration as it is saved. A
+/// Kafka stream's connection settings are checked here; the other platforms
+/// check theirs when they send.
+pub fn check_saved_settings(configuration: &Value) -> Result<(), KafkaSettingsError> {
+    match configuration
+        .get("platform")
+        .and_then(Value::as_str)
+        .unwrap_or("kafka")
+    {
+        "kafka" => kafka::check_saved_settings(configuration),
+        _ => Ok(()),
+    }
+}
 
 /// Trait for stream publishing implementations
 #[async_trait]
@@ -128,7 +142,6 @@ mod tests {
     #[tokio::test]
     async fn test_every_platform_refuses_an_internal_destination_before_connecting() {
         let cases = [
-            ("kafka", json!({ "brokers": "10.0.0.5:9092" })),
             ("pulsar", json!({ "brokers": "pulsar://127.0.0.1:6650" })),
             ("redis", json!({ "redis_url": "redis://169.254.169.254:6379" })),
             ("redis", json!({ "redis_url": "unix:///var/run/redis.sock" })),

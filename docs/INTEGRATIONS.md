@@ -127,20 +127,48 @@ so a name cannot rebind to an internal address after the check, and it ignores
 **Webhook.** Each request carries `X-Webhook-Timestamp` (Unix seconds).
 With `signing_secret`, it also carries `X-Webhook-Signature-256: sha256=<hex>`, an
 HMAC-SHA256 over `{timestamp}.{body}`. Values in `headers` are templates too. Without a
-`content` object the payload is `{subject, message, timestamp, integration_id,
-integration_name}`; a stream event without one has the same shape. Any status other than
-2xx is a failure.
+`content` object the payload is `{subject, message, integration_id, integration_name,
+event_id, occurred_at}`; a stream event without one has the same shape. Either way the body
+carries `event_id` and `occurred_at` at its top level and no top-level `timestamp` (see
+[Event id and occurrence time](#event-id-and-occurrence-time)). Any status other than 2xx is
+a failure.
 
 **Stream platforms** ([`src/integrations/stream_publishers/`](../src/integrations/stream_publishers/)):
 
 | `platform` | Settings |
 | --- | --- |
-| `kafka` | `brokers` (`host:port` list, comma separated, port 9092 by default); with `auth_type = "sasl"`, `sasl_username` and `sasl_password` (SASL PLAIN over `SASL_PLAINTEXT`) |
+| `kafka` | `brokers` (`host:port` list, comma separated, port 9092 by default); `security_protocol` (`plaintext`, `ssl`, `sasl_plaintext` or `sasl_ssl`); for a SASL protocol, `sasl_mechanism` (`PLAIN`, `SCRAM-SHA-256` or `SCRAM-SHA-512`), `sasl_username` and `sasl_password_secret_id`; see _Kafka connection_ below |
 | `kinesis` | `region` (default `us-east-1`), `partition_key` (default the integration id); AWS credentials from the default chain |
 | `pulsar` | `brokers` (`pulsar://host:port` or `pulsar+ssl://host:port`); with `auth_type = "token"`, `auth_token` |
 | `redis` | `redis_url` (`redis://host:port`, or `valkey://`; Unix socket URLs are refused); each event is one stream entry with a single `data` field |
 
-**Email and stream destinations.** The SMTP server and the Redis, Kafka and Pulsar hosts
+**Kafka connection.** A Kafka stream takes Agent Gateway's connection settings
+([`stream_publishers/kafka.rs`](../src/integrations/stream_publishers/kafka.rs)).
+`security_protocol` is optional. Without it the older `auth_type` decides: `sasl` with a
+`sasl_username` is `sasl_plaintext`, with `PLAIN` unless `sasl_mechanism` names another, and
+anything else is `plaintext`. A SASL protocol needs a `sasl_mechanism`, a `sasl_username` and
+the password as a `sasl_password_secret_id` reference to the secrets store. Agent Gateway
+also takes a literal password; Agent Stream refuses one at save with "Store sasl_password in
+Secrets and send sasl_password_secret_id", a `${VARIABLE}` template included, since a
+stream's configuration is not filled with runtime variables. An integration saved with an
+inline password before this check keeps it until the password is changed. The password a
+test or delivery resolves is never logged, answered or written into an error; a secret whose
+value holds a NUL byte cannot be used. Amazon MSK with SASL/SCRAM is `sasl_ssl` with
+`SCRAM-SHA-512`. `ssl` and `sasl_ssl` verify the brokers' certificates and host names
+against the system CA store, librdkafka's default CA location. There is no setting for a
+private CA and none that turns verification off: a configuration key that names a TLS or
+certificate setting (one containing `ssl`, `tls`, `verif`, `insecure` or `certificate`) is
+refused. A save that names an unknown `security_protocol` or `sasl_mechanism`, a TLS
+setting, or a SASL protocol without one of the three is refused with `400` naming the
+setting and its allowed values, never the value sent, for example "security_protocol must be
+one of plaintext, ssl, sasl_plaintext or sasl_ssl". A stored configuration that fails these checks fails its tests
+and deliveries.
+
+**Kafka messages.** Each message is the delivery body, keyed by the integration id, with no
+record header. An event's id is the body's top-level `event_id` (see
+[Event id and occurrence time](#event-id-and-occurrence-time)).
+
+**Email and stream destinations.** The SMTP server and the Redis and Pulsar hosts
 are checked against the [strict outbound policy](#strict-outbound-policy), as webhooks are: the host must be a plain
 host name or IP address that resolves, and every address it resolves to must pass it. The check runs when an integration
 is created, when an update changes its type or destination (`smtp_host`, `smtp_port`,
@@ -148,9 +176,12 @@ is created, when an update changes its type or destination (`smtp_host`, `smtp_p
 check resolves as a delivery would), and again on every `POST /v1/integrations/test` and
 every delivery (a trigger or an event). A host name that now resolves elsewhere, a secret
 whose value changed and a destination saved before this check are refused when they send.
-Each send connects to what was checked: SMTP and Redis to the checked address, Kafka and
-Pulsar to the broker list rebuilt from the checked hosts
-([`destinations.rs`](../src/integrations/destinations.rs)).
+Each send connects to what was checked: SMTP and Redis to the checked address, Pulsar to
+the service URL rebuilt from the checked host
+([`destinations.rs`](../src/integrations/destinations.rs)). A Kafka broker may be on any
+address, private, loopback and link-local included, as in Agent Gateway: its `brokers` list
+is checked only for its shape (at most 32 `[PROTOCOL://]host[:port]` entries) and rebuilt
+from the parsed hosts, so a Kafka stream can reach a broker on the appliance's own network.
 
 The test answers a refused destination with `400` and a fixed message that names no
 address. Any other failure to deliver the test message (the connection failed, or the
@@ -199,7 +230,8 @@ held to the strict outbound policy (`validate_webhook_url` and
 `is_blocked_resolved_webhook_ip` in [`src/url_validation.rs`](../src/url_validation.rs)).
 Every caller of these checks uses it, including:
 
-- webhook, Slack and Langfuse publishers, and email and stream destinations;
+- webhook, Slack and Langfuse publishers, and email and stream destinations other than
+  Kafka brokers;
 - the OTLP and metrics exporters;
 - connection tests and Web Fetch;
 - a new or changed LLM provider `default_base_url`, at save and then on every dial to
@@ -248,8 +280,8 @@ must end in `_secret_id` exactly; another case is refused. Every delivery resolv
 references again for the integration's tenant, as does a test given an `integration_id`; a
 test without one resolves them for the caller's token tenant, appliance-wide for a session.
 Resolution fails, naming the key, when a secret is missing, deleted or no longer usable, so
-a credential is never sent empty; a delivery retries a secrets-store error that looks
-transient (a timeout or a lost connection). A save or test that keeps a saved integration's
+a credential is never sent empty; a delivery whose secret cannot be resolved is not
+retried. A save or test that keeps a saved integration's
 references answers that failure only to a caller holding `secrets.view`; anyone else gets
 the `403` described under pinned destination below, so a refusal does not say whether a
 referenced secret is gone or why it fails (a save that succeeds still shows it resolves).
@@ -438,21 +470,63 @@ gains any missing event types). An empty `event_types` receives every event.
 | Event | When | Values beyond the common ones |
 | --- | --- | --- |
 | `pipe.created`, `pipe.updated`, `pipe.deleted` | The surface is saved or deleted | `SURFACE_ID`, `SURFACE_NAME`, `SURFACE_TYPE`, `SURFACE_PROVIDER`, `SURFACE_MODEL`, `SURFACE_ENABLED`, `GOVERNANCE_ENABLED`, `TENANT_ID` |
-| `pipe.executed` | A request completed, buffered or streamed | `SURFACE_ID`, `SURFACE_NAME`, `SURFACE_PROVIDER`, `SURFACE_MODEL`, `INPUT_TOKENS`, `OUTPUT_TOKENS`, `TOTAL_TOKENS`, `COST_USD`, `CURRENCY`, `LATENCY_MS`, `TRACE_ID`, `TENANT_ID`, `STREAMING`, `SUCCESS`, `RECORD_ID`, `REQUEST_CONTENT`, `RESPONSE_CONTENT` |
-| `pipe.error` | A request failed or was refused | `SURFACE_ID`, `SURFACE_NAME`, `ERROR_MESSAGE`, `TENANT_ID` |
+| `pipe.executed` | A request completed, buffered or streamed | `SURFACE_ID`, `SURFACE_NAME`, `SURFACE_PROVIDER`, `SURFACE_MODEL`, `INPUT_TOKENS`, `OUTPUT_TOKENS`, `TOTAL_TOKENS`, `COST_USD`, `CURRENCY`, `LATENCY_MS`, `TRACE_ID`, `SPAN_ID`, `PARENT_SPAN_ID`, `TRACE_SOURCE`, `TENANT_ID`, `STREAMING`, `SUCCESS`, `RECORD_ID`, `REQUEST_CONTENT`, `RESPONSE_CONTENT` |
+| `pipe.error` | A request failed or was refused | `SURFACE_ID`, `SURFACE_NAME`, `ERROR_MESSAGE`, `TENANT_ID`, `TRACE_ID`, `SPAN_ID`, `PARENT_SPAN_ID`, `TRACE_SOURCE` |
 | `pipe.budget.threshold_reached` | Monthly spend crossed the alert threshold | `SURFACE_ID`, `SURFACE_NAME`, `MONTH`, `TOTAL_SPENT_USD`, `BUDGET_LIMIT_USD`, `USAGE_PERCENTAGE`, `REMAINING_BUDGET_USD` |
 | `pipe.budget.exceeded` | Monthly spend passed the budget | As above, with `OVERSPEND_USD` instead of `REMAINING_BUDGET_USD` |
 | `pipe.usage_alert`, `pipe.cost_spike` | A usage alert tripped (cost or token threshold, error rate), or a cost spike over the rolling baseline | `SURFACE_ID`, `SURFACE_NAME`, `ALERT_TYPE`, `THRESHOLD`, `OBSERVED`, `BASELINE`, `MESSAGE` |
 | `member.auto_provisioned` | A caller was provisioned as a new Member | `MEMBER_ID`, `MEMBER_LABEL`, `MEMBER_IDENTIFIER`, `TEAM_IDS`, `TEAM_NAMES` |
 | `drift.detected`, `drift.resolved` | The Drift Harness found drift, or drift ended | `SURFACE_ID`, `SURFACE_NAME`, `DRIFT_STATUS`; `drift.detected` also `DRIFT_DIMENSION`, `DRIFT_BASELINE`, `DRIFT_CURRENT`, `DRIFT_DELTA` |
 
+#### Event id and occurrence time
+
+Every event a webhook or stream integration receives carries `event_id` and `occurred_at` at
+the top level of its body, whatever the integration's template writes there, and no
+top-level `timestamp`. Agent Stream fixes both when it creates the event: `event_id` is a
+random UUID in lower-case hyphenated form, and `occurred_at` is the time the event happened,
+in RFC 3339 with an offset. That is the appliance's clock when the event is created; for an
+audit record, the `event_id` and `occurred_at` the record stores (see
+[Governance audit forwarding](#governance-audit-forwarding)); for a Governance Record, the
+record's own time; for a Connection Point message, the time it was received, whose id is then
+the event id. A manual trigger through the
+Management API is one event with its own id and time; an `EVENT_ID` or `OCCURRED_AT` among
+its variables is replaced. Every destination of the event and every retry sends the same two
+values, so a consumer can count a delivery once and place it at the time it happened.
+Neither value is derived from the request or the caller. An embedded audit record carries the
+same `event_id` and `occurred_at` as the delivery around it, and no `timestamp`. Any other
+`timestamp` key inside the body is sent as written, and a signed Governance Record is sent
+exactly as it was signed. Slack, email and Langfuse messages are not changed.
+
+Templates read the two values as `EVENT_ID` and `OCCURRED_AT`. `TIMESTAMP` is a deprecated
+name for `OCCURRED_AT` and renders the same value. Each time the appliance becomes Active it
+logs one warning for each saved integration whose template still uses `TIMESTAMP`, or, on a
+webhook or a stream, writes a top-level `timestamp` key; the warning names the integration's
+id and name only.
+
+`pipe.executed`, `pipe.error`, the budget, usage-alert and drift events also carry
+`event_id` and `occurred_at` in `NEW_STATE`.
+
 `NEW_STATE` carries the event's full JSON:
 
-- `pipe.executed`: the execution, including `usage_by_stage`, `member_id`, `team_ids`,
-  `team_names` and `tenant_id`.
-- `pipe.error`: `error`, `stage`, `trace_id`, `tenant_id`, the rejection `categories`
-  (`{id, label}`) of a content block, and the `code` of a team-gate (`stage: team_gate`) or
-  usage-limit (`stage: usage_limit`) refusal.
+- `pipe.executed`: the execution, including `trace_id`, `span_id`, `parent_span_id`,
+  `trace_source`, `usage_by_stage`, `member_id`, `team_ids`, `team_names` and `tenant_id`.
+- `pipe.error`: `error`, `stage`, `trace_id`, `span_id`, `parent_span_id`, `trace_source`,
+  `tenant_id`, the rejection `categories` (`{id, label}`) of a content block, and the `code` of
+  a team-gate (`stage: team_gate`) or usage-limit (`stage: usage_limit`) refusal.
+
+`span_id` is the request's own span, 16 lowercase hexadecimal digits; `parent_span_id` is the
+span a valid `traceparent` named, absent otherwise; `trace_source` is `header` when the trace id
+came from `traceparent` or `X-Gateway-Trace-Id` and `minted` when Agent Stream started the trace.
+All three, and their variables, are absent for an event raised outside a request, such as a
+Sandbox execution.
+
+`pipe.error` also names the request's caller the way its Governance Record does:
+`caller_identity_hash` (the peppered hash of the caller's canonical key, never the key itself),
+`caller_identity_kind`, and `caller_identity_verified` (true when a JWT claim, an mTLS
+certificate field or an API key's name named the caller, false when a request header or body
+field did), with `member_id`, `caller_auth_method` (`jwt_bearer`, `api_key` or `mtls`) and
+`principal_key`. Each is absent when the request names no caller. No API key name, JWT
+subject, certificate principal or header value reaches the event.
 - Lifecycle events: `id`, `name`, `description`, `surface_type`, `provider`, `model`,
   `enabled`, `status`, `tenant_id`, `governance_enabled`, `governance_export_otel` and
   `governance_export_integrations`, with the surface defaults applied. `OLD_STATE` is empty on
@@ -471,8 +545,10 @@ Each signed Governance Record is sent, as `governance.record`, to the integratio
 surface's governance export and in `[surface_defaults.governance_export] integrations`
 ([`src/governance/sink.rs`](../src/governance/sink.rs)). Use the `llm_governance` category:
 its values are `RECORD_ID`, `SURFACE_ID`, `SURFACE_NAME`, `CONTENT_HASH`, `PREV_RECORD_HASH`,
-`TIMESTAMP`, `CREDENTIAL` (the signed credential, also the message body and `NEW_STATE`) and
-`RECORD`. Export is best effort and never affects the request or the local record. See
+`TIMESTAMP` (the record's time), `CREDENTIAL` (the signed credential, also the message body
+and `NEW_STATE`) and `RECORD`. A webhook or stream delivery of a record carries the record's
+`event_id` and `occurred_at` at its top level, beside the signed credential, which it leaves
+as signed. Export is best effort and never affects the request or the local record. See
 [`GOVERNANCE_RECORDS.md`](GOVERNANCE_RECORDS.md).
 
 ### Gateway and user events
@@ -518,7 +594,10 @@ when another appliance redeems the point's invitation and the setup is accepted
 ([`src/gateways/connection_points/webhook.rs`](../src/gateways/connection_points/webhook.rs)).
 The subject is `Message on {name}`, the body describes the received message, and the values
 include `CP_ID`, `CP_NAME`, `CP_DESCRIPTION`, `GATEWAY_ID`, `MEDIATOR_ID`, `MESSAGE_ID`,
-`MESSAGE_TYPE`, `FROM_DID`, `MESSAGE_BODY` and `TIMESTAMP`. Each integration is delivered in
+`MESSAGE_TYPE`, `FROM_DID`, `MESSAGE_BODY`, and `EVENT_ID` and `OCCURRED_AT` (the
+message's id and the time it was received, which no configured variable replaces; `TIMESTAMP`,
+`RECEIVED_AT`, and `DATE`, `TIME` and `DATETIME` in UTC, are that same time, not the time of
+delivery). Each integration is delivered in
 its own background task. See [`FABRIC.md`](FABRIC.md#pairing).
 
 ### Governance Audit forwarding
@@ -541,7 +620,16 @@ is `audit.<category>`:
 | `audit.elicitation_sent`, `audit.elicitation_accepted`, `audit.elicitation_declined`, `audit.elicitation_cancelled`, `audit.elicitation_timed_out` | MCP elicitation outcomes |
 | `audit.pre_authorize_blocked` | Pre-authorisation blocked a session for a missing credential |
 
-Values: `AUDIT_RECORD` (the record as JSON, embedded as a JSON object when it fills a whole
+Every audit record stores its own `event_id`, a random UUID minted when the record is
+created, and `occurred_at`, when it was created, so every audit integration, every retry and
+any later delivery of one record send the same id and time. A record written by an earlier
+release keeps its time as `timestamp` and has no `event_id`: it is read with that time as
+`occurred_at` and delivered without an id (see [Known limitations](#known-limitations)).
+
+Values: `EVENT_ID` (the record's `event_id`; unset for a record without one), `OCCURRED_AT`
+(the record's `occurred_at`), `AUDIT_RECORD` (the record as JSON, with its `event_id` and
+`occurred_at` and no `timestamp`, the same two the delivery carries at its top level,
+embedded as a JSON object when it fills a whole
 string value of a JSON template, inserted as text elsewhere), `AUDIT_CATEGORY`,
 `AUDIT_TRACE_ID`, `AUDIT_SURFACE_ID`, `AUDIT_SURFACE_NAME`, `AUDIT_PROTOCOL`,
 `AUDIT_AGENT_DID`, `AUDIT_VIA_FABRIC`, `AUDIT_PRINCIPAL` (the authenticated subject),
@@ -588,14 +676,19 @@ Every category includes the general variables:
 | --- | --- |
 | `APPLIANCE_ID` | The Appliance ID set in Settings › System Settings (`appliance_id`), filled on every delivery and never from event or caller values; left unfilled while none is set. It is not the appliance DID |
 | `EVENT_TYPE` | For example `pipe.executed` |
-| `TIMESTAMP` | RFC 3339 |
+| `EVENT_ID` | The event's random UUID, the same on every destination and retry ([Event id and occurrence time](#event-id-and-occurrence-time)) |
+| `OCCURRED_AT` | RFC 3339, the time the event happened, the same on every destination and retry; for an audit record, its stored `occurred_at`; for a Governance Record, the record's own time |
+| `TIMESTAMP` | Deprecated: use `OCCURRED_AT`. RFC 3339, the time the event happened, the same value as `OCCURRED_AT` on every destination and retry |
 | `NEW_STATE`, `OLD_STATE` | The resource after and before the event, as JSON |
 
 Placeholders match `integration.variable_pattern` in `agent-stream.json`, by default
 `${NAME}`, `${NAME:Label}` (the label is ignored) and `$NAME`. A name starting with
 `integration.custom_variable_prefix` (default `_`), such as `${_TEAM_CHANNEL}`, is a custom
 variable, filled from a trigger configuration's `variables`. A Surface mapping's variable values
-are themselves templates over the event's values.
+are themselves templates over the event's values. A mapping variable replaces an event value of
+the same name, except `EVENT_ID`, `OCCURRED_AT` and `TIMESTAMP`: a mapping variable with one
+of these names is ignored, with a warning naming the variable and the integration id, so the
+event keeps the id and time the appliance gave it.
 
 Rendering follows the integration's category: only variables in that category's catalogue,
 plus custom variables, are replaced; any other placeholder is left as written. An integration
@@ -607,22 +700,47 @@ stream templates are substituted inside the JSON structure, so a value cannot br
 A delivery loads the integration, refuses it when it is not `active`, when its type has no
 publisher, or, from an event trigger, when it is an `audit` integration, and then calls the
 publisher with retries: up to five, the first after up to one second and the rest after up to
-16 seconds each, with random jitter. A failure is retried only when its error or any underlying
-cause contains `timeout`, `connection` or `network` (case-insensitive); any other failure is logged and dropped. A
-retried delivery can arrive more than once.
+16 seconds each, with random jitter. Every attempt resolves the integration's secrets again
+and, for a destination held to the strict outbound policy, checks its address again. Only a
+transient failure is retried:
+
+| Destination | Transient |
+| --- | --- |
+| Webhook, Slack, Langfuse | A connection that cannot be made or is lost before an answer, a timeout, and the answers `408`, `425`, `429`, `500`, `502`, `503` and `504` |
+| Kafka | Message timed out, queue full, all brokers down, broker transport failure, request or operation timed out, leader not available, not leader for partition, broker or replica not available, network exception, not enough replicas (before or after append) |
+| Kinesis, Pulsar, Redis, email | A connection that cannot be made, and a timeout |
+
+Every other failure is tried once: any other `4xx` (authentication and request errors among
+them), a configuration error, a secret that cannot be resolved, a destination the address
+check refuses, before the request or when the connection is made, a webhook, Slack or
+Langfuse destination whose TLS certificate fails verification, a payload that cannot be
+serialised. A DNS lookup that fails or returns no address is a connection that cannot be
+made. A `Retry-After` of whole seconds on a
+`429` or `503` makes the next wait at least that long, up to 16 seconds; any other form,
+an HTTP date included, is ignored. One delivery stops after 120 seconds, attempts and
+waits included: an attempt still running then is cut off, and a wait that would end past it
+is not started. Each retried attempt logs one warning with the
+integration, the attempt number and the wait, never the error text; the final failure is
+logged once. Every delivery's outcome, and every Surface event a mapped integration did not
+receive because it is inactive, missing, of an unknown type or the integration store is not
+available, is counted in `agent_stream_integration_events_total` (see
+[`OBSERVABILITY.md`](OBSERVABILITY.md#metrics)). A retried delivery can arrive more than once;
+every webhook or stream copy carries the same `event_id`.
 
 Where a delivery runs:
 
 | Event | Runs |
 | --- | --- |
-| `pipe.executed` on a buffered response | Inline: the handler awaits delivery, retries included, before it returns the response |
+| `pipe.executed` on a buffered response or a Sandbox run | In a spawned task, inside a snapshot of the request's context; the response does not wait for it |
 | `pipe.executed` on a streamed response | In a spawned task after the stream ends |
 | `pipe.error` from a team-gate or usage-limit refusal | In a spawned task |
 | Budget events | In a background task, skipped with a warning when 100 background tasks are already running |
 | Connection Point invitation integrations | One spawned task per integration |
 | `audit.*` | The audit dispatcher queues above |
 
-Within one event, a surface's matching integrations are delivered one after another.
+Within one event, a surface's matching integrations are delivered one after another. A
+delivery still running, or waiting to be retried, when the appliance stops is lost; nothing
+records or resends it.
 
 ## Known limitations
 
@@ -634,22 +752,26 @@ Within one event, a surface's matching integrations are delivered one after anot
   member values (`INPUT_TOKENS`, `COST_USD`, `REQUEST_CONTENT`, `MONTH`, `ALERT_TYPE`,
   `MEMBER_ID` and others). A `pipe` template that names them is refused on save and would not
   be substituted; read them from `${NEW_STATE}`, or use an integration without a category.
-- Retry depends on error wording: an HTTP error status from a webhook or Slack does not
-  match, so those deliveries are attempted once. A transport failure is retried only when its
-  error chain contains one of those words, as a refused connection does; a request that
-  times out ("operation timed out") does not match and is attempted once.
-- Kafka SASL authentication uses `SASL_PLAINTEXT`; there is no TLS option.
 - A delivery to an email or stream destination the check refuses fails, and the appliance
   log names the refused setting. An integration saved with an internal destination before
   this check stops delivering until its destination changes. Only `integrations.edit`
   holders can set, test or trigger a destination.
-- Kafka and Pulsar clients resolve the checked broker names again when they connect, and
-  connect to the brokers the cluster advertises (Kafka) or redirects a topic lookup to
-  (Pulsar), so a broker that passed the check can steer the client to an internal address.
-  Closing it needs a connect hook in each client; the Rust Kafka bindings do not expose
-  librdkafka's connect callback.
+- The Pulsar client resolves the checked host name again when it connects, and connects to
+  the broker a topic lookup redirects it to, so a service URL that passed the check can steer
+  the client to an internal address. Closing it needs a connect hook in the client.
+- A Kafka broker is not held to the strict outbound policy, so an `integrations.edit`
+  holder, a tenant's token included, can point a Kafka stream, and its tests, at any
+  address the appliance can reach. The appliance speaks only the Kafka protocol to it.
 - The example `agent-stream.json` does not list the `langfuse` type, so add it to
   `integration.types` before creating a Langfuse integration.
+- Audit log rows are never rewritten. A row written before rows carried an `event_id` keeps
+  its time as `timestamp` on disk and has no `event_id`; the audit APIs answer it with that
+  time as `occurred_at` and no `event_id`, and a storage export keeps it as stored.
+- An earlier release cannot read an audit row written in the current shape: it requires
+  `timestamp`, skips a row without one, and so leaves every row written since the upgrade out
+  of its `GET /api/v1/audit` and `GET /api/v1/delegation-audit` pages, their totals and
+  category counts, and the dashboard's audit views. The rows stay in the file and are read
+  again after upgrading.
 
 ## Related
 

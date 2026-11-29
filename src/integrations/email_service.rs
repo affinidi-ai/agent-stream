@@ -325,7 +325,12 @@ fn deliver(
         }
         Err(e) => {
             error!("Failed to send email: {}", e);
-            Err(anyhow::anyhow!("SMTP error: {}", e))
+            let failure = anyhow::anyhow!("SMTP error: {}", e);
+            if e.is_timeout() || crate::integrations::delivery::is_connect_failure_or_timeout(&e) {
+                Err(crate::integrations::delivery::transient(failure))
+            } else {
+                Err(failure)
+            }
         }
     }
 }

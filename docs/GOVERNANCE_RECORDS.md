@@ -38,10 +38,18 @@ the transcript of one interaction.
 
 - `record_id`, `trace_id`, `surface_id`, `surface_name`, `timestamp`.
 - `trace_id` is the request's single trace id, shared with its policy decisions,
-  `pipe.executed`, and `pipe.error`. When Agent Gateway forwarded the request it is
-  Agent Gateway's `X-Gateway-Trace-Id` (reused only when it is a UUID); otherwise
-  Agent Stream mints one. Blocked, denied, failed, and streamed records carry it too,
+  `pipe.executed`, and `pipe.error`. It continues the trace the request's `traceparent` or
+  `X-Gateway-Trace-Id` header names (each used only when it is valid); otherwise
+  Agent Stream mints one. It is written as 32 lowercase hexadecimal digits, as
+  [`OBSERVABILITY.md`](OBSERVABILITY.md#request-correlation) describes. Blocked, denied,
+  failed, and streamed records carry it too,
   and responses return it in `x-agent-stream-trace-id`.
+- `span_id`, `parent_span_id` and `trace_source` place the record in that trace:
+  `span_id` is the request's own span (16 lowercase hexadecimal digits),
+  `parent_span_id` the span a valid `traceparent` named, and `trace_source` is `header`
+  when the trace id came from a request header or `minted` when Agent Stream started the
+  trace. A record carries them only when its `trace_id` is its request's; a header-named
+  trace is the caller's claim, never proof of where the request came from.
 - `caller_identity_hash` is a peppered HMAC-SHA256, never the raw identifier. It is
   computed over one canonical key on every path: the Member the caller resolves to
   through the Surface's team attribution (looked up the same way the team gate does,
@@ -49,6 +57,11 @@ the transcript of one interaction.
   principal. The built-in anonymous Member never identifies a caller.
   `caller_identity_kind` says which key was used: `member`, `subject` (JWT `sub`),
   `api_key` (key name), or `mtls` (certificate principal).
+- `caller_identity_verified` says whether that key came from a verified source: `true` for
+  an authenticated principal, a Member named by a JWT claim, an mTLS certificate field or an
+  API key's name, or a Member auto-provisioned from the authenticated caller; `false` for a
+  Member named by a request header or a field of the request body, which the caller
+  controls. It is absent when the record names no caller.
 - `principal_key` is a keyed hash of the authenticated caller that Agent Gateway
   computes the same way, for matching one person across both appliances: lowercase
   hex `HMAC-SHA256(AS_PRINCIPAL_KEY_SECRET, input)`, where `input` is
@@ -142,11 +155,18 @@ restored answer; the provider received only NER IDs (see
 - `usage_estimated` is `true` when a stream on a key that bills reported no usage
   and its tokens and cost are an estimate.
 
-Optional fields (`currency`, `usage_by_stage`, `billed_cost`, `key_source`,
-`key_sources`, `usage_estimated`, `caller_identity_kind`, `principal_key`,
-`member_id`, `team_ids`, `team_names`, `tenant_id`, and the stages' `policy_name`,
-`categories`, and `key_source`) are omitted when absent, so records written without
-them keep their content hash.
+Optional fields (`span_id`, `parent_span_id`, `trace_source`, `currency`,
+`usage_by_stage`, `billed_cost`, `key_source`, `key_sources`, `usage_estimated`,
+`caller_identity_kind`, `caller_identity_verified`, `principal_key`, `member_id`, `team_ids`, `team_names`,
+`tenant_id`, and the stages' `policy_name`, `categories`, and `key_source`) are omitted
+when absent, so records written without them keep their content hash.
+
+A new field enters the canonical form, the content hash and the signed
+`credentialSubject` of every record that carries it. `verify_chain` recomputes the hash
+from the typed record, so a binary older than the field cannot verify such a record and a
+rollback reports a broken chain. A verifier that checks the proof over the stored
+credential JSON is unaffected; one that rebuilds the subject from a fixed field list must
+learn the new fields.
 
 ## Signing and encryption
 
@@ -373,7 +393,8 @@ Each signed record can also be exported, in addition to the local store
   `CONTENT_HASH`, `PREV_RECORD_HASH`, `CREDENTIAL`, `RECORD`, `TIMESTAMP`, `NEW_STATE`
   (the signed VC), and `EVENT_TYPE` (`governance.record`); the signed VC is passed as the
   message body. The **LLM Governance** integration
-  category offers these variables.
+  category offers these variables. A webhook or stream delivery also carries the record's
+  `event_id` and `occurred_at` at its top level and leaves the signed VC as it was signed.
 
 Export is best-effort and asynchronous; the local store is the source of truth. A
 delivery failure is logged and never blocks the request or drops the local record.

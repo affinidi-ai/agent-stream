@@ -8,7 +8,7 @@
 //! it) and counts it as `agent_stream_audit_forward_total{result="dropped", integration_id}`.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -18,6 +18,7 @@ use tracing::{debug, warn};
 
 use crate::delegation_vault::audit::{DelegationAuditAction, DelegationAuditEvent, action_category};
 use crate::metrics::backends::prometheus::track_audit_forward;
+use crate::observability::warn_throttle::{WARN_INTERVAL as DROP_WARN_INTERVAL, WarnThrottle};
 use crate::storage::Integration;
 
 /// Integration category whose integrations receive governance audit records.
@@ -26,8 +27,6 @@ pub const AUDIT_CATEGORY: &str = "audit";
 /// Refusal for a gateway, connection point, user or identity that tries to link an audit integration.
 pub const AUDIT_INTEGRATION_NOT_LINKABLE: &str =
     "Governance audit integrations receive only VP Audit Log records and cannot be linked";
-
-const DROP_WARN_INTERVAL: Duration = Duration::from_secs(10);
 
 /// Every audit record category, as `(category, name, description)`. Its event
 /// type is `audit.<category>`.
@@ -145,9 +144,8 @@ pub fn audit_variables(event: &DelegationAuditEvent) -> HashMap<String, String> 
         _ => PolicyVariables::default(),
     };
 
-    HashMap::from([
+    let mut variables = HashMap::from([
         ("EVENT_TYPE".to_string(), audit_event_type(event)),
-        ("TIMESTAMP".to_string(), event.timestamp.clone()),
         ("AUDIT_RECORD".to_string(), serde_json::to_string(event).unwrap_or_default()),
         ("AUDIT_CATEGORY".to_string(), action_category(&event.event).to_string()),
         ("AUDIT_TRACE_ID".to_string(), text(&event.trace_id)),
@@ -167,7 +165,11 @@ pub fn audit_variables(event: &DelegationAuditEvent) -> HashMap<String, String> 
         ("AUDIT_POLICY_CONTENT_HASH".to_string(), policy.content_hash),
         ("AUDIT_VP_JWT".to_string(), text(&event.vp_jwt)),
         ("AUDIT_VP_FINGERPRINT".to_string(), text(&event.vp_fingerprint)),
-    ])
+    ]);
+    event
+        .stamp
+        .insert_into(&mut variables);
+    variables
 }
 
 #[derive(Default)]
@@ -182,6 +184,9 @@ struct PolicyVariables {
 }
 
 /// One audit record, rendered once and shared by every subscribed integration.
+/// Its `EVENT_ID` and `OCCURRED_AT` are the row's own `event_id` and time, so
+/// every integration, every retry and any later delivery of the row send the
+/// same two; a row without an id sends none.
 #[derive(Debug)]
 pub(crate) struct AuditDelivery {
     subject: String,
@@ -262,39 +267,6 @@ pub fn forward(event: DelegationAuditEvent) {
 /// Make the dispatcher reload its subscriber list before the next record.
 pub fn invalidate_subscribers() {
     production_stale_flag().store(true, Ordering::Release);
-}
-
-/// Rate-limits a repeating WARN to one per [`DROP_WARN_INTERVAL`]. `record`
-/// counts an occurrence and, when a WARN may be logged, returns how many
-/// occurrences it stands for.
-struct WarnThrottle {
-    pending: AtomicU64,
-    last: std::sync::Mutex<Option<Instant>>,
-}
-
-impl WarnThrottle {
-    const fn new() -> Self {
-        Self {
-            pending: AtomicU64::new(0),
-            last: std::sync::Mutex::new(None),
-        }
-    }
-
-    fn record(&self) -> Option<u64> {
-        self.pending
-            .fetch_add(1, Ordering::Relaxed);
-        let Ok(mut last) = self.last.try_lock() else {
-            return None;
-        };
-        if last.is_some_and(|at| at.elapsed() < DROP_WARN_INTERVAL) {
-            return None;
-        }
-        *last = Some(Instant::now());
-        Some(
-            self.pending
-                .swap(0, Ordering::Relaxed),
-        )
-    }
 }
 
 async fn load_subscribers_from_storage() -> Option<HashSet<String>> {
@@ -523,7 +495,7 @@ mod tests {
         let variables = audit_variables(&event);
 
         assert_eq!(variables["EVENT_TYPE"], "audit.policy_decision");
-        assert_eq!(variables["TIMESTAMP"], event.timestamp);
+        assert_eq!(variables["TIMESTAMP"], event.stamp.occurred_at);
         assert_eq!(variables["AUDIT_CATEGORY"], "policy_decision");
         assert_eq!(variables["AUDIT_TRACE_ID"], "trace-1");
         assert_eq!(variables["AUDIT_SURFACE_ID"], "pipe-1");
@@ -620,6 +592,165 @@ mod tests {
             .difference(&produced)
             .collect();
         assert!(never_set.is_empty(), "offered variables that are never set: {never_set:?}");
+    }
+
+    #[test]
+    fn an_audit_delivery_carries_one_event_id_and_the_record_time() {
+        let event = policy_decision("deny");
+        let delivery = AuditDelivery::from_event(&event);
+        let id = delivery
+            .variables
+            .get("EVENT_ID")
+            .cloned();
+        assert!(
+            id.as_deref()
+                .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()),
+            "EVENT_ID {id:?}"
+        );
+        assert_eq!(delivery.variables["OCCURRED_AT"], event.stamp.occurred_at);
+        let record: serde_json::Value = serde_json::from_str(&delivery.variables["AUDIT_RECORD"]).unwrap();
+        assert_eq!(record, serde_json::to_value(&event).unwrap(), "the record is still the VP Audit Log row");
+
+        let next = AuditDelivery::from_event(&policy_decision("deny"));
+        assert_ne!(next.variables.get("EVENT_ID"), id.as_ref(), "each record is its own event");
+
+        let offered = crate::integrations::runtime_variables::get_variable_names_for_category(AUDIT_CATEGORY);
+        for name in ["EVENT_ID", "OCCURRED_AT"] {
+            assert!(
+                offered
+                    .iter()
+                    .any(|offered| offered == name),
+                "{name} is offered to audit templates"
+            );
+        }
+    }
+
+    #[test]
+    fn every_delivery_of_one_audit_row_carries_the_rows_id_and_time() {
+        let event = policy_decision("deny");
+
+        let first = AuditDelivery::from_event(&event);
+        let second = AuditDelivery::from_event(&event);
+
+        assert_eq!(
+            first
+                .variables
+                .get("EVENT_ID"),
+            second
+                .variables
+                .get("EVENT_ID"),
+            "a second delivery of the row"
+        );
+        assert_eq!(first.variables["EVENT_ID"], event.stamp.event_id, "the row's own id");
+        assert_eq!(first.variables["OCCURRED_AT"], event.stamp.occurred_at);
+    }
+
+    #[test]
+    fn an_audit_row_without_an_event_id_is_delivered_without_one() {
+        let mut event = policy_decision("deny");
+        event.stamp.event_id.clear();
+
+        let delivery = AuditDelivery::from_event(&event);
+
+        assert_eq!(
+            delivery
+                .variables
+                .get("EVENT_ID"),
+            None
+        );
+        assert_eq!(delivery.variables["OCCURRED_AT"], event.stamp.occurred_at);
+    }
+
+    /// What a webhook and a stream audit integration send for `event`, with the
+    /// dashboard's `record` template and a top-level `timestamp`.
+    fn delivered_bodies(event: &DelegationAuditEvent) -> Vec<serde_json::Value> {
+        let delivery = AuditDelivery::from_event(event);
+        ["webhook", "stream"]
+            .into_iter()
+            .map(|integration_type| {
+                let integration = Integration::new(
+                    "Audit sink".to_string(),
+                    String::new(),
+                    integration_type.to_string(),
+                    serde_json::json!({}),
+                    serde_json::json!({
+                        "event_type": "${EVENT_TYPE}",
+                        "category": "${AUDIT_CATEGORY}",
+                        "record": "${AUDIT_RECORD}",
+                        "timestamp": "${TIMESTAMP}"
+                    }),
+                    "active".to_string(),
+                    Some(AUDIT_CATEGORY.to_string()),
+                );
+                crate::integrations::publishers::delivery_body(
+                    &integration,
+                    &delivery.subject,
+                    &delivery.message,
+                    &delivery.variables,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_delivered_audit_record_carries_the_deliverys_event_id_and_time_and_no_timestamp() {
+        let event = policy_decision("deny");
+
+        for body in delivered_bodies(&event) {
+            assert_eq!(body["event_id"], event.stamp.event_id.as_str(), "{body}");
+            assert_eq!(
+                body["occurred_at"],
+                event
+                    .stamp
+                    .occurred_at
+                    .as_str(),
+                "{body}"
+            );
+            assert_eq!(body["record"]["event_id"], body["event_id"], "{body}");
+            assert_eq!(body["record"]["occurred_at"], body["occurred_at"], "{body}");
+            assert_eq!(body["record"]["event"]["policy_decision"]["decision"], "deny", "{body}");
+            assert!(
+                body.get("timestamp")
+                    .is_none(),
+                "{body}"
+            );
+            assert!(
+                body["record"]
+                    .get("timestamp")
+                    .is_none(),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_delivered_audit_row_written_before_carries_its_time_and_no_event_id() {
+        let event: DelegationAuditEvent =
+            serde_json::from_str(r#"{"timestamp":"2026-08-07T00:00:00Z","event":"token_injected","via_fabric":false}"#)
+                .unwrap();
+
+        for body in delivered_bodies(&event) {
+            assert_eq!(body["occurred_at"], "2026-08-07T00:00:00Z", "{body}");
+            assert_eq!(body["record"]["occurred_at"], "2026-08-07T00:00:00Z", "{body}");
+            assert!(body.get("event_id").is_none(), "{body}");
+            assert!(
+                body["record"]
+                    .get("event_id")
+                    .is_none(),
+                "{body}"
+            );
+            assert!(
+                body.get("timestamp")
+                    .is_none(),
+                "{body}"
+            );
+            assert!(
+                body["record"]
+                    .get("timestamp")
+                    .is_none(),
+                "{body}"
+            );
+        }
     }
 
     #[test]
@@ -956,16 +1087,5 @@ mod tests {
         let slow = harness.collect(3).await;
         assert_eq!(slow["slow"], traces(&["t1", "t2", "t3"]), "the in-flight record plus a full queue survive");
         harness.assert_quiet().await;
-    }
-
-    #[test]
-    fn warn_throttle_logs_once_per_interval_and_counts_what_it_held_back() {
-        let throttle = WarnThrottle::new();
-        assert_eq!(throttle.record(), Some(1), "the first occurrence is logged");
-        assert_eq!(throttle.record(), None);
-        assert_eq!(throttle.record(), None);
-
-        *throttle.last.lock().unwrap() = Instant::now().checked_sub(DROP_WARN_INTERVAL);
-        assert_eq!(throttle.record(), Some(3), "the next WARN reports the held-back occurrences");
     }
 }

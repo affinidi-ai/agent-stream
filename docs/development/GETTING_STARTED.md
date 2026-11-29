@@ -132,6 +132,8 @@ make run-debug
 
 On macOS the certificate step adds the generated local certificate to the system keychain and asks for your password.
 
+On macOS every `make` target exports `PKG_CONFIG_PATH` with the Homebrew copies of `cyrus-sasl`, `libxml2`, `libxslt` and `libxmlsec1` first, ahead of any value already set. Without it the build links the system `libxml2` beside Homebrew's, and the binary crashes when it verifies an XML signature. A `cargo` command run outside `make` needs the same `PKG_CONFIG_PATH`.
+
 During initial configuration, the setup asks for a public URL for this instance. Press Enter to use localhost unless you are intentionally testing through a configured public tunnel.
 
 The first build may take several minutes. Later builds are incremental.

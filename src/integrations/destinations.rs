@@ -7,7 +7,8 @@
 //! refused, and so is anything that is not a TCP host and port. A saved
 //! destination that no longer passes, because its name now resolves elsewhere,
 //! its secret changed or it was saved before these checks, is refused when it
-//! delivers.
+//! delivers. Kafka brokers are the exception: their list is checked for shape
+//! only, and a broker may be on any address.
 
 use std::net::SocketAddr;
 
@@ -67,11 +68,11 @@ pub async fn redis(redis_url: &str) -> Result<ConnectionInfo, DestinationError> 
     Ok(info.set_addr(ConnectionAddr::Tcp(address.ip().to_string(), port)))
 }
 
-/// Check every broker of a Kafka `bootstrap.servers` list
+/// Check the shape of every broker of a Kafka `bootstrap.servers` list
 /// (`[PROTOCOL://]host[:port]`, comma separated, IPv6 in brackets, port 9092 by
-/// default) and return the list rebuilt from the checked hosts, so the client
-/// resolves exactly the names that were checked.
-pub async fn kafka_brokers(brokers: &str) -> Result<String, DestinationError> {
+/// default) and return the list rebuilt from the parsed hosts. A Kafka broker
+/// may be on any address, as in Agent Gateway, so no address is refused.
+pub fn kafka_brokers(brokers: &str) -> Result<String, DestinationError> {
     let invalid = || {
         DestinationError::Invalid(format!(
             "brokers must be a comma-separated list of at most {KAFKA_MAX_BROKERS} host:port entries"
@@ -101,7 +102,6 @@ pub async fn kafka_brokers(brokers: &str) -> Result<String, DestinationError> {
         };
         let (host, port) = split_host_port(address, KAFKA_DEFAULT_PORT).ok_or_else(invalid)?;
         let parsed = host_of("brokers", host)?;
-        first_public_address("brokers", &parsed, port).await?;
         checked.push(match protocol {
             Some(protocol) => format!("{protocol}://{parsed}:{port}"),
             None => format!("{parsed}:{port}"),
@@ -143,7 +143,8 @@ pub async fn pulsar_url(brokers: &str) -> Result<String, DestinationError> {
 
 /// Check the destination a new or changed `configuration` names: the SMTP
 /// server of an email integration, or the Redis, Kafka or Pulsar host of a
-/// stream. A destination setting that is absent is left to the sender, as is
+/// stream (a Kafka list for its shape only). A destination setting that is
+/// absent is left to the sender, as is
 /// an SMTP port it cannot use (whether the host is public does not depend on
 /// the port), and other integration types are checked when they send.
 pub async fn check(
@@ -173,9 +174,7 @@ pub async fn check(
             ("redis", Some(redis_url), _) => redis(redis_url)
                 .await
                 .map(|_| ()),
-            ("kafka", _, Some(brokers)) => kafka_brokers(brokers)
-                .await
-                .map(|_| ()),
+            ("kafka", _, Some(brokers)) => kafka_brokers(brokers).map(|_| ()),
             ("pulsar", _, Some(brokers)) => pulsar_url(brokers)
                 .await
                 .map(|_| ()),
@@ -374,20 +373,67 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_kafka_one_internal_broker_refuses_the_list() {
+    async fn a_kafka_broker_on_a_private_address_is_accepted() {
         for brokers in [
             "10.0.0.5:9092",
             "93.184.216.34:9092,127.0.0.1:9092",
             "PLAINTEXT://169.254.169.254:9092",
             "[::1]:9092",
             "localhost",
+            "kafka.internal:9093",
         ] {
-            assert_not_public(kafka_brokers(brokers).await, brokers);
+            match kafka_brokers(brokers) {
+                Ok(_) => {}
+                other => panic!("{brokers}: expected the list, got {other:?}"),
+            }
+            match check("stream", &json!({ "platform": "kafka", "brokers": brokers })).await {
+                Ok(()) => {}
+                other => panic!("{brokers}: expected Ok, got {other:?}"),
+            }
         }
     }
 
     #[tokio::test]
-    async fn test_kafka_malformed_lists_are_invalid() {
+    async fn every_other_destination_keeps_its_address_check() {
+        for (integration_type, configuration) in [
+            ("email", json!({ "smtp_host": "10.0.0.5", "smtp_port": 25 })),
+            ("email", json!({ "smtp_host": "localhost", "smtp_port": 587 })),
+            ("stream", json!({ "platform": "redis", "redis_url": "redis://127.0.0.1:6379" })),
+            ("stream", json!({ "platform": "redis", "redis_url": "redis://169.254.169.254:6379" })),
+            ("stream", json!({ "platform": "pulsar", "brokers": "pulsar://[::1]:6650" })),
+            ("stream", json!({ "platform": "pulsar", "brokers": "pulsar+ssl://10.0.0.5" })),
+        ] {
+            assert_not_public(check(integration_type, &configuration).await, &configuration.to_string());
+        }
+        match check("stream", &json!({ "platform": "kinesis", "region": "eu-west-1" })).await {
+            Ok(()) => {}
+            other => panic!("kinesis names no host: expected Ok, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn every_other_publisher_keeps_its_address_check() {
+        use crate::integrations::publishers::INTEGRATION_REGISTRY;
+
+        for (integration_type, configuration) in [
+            ("webhook", json!({ "url": "http://10.0.0.1/hook" })),
+            ("slack", json!({ "webhook_url": "http://127.0.0.1/hook" })),
+            ("langfuse", json!({ "public_key": "pk", "secret_key": "sk", "host": "http://169.254.169.254" })),
+        ] {
+            let publisher = INTEGRATION_REGISTRY
+                .get(integration_type)
+                .unwrap_or_else(|| panic!("{integration_type} is not registered"));
+            assert!(
+                publisher
+                    .validate_config(&configuration)
+                    .is_err(),
+                "{integration_type} {configuration}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_kafka_malformed_lists_are_invalid() {
         for brokers in [
             "",
             " , ",
@@ -399,27 +445,26 @@ mod tests {
             "://93.184.216.34",
             "SASL SSL://93.184.216.34",
         ] {
-            assert_invalid(kafka_brokers(brokers).await, brokers);
+            assert_invalid(kafka_brokers(brokers), brokers);
         }
     }
 
-    #[tokio::test]
-    async fn test_kafka_list_longer_than_the_limit_is_invalid() {
+    #[test]
+    fn test_kafka_list_longer_than_the_limit_is_invalid() {
         let at_limit = vec!["93.184.216.34:9092"; KAFKA_MAX_BROKERS].join(",");
         let over_limit = vec!["93.184.216.34:9092"; KAFKA_MAX_BROKERS + 1].join(",");
 
-        match kafka_brokers(&at_limit).await {
+        match kafka_brokers(&at_limit) {
             Ok(rebuilt) => assert_eq!(rebuilt, at_limit),
             other => panic!("a list at the limit must pass, got {other:?}"),
         }
-        assert_invalid(kafka_brokers(&over_limit).await, "over the limit");
+        assert_invalid(kafka_brokers(&over_limit), "over the limit");
     }
 
-    #[tokio::test]
-    async fn test_kafka_list_is_rebuilt_from_the_checked_hosts() {
+    #[test]
+    fn test_kafka_list_is_rebuilt_from_the_checked_hosts() {
         let rebuilt =
-            kafka_brokers(" 93.184.216.34 , SASL_SSL://93.184.216.35:9093,[2606:2800:220:1:248:1893:25c8:1946]:9094")
-                .await;
+            kafka_brokers(" 93.184.216.34 , SASL_SSL://93.184.216.35:9093,[2606:2800:220:1:248:1893:25c8:1946]:9094");
 
         match rebuilt {
             Ok(rebuilt) => assert_eq!(
@@ -483,7 +528,6 @@ mod tests {
         for (integration_type, configuration) in [
             ("email", json!({ "smtp_host": "10.0.0.5", "smtp_port": 25 })),
             ("stream", json!({ "platform": "redis", "redis_url": "redis://127.0.0.1:6379" })),
-            ("stream", json!({ "brokers": "169.254.169.254:9092" })),
             ("stream", json!({ "platform": "pulsar", "brokers": "pulsar://[::1]:6650" })),
         ] {
             assert_not_public(check(integration_type, &configuration).await, &configuration.to_string());

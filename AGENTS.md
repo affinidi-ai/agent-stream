@@ -184,7 +184,7 @@ Do not summarise these here. Update the owning document in the same change as th
 ### Commands to run
 
 1. compile check: `cargo test --no-run 2>&1 | grep -E "^error\[E|^warning|^\s*-->|Finished"`
-2. module tests: `cargo test --bin agent-stream "<module name>"`
+2. module tests: `make test-module test="<module name>"`
 
 `make test` and the other test targets prepare the test environment they need through
 `make config-test`. Run `make config-test` once before invoking `cargo test` directly.

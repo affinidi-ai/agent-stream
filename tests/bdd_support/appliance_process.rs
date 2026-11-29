@@ -5,8 +5,7 @@ use std::time::Duration;
 use tokio::process::{Child, Command};
 
 use crate::bdd_support::config::{
-    EncryptionSettings, ScenarioConfig, provider_endpoint_allowlist, write_prompt_guard_definitions,
-    write_scenario_config,
+    EncryptionSettings, ScenarioConfig, endpoint_allowlist, write_prompt_guard_definitions, write_scenario_config,
 };
 use crate::bdd_support::ports::{ReservedPort, reserve_free_port};
 
@@ -27,6 +26,8 @@ pub struct ApplianceProcess {
 #[derive(Debug, Default)]
 pub struct LaunchOptions<'a> {
     pub provider_base_urls: &'a [String],
+    /// Integration destinations on loopback the appliance may deliver to.
+    pub integration_endpoints: &'a [String],
     pub terms_enabled: bool,
     pub affinidi_terms_url: Option<&'a str>,
     pub encryption: EncryptionSettings,
@@ -48,11 +49,13 @@ impl ApplianceProcess {
     pub async fn start_with_terms(
         root: &Path,
         provider_base_urls: &[String],
+        integration_endpoints: &[String],
         terms_enabled: bool,
         affinidi_terms_url: Option<String>,
     ) -> Self {
         let options = LaunchOptions {
             provider_base_urls,
+            integration_endpoints,
             terms_enabled,
             affinidi_terms_url: affinidi_terms_url.as_deref(),
             ..LaunchOptions::default()
@@ -85,7 +88,7 @@ impl ApplianceProcess {
             write_prompt_guard_definitions(&config.config_dir, definitions);
         }
         let base_url = format!("http://127.0.0.1:{port}");
-        let allowlist = provider_endpoint_allowlist(options.provider_base_urls);
+        let allowlist = endpoint_allowlist(options.provider_base_urls, options.integration_endpoints);
         let log_path = root.join("agent-stream.log");
         let log_file = std::fs::File::create(&log_path).expect("agent-stream log should be created");
         let stderr_log = log_file

@@ -4,7 +4,7 @@ import { fieldGroups } from './fieldGroups';
 import type { AuditEntry } from './types';
 
 const entry: AuditEntry = {
-  timestamp: '2026-08-13T14:00:00Z',
+  occurred_at: '2026-08-13T14:00:00Z',
   trace_id: 'trace-1',
   event: {
     audit_configuration_changed: {
@@ -56,7 +56,7 @@ describe('audit configuration events', () => {
   it('does not classify unrelated events as audit configuration changes', () => {
     expect(
       auditConfigurationChange({
-        timestamp: '2026-08-13T14:00:00Z',
+        occurred_at: '2026-08-13T14:00:00Z',
         event: 'token_injected',
       })
     ).toBeNull();

@@ -2482,10 +2482,12 @@ pub(super) mod tests {
         GovernanceRecord {
             record_id: uuid::Uuid::new_v4().to_string(),
             trace_id: None,
+            span: Default::default(),
             surface_id: surface.to_string(),
             surface_name: Some("Test Surface".to_string()),
             caller_identity_hash: Some("hash".to_string()),
             caller_identity_kind: None,
+            caller_identity_verified: None,
             principal_key: None,
             attribution: Default::default(),
             timestamp: timestamp.to_string(),

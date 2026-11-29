@@ -925,16 +925,13 @@ fn trigger_block_event(
         .notification_store
         .clone()
     {
-        let integrations = pipe.integrations.clone();
         let mut event = crate::integrations::pipe_integration_triggers::PipeErrorEvent::new(pipe, error.to_string())
             .at_stage(stage)
             .with_code(code);
         if !categories.is_empty() {
             event = event.with_categories(categories);
         }
-        tokio::spawn(async move {
-            crate::integrations::trigger_pipe_error(&store, &integrations, &event).await;
-        });
+        crate::integrations::spawn_pipe_error(store, pipe.integrations.clone(), event);
     }
 }
 
@@ -1806,8 +1803,8 @@ fn stage_stream_response(
 }
 
 /// Run one chat request inside its request context, so every record it
-/// produces carries the same trace id (continuing `X-Gateway-Trace-Id` when
-/// Agent Gateway forwarded the request) and the same caller attribution.
+/// produces carries the same trace id (continuing the trace its `traceparent`
+/// or `X-Gateway-Trace-Id` names) and the same caller attribution.
 async fn run_in_request_context(
     state: State<PipeHandlerState>,
     headers: axum::http::HeaderMap,
@@ -2633,18 +2630,22 @@ async fn handle_chat_completions_inner(
             .tenant_id
             .clone();
         ctx.set_identity(caller_identity.as_ref());
-        ctx.member_identifier = resolved_pipe
+        let member_caller = resolved_pipe
             .team_attribution
             .as_ref()
             .filter(|attr| attr.enabled)
             .and_then(|attr| {
-                crate::teams::caller_identity::extract_first_caller_identity(
+                crate::teams::caller_identity::extract_first_caller(
                     &attr.caller_identity_sources,
                     &headers,
                     caller_identity.as_ref(),
                     &payload,
                 )
             });
+        ctx.member_verified = member_caller
+            .as_ref()
+            .map(|caller| caller.verified);
+        ctx.member_identifier = member_caller.map(|caller| caller.identifier);
     });
 
     // ── Inbound OPA policy enforcement ───────────────────────────────────────
@@ -2752,7 +2753,8 @@ async fn handle_chat_completions_inner(
     if let Some(team) = &team_ctx {
         crate::observability::request_context::update(|ctx| {
             ctx.usage
-                .set_team_context(team)
+                .set_team_context(team);
+            ctx.member_verified = Some(team.member_verified);
         });
         // From here every platform-key model call this request makes is
         // checked against the caller's budgets; owned-key calls always run.
@@ -3148,7 +3150,7 @@ async fn handle_chat_completions_inner(
                 .provider
                 .clone();
             let hit_model = hit.provenance.model.clone();
-            let hit_trace = uuid::Uuid::new_v4().to_string();
+            let hit_trace = crate::observability::request_context::trace_id_or_mint();
             let cache_req_bytes = serde_json::to_vec(&payload)
                 .map(|v| v.len() as u64)
                 .unwrap_or(0);
@@ -3817,13 +3819,14 @@ async fn handle_chat_completions_inner(
                 });
             }
 
-            // Trigger pipe.executed integration
+            // Trigger pipe.executed integration, off the request path.
             info!("[PIPE:{}] Checking if should trigger pipe.executed integration", pipe_id);
             if let Some(notification_store) = &state.notification_store {
                 info!("[PIPE:{}] notification_store is available", pipe_id);
                 info!("[PIPE:{}] pipe integrations count = {}", pipe_id, _pipe.integrations.len());
 
                 let execution = crate::integrations::pipe_integration_triggers::PipeExecution {
+                    stamp: crate::integrations::event_stamp::EventStamp::now(),
                     pipe_id: pipe_id.clone(),
                     pipe_name: _pipe.name.clone(),
                     input_tokens: metrics.input_tokens,
@@ -3834,6 +3837,7 @@ async fn handle_chat_completions_inner(
                     provider: metrics.provider.clone(),
                     model: metrics.model.clone(),
                     trace_id: metrics.trace_id.clone(),
+                    span: crate::observability::request_context::RequestSpan::current(),
                     success: true,
                     error_message: None,
                     currency: crate::integrations::pipe_integration_triggers::usd_currency(),
@@ -3847,9 +3851,11 @@ async fn handle_chat_completions_inner(
                         .then(|| serde_json::to_string(&response_value).unwrap_or_default()),
                 };
 
-                info!("[PIPE:{}] Calling trigger_pipe_executed", pipe_id);
-                crate::integrations::trigger_pipe_executed(notification_store, &_pipe.integrations, &execution).await;
-                info!("[PIPE:{}] trigger_pipe_executed returned", pipe_id);
+                crate::integrations::spawn_pipe_executed(
+                    notification_store.clone(),
+                    _pipe.integrations.clone(),
+                    execution,
+                );
             } else {
                 info!("[PIPE:{}] notification_store is None - integrations will not fire", pipe_id);
             }
@@ -4138,13 +4144,10 @@ async fn handle_chat_completions_inner(
                 .notification_store
                 .clone()
             {
-                let integrations = _pipe.integrations.clone();
                 let event = crate::integrations::PipeErrorEvent::new(&_pipe, body.clone())
                     .at_stage(gov_block_stage)
                     .with_categories(&block_categories);
-                tokio::spawn(async move {
-                    crate::integrations::trigger_pipe_error(&notification_store, &integrations, &event).await;
-                });
+                crate::integrations::spawn_pipe_error(notification_store, _pipe.integrations.clone(), event);
             }
 
             let code = StatusCode::from_u16(status_code).unwrap_or(StatusCode::FORBIDDEN);
@@ -4731,13 +4734,10 @@ async fn stream_chat_completion(
                 .notification_store
                 .clone()
             {
-                let integrations = pipe.integrations.clone();
                 let event = crate::integrations::PipeErrorEvent::new(pipe, body.clone())
                     .at_stage(gov_block_stage)
                     .with_categories(&block_categories);
-                tokio::spawn(async move {
-                    crate::integrations::trigger_pipe_error(&notification_store, &integrations, &event).await;
-                });
+                crate::integrations::spawn_pipe_error(notification_store, pipe.integrations.clone(), event);
             }
 
             // Record the streaming-path rejection into the usage time-series,
@@ -4974,8 +4974,7 @@ async fn stream_chat_completion(
         .clone();
     // Header values known at request time (token/cost totals aren't known until
     // the stream ends, so streaming responses omit those).
-    let stream_trace_id =
-        crate::observability::request_context::trace_id().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let stream_trace_id = crate::observability::request_context::trace_id_or_mint();
     let header_provider = upstream.provider.clone();
     let header_model = upstream.model.clone();
     let global_metrics = state
@@ -5212,6 +5211,7 @@ async fn stream_chat_completion(
         let stream_success = outcome.completed || outcome.answer_complete;
         if let Some(store) = stream_notification_store.clone() {
             let execution = crate::integrations::pipe_integration_triggers::PipeExecution {
+                stamp: crate::integrations::event_stamp::EventStamp::now(),
                 pipe_id: pipe_id_owned.clone(),
                 pipe_name: pipe_name_owned.clone(),
                 input_tokens,
@@ -5222,6 +5222,7 @@ async fn stream_chat_completion(
                 provider: provider.clone(),
                 model: model.clone(),
                 trace_id: exec_trace_id.clone(),
+                span: crate::observability::request_context::RequestSpan::current(),
                 success: stream_success,
                 error_message: (!stream_success).then(|| "stream aborted before completion".to_string()),
                 currency: crate::integrations::pipe_integration_triggers::usd_currency(),
@@ -5232,10 +5233,7 @@ async fn stream_chat_completion(
                 request_content: None,
                 response_content: None,
             };
-            let integrations = stream_integrations.clone();
-            tokio::spawn(async move {
-                crate::integrations::trigger_pipe_executed(&store, &integrations, &execution).await;
-            });
+            crate::integrations::spawn_pipe_executed(store, stream_integrations.clone(), execution);
         }
 
         // Usage alerts (cost / token thresholds, error rate, cost spike) on the

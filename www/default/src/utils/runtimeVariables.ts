@@ -151,9 +151,25 @@ function getFallbackRuntimeVariables(): RuntimeVariablesResponse {
             category: 'general',
           },
           {
+            name: 'EVENT_ID',
+            label: 'Event ID',
+            description:
+              'Random id of the event, the same on every destination and retry that delivers it',
+            example: '$EVENT_ID',
+            category: 'general',
+          },
+          {
+            name: 'OCCURRED_AT',
+            label: 'Occurred At',
+            description:
+              'When the event happened (RFC 3339), the same on every destination and retry that delivers it',
+            example: '$OCCURRED_AT',
+            category: 'general',
+          },
+          {
             name: 'TIMESTAMP',
             label: 'Timestamp',
-            description: 'Current timestamp in ISO 8601 format',
+            description: 'Deprecated: use OCCURRED_AT, which it renders the same value as',
             example: '$TIMESTAMP',
             category: 'general',
           },
@@ -212,13 +228,6 @@ function getFallbackRuntimeVariables(): RuntimeVariablesResponse {
             label: 'Gateway ID',
             description: 'Unique identifier of the gateway',
             example: '$GATEWAY_ID',
-            category: 'connection_point',
-          },
-          {
-            name: 'TIMESTAMP',
-            label: 'Timestamp',
-            description: 'Current timestamp in ISO 8601 format',
-            example: '$TIMESTAMP',
             category: 'connection_point',
           },
           {
@@ -287,13 +296,6 @@ function getFallbackRuntimeVariables(): RuntimeVariablesResponse {
             example: '$OUTCOME',
             category: 'user',
           },
-          {
-            name: 'TIMESTAMP',
-            label: 'Timestamp',
-            description: 'Current timestamp in ISO 8601 format',
-            example: '$TIMESTAMP',
-            category: 'user',
-          },
         ],
       },
       {
@@ -329,13 +331,6 @@ function getFallbackRuntimeVariables(): RuntimeVariablesResponse {
             example: '$EVENT_TYPE',
             category: 'gateway',
           },
-          {
-            name: 'TIMESTAMP',
-            label: 'Timestamp',
-            description: 'Current timestamp in ISO 8601 format',
-            example: '$TIMESTAMP',
-            category: 'gateway',
-          },
         ],
       },
       {
@@ -369,13 +364,6 @@ function getFallbackRuntimeVariables(): RuntimeVariablesResponse {
             label: 'Event Type',
             description: 'Type of channel event',
             example: '$EVENT_TYPE',
-            category: 'channel',
-          },
-          {
-            name: 'TIMESTAMP',
-            label: 'Timestamp',
-            description: 'Current timestamp in ISO 8601 format',
-            example: '$TIMESTAMP',
             category: 'channel',
           },
         ],
@@ -453,13 +441,6 @@ function getFallbackRuntimeVariables(): RuntimeVariablesResponse {
             label: 'Event Type',
             description: 'Type of pipe event',
             example: '$EVENT_TYPE',
-            category: 'pipe',
-          },
-          {
-            name: 'TIMESTAMP',
-            label: 'Timestamp',
-            description: 'Current timestamp in ISO 8601 format',
-            example: '$TIMESTAMP',
             category: 'pipe',
           },
         ],

@@ -432,9 +432,7 @@ async fn record_usage_limit_block(
         let event = crate::integrations::PipeErrorEvent::new(&pipe, reason)
             .at_stage("usage_limit")
             .with_code("rate_limit_exceeded");
-        tokio::spawn(async move {
-            crate::integrations::trigger_pipe_error(&store, &pipe.integrations, &event).await;
-        });
+        crate::integrations::spawn_pipe_error(store, pipe.integrations.clone(), event);
     }
 }
 
@@ -797,6 +795,7 @@ async fn execute_pipe_in_context(
         info!("[PIPE:{}] pipe integrations count = {}", pipe_id, pipe_config.integrations.len());
 
         let execution = crate::integrations::pipe_integration_triggers::PipeExecution {
+            stamp: crate::integrations::event_stamp::EventStamp::now(),
             pipe_id: pipe_id.clone(),
             pipe_name: pipe_config.name.clone(),
             input_tokens: metrics.input_tokens,
@@ -807,6 +806,7 @@ async fn execute_pipe_in_context(
             provider: metrics.provider.clone(),
             model: metrics.model.clone(),
             trace_id: metrics.trace_id.clone(),
+            span: crate::observability::request_context::RequestSpan::current(),
             success: true,
             error_message: None,
             currency: crate::integrations::pipe_integration_triggers::usd_currency(),
@@ -818,9 +818,13 @@ async fn execute_pipe_in_context(
             response_content: None,
         };
 
-        info!("[PIPE:{}] Calling trigger_pipe_executed", pipe_id);
-        crate::integrations::trigger_pipe_executed(integration_store, &pipe_config.integrations, &execution).await;
-        info!("[PIPE:{}] trigger_pipe_executed returned", pipe_id);
+        crate::integrations::spawn_pipe_executed(
+            integration_store.clone(),
+            pipe_config
+                .integrations
+                .clone(),
+            execution,
+        );
     } else {
         info!("[PIPE:{}] notification_store is None - integrations will not fire", pipe_id);
     }

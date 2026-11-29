@@ -1420,6 +1420,7 @@ impl PipeExecutor {
         agent_identity: Option<String>,
         conversation_id: Option<String>,
     ) -> Result<(Value, ExecutionMetrics), PipeError> {
+        let trace_id = Some(trace_id.unwrap_or_else(crate::observability::request_context::trace_id_or_mint));
         let server_tools = self
             .config
             .server_tools
@@ -1483,7 +1484,7 @@ impl PipeExecutor {
             pipe.id = %self.config.id,
             pipe.name = %self.config.name,
             pipe.type = pipe_type_str,
-            trace_id = %trace_id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+            trace_id = %trace_id.clone().unwrap_or_else(crate::observability::request_context::trace_id_or_mint),
             correlation_id = ?correlation_id,
             agent.identity = ?agent_identity,
         );
@@ -4060,7 +4061,7 @@ impl PipeExecutor {
     ) -> Result<(Value, ExecutionMetrics), PipeError> {
         let start = Instant::now();
         let _request_start = std::time::SystemTime::now();
-        let trace_id = trace_id.unwrap_or_else(|| format!("pipe-{}", uuid::Uuid::new_v4()));
+        let trace_id = trace_id.unwrap_or_else(crate::observability::request_context::trace_id_or_mint);
 
         // ── Prompt guard (request) ──
         // Runs before routing and validation so the Decider and Judge both
@@ -7808,6 +7809,75 @@ mod tests {
             .unwrap(),
         );
         config
+    }
+
+    fn trace_surface(upstream_url: &str) -> PipeConfig {
+        PipeConfig::new(
+            "p-trace".to_string(),
+            "Trace".to_string(),
+            crate::pipes::PipeType::LLM {
+                provider: Box::new(
+                    serde_json::from_value(serde_json::json!({
+                        "type": "openai", "provider_type": "openai", "model": "gpt-4o", "base_url": upstream_url
+                    }))
+                    .unwrap(),
+                ),
+                endpoint_path: None,
+            },
+        )
+    }
+
+    /// Every trace id a log line names after `trace_id=`.
+    fn logged_trace_ids(logs: &str) -> std::collections::BTreeSet<&str> {
+        logs.match_indices("trace_id=")
+            .filter_map(|(at, field)| logs.get(at + field.len()..at + field.len() + 32))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn an_execution_outside_a_request_logs_and_records_one_trace_id() {
+        let upstream = crate::pipes::test_upstreams::CaptureUpstream::answering("hello").await;
+        let _allowed = crate::url_validation::test_service_endpoints::allow(std::slice::from_ref(&upstream.url));
+        let config = trace_surface(&upstream.url);
+        let request = serde_json::json!({ "messages": [{ "role": "user", "content": "hi" }] });
+
+        let executor = PipeExecutor::new(&config);
+        let outside_a_request = executor.execute(request.clone(), None, None, None, None);
+        let (logs, minted) = crate::observability::log_capture::capture_logs(outside_a_request).await;
+        let (_, minted) = minted.expect("the execution is answered");
+        assert_eq!(logged_trace_ids(&logs), std::collections::BTreeSet::from([minted.trace_id.as_str()]), "{logs}");
+
+        let request_trace_id = "4bf92f3577b34da6a3ce929d0e0e4736";
+        let with_a_trace_id = executor.execute(request, None, Some(request_trace_id.to_string()), None, None);
+        let (logs, continued) = crate::observability::log_capture::capture_logs(with_a_trace_id).await;
+        let (_, continued) = continued.expect("the execution is answered");
+        assert_eq!(continued.trace_id, request_trace_id);
+        assert_eq!(logged_trace_ids(&logs), std::collections::BTreeSet::from([request_trace_id]), "{logs}");
+    }
+
+    #[tokio::test]
+    async fn an_execution_outside_a_request_mints_a_32_hex_trace_id() {
+        let upstream = crate::pipes::test_upstreams::CaptureUpstream::answering("hello").await;
+        let _allowed = crate::url_validation::test_service_endpoints::allow(std::slice::from_ref(&upstream.url));
+        let config = trace_surface(&upstream.url);
+        let request = serde_json::json!({ "messages": [{ "role": "user", "content": "hi" }] });
+
+        let (_, minted) = PipeExecutor::new(&config)
+            .execute(request.clone(), None, None, None, None)
+            .await
+            .expect("the execution is answered");
+        assert!(
+            crate::observability::trace_context::tests::is_written_trace_id(&minted.trace_id),
+            "{}",
+            minted.trace_id
+        );
+
+        let request_trace_id = "4bf92f3577b34da6a3ce929d0e0e4736";
+        let (_, continued) = PipeExecutor::new(&config)
+            .execute(request, None, Some(request_trace_id.to_string()), None, None)
+            .await
+            .expect("the execution is answered");
+        assert_eq!(continued.trace_id, request_trace_id, "a request's trace id is kept");
     }
 
     fn usage(

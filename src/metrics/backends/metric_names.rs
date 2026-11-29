@@ -27,6 +27,9 @@ pub mod prom {
     // Governance audit records forwarded to `audit` integrations
     pub const AUDIT_FORWARD_TOTAL: &str = "agent_stream_audit_forward_total";
 
+    // Integration event deliveries and the events skipped before one started
+    pub const INTEGRATION_EVENTS_TOTAL: &str = "agent_stream_integration_events_total";
+
     // Auth
     #[allow(dead_code)]
     pub const AUTH_ATTEMPTS_TOTAL: &str = "agent_stream_auth_attempts_total";

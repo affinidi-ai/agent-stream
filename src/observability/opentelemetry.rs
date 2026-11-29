@@ -88,11 +88,16 @@ struct ExportPolicyLogProcessor<P> {
     redactor: Arc<LogRedactor>,
 }
 
-/// Trace ids and content hashes carry no personal data, and the redaction
-/// patterns (phone numbers, card numbers) match the digit runs inside them,
-/// which would break correlating the record with the request's other records.
+/// Trace ids, span ids and content hashes carry no personal data, and the
+/// redaction patterns (phone numbers, card numbers) match the digit runs inside
+/// them, which would break correlating the record with the request's other
+/// records.
 fn is_identifier_attribute(key: &str) -> bool {
-    key == "trace_id" || key.ends_with("_trace_id") || key.ends_with("_hash")
+    key == "trace_id"
+        || key.ends_with("_trace_id")
+        || key == "span_id"
+        || key.ends_with("_span_id")
+        || key.ends_with("_hash")
 }
 
 fn target_allowed(
@@ -1191,7 +1196,11 @@ mod tests {
         record.set_target("policy_audit");
         let trace_id = "1be74d00-e353-47ea-82e9-f57895033782";
         let hash = "sha256:587e301bed30fb8a881f12345678a2fd";
+        let span_id = "0412345678abcdef";
+        let parent_span_id = "1234567890abcdef";
         record.add_attribute("trace_id", AnyValue::from(trace_id.to_string()));
+        record.add_attribute("span_id", AnyValue::from(span_id.to_string()));
+        record.add_attribute("parent_span_id", AnyValue::from(parent_span_id.to_string()));
         record.add_attribute("policy_content_hash", AnyValue::from(hash.to_string()));
         record.add_attribute("caller_principal", AnyValue::from("call 0412 345678".to_string()));
         processor.emit(&mut record, &opentelemetry::InstrumentationScope::builder("t").build());
@@ -1205,6 +1214,8 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(attribute("trace_id"), format!("{:?}", AnyValue::from(trace_id.to_string())));
+        assert_eq!(attribute("span_id"), format!("{:?}", AnyValue::from(span_id.to_string())));
+        assert_eq!(attribute("parent_span_id"), format!("{:?}", AnyValue::from(parent_span_id.to_string())));
         assert_eq!(attribute("policy_content_hash"), format!("{:?}", AnyValue::from(hash.to_string())));
         assert!(attribute("caller_principal").contains("[REDACTED-PHONE]"));
     }

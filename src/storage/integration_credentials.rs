@@ -104,7 +104,7 @@ static TEMPLATE_REFERENCE: LazyLock<Regex> =
 
 /// A value made only of runtime-variable references is a template filled at
 /// delivery, not a stored secret.
-fn is_template_only(text: &str) -> bool {
+pub(crate) fn is_template_only(text: &str) -> bool {
     TEMPLATE_REFERENCE.is_match(text)
         && TEMPLATE_REFERENCE
             .replace_all(text, "")

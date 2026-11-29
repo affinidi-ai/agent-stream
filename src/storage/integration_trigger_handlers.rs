@@ -172,8 +172,8 @@ pub async fn trigger_integration_handler(
     let reveals_detail = audit_caller
         .reveals_secret_detail(reveal_secret_values)
         .await?;
-    match trigger_authorized_integration(&integration_id, &payload.subject, &payload.message, &payload.variables).await
-    {
+    let variables = crate::integrations::event_stamp::stamped(payload.variables.clone());
+    match trigger_authorized_integration(&integration_id, &payload.subject, &payload.message, &variables).await {
         Ok(_) => Ok((
             StatusCode::OK,
             Json(TriggerResponse {
@@ -1786,7 +1786,6 @@ mod tests {
             (redis_configuration("redis://169.254.169.254:6379"), true),
             (redis_configuration("unix:///var/run/redis.sock"), false),
             (redis_configuration("redis+unix:///var/run/redis.sock"), false),
-            (serde_json::json!({ "platform": "kafka", "brokers": "93.184.216.34:9092,10.0.0.5:9092" }), true),
             (serde_json::json!({ "platform": "pulsar", "brokers": "pulsar://127.0.0.1:6650" }), true),
         ];
 
