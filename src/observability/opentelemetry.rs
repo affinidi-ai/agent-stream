@@ -802,6 +802,15 @@ pub fn install_trace_reload(
 ) -> BoxedLayer {
     let (layer, handle) = tracing_subscriber::reload::Layer::new(initial);
     let _ = TRACE_RELOAD.set(handle);
+    with_export_filters(layer, target_crates)
+}
+
+/// `layer` behind the filters every exported span passes: level `INFO` or
+/// above, from a target in `target_crates`.
+pub(crate) fn with_export_filters(
+    layer: impl Layer<tracing_subscriber::Registry> + Send + Sync + 'static,
+    target_crates: Vec<String>,
+) -> BoxedLayer {
     layer
         .with_filter(tracing_subscriber::filter::LevelFilter::INFO)
         .with_filter(super::span_filter::BusinessLogicFilter::new(target_crates))
