@@ -15,6 +15,7 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::{debug, error, info, warn};
 
+use crate::gate::Gate;
 use crate::observability::TaskMonitor;
 use crate::pipes::budget_tracker::record_surface_llm_usage;
 use crate::pipes::route_manager::{PipeRouteMap, route_key_matches_listener};
@@ -1271,6 +1272,44 @@ struct InboundPolicyRequest<'a> {
     front_door_id: Option<&'a str>,
 }
 
+/// Why the inbound policy gate refused a request. Each answers `403`.
+enum PolicyDenial {
+    /// A required verifiable presentation was missing or invalid.
+    VpRequired,
+    /// The appliance-wide policy denied the request, or failed to evaluate.
+    GlobalPolicy { errored: bool },
+    /// The surface's own policy denied the request, or failed to evaluate.
+    SurfacePolicy { errored: bool },
+}
+
+impl IntoResponse for PolicyDenial {
+    fn into_response(self) -> Response {
+        let policy_code = |errored: bool| {
+            if errored {
+                "policy_error"
+            } else {
+                "policy_denied"
+            }
+        };
+        let (message, code) = match self {
+            Self::VpRequired => ("Required verifiable presentation missing or invalid", "vp_required"),
+            Self::GlobalPolicy { errored } => ("Request denied by appliance-wide policy", policy_code(errored)),
+            Self::SurfacePolicy { errored } => ("Request denied by pipe policy", policy_code(errored)),
+        };
+        (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error": {
+                    "message": message,
+                    "type": "permission_error",
+                    "code": code
+                }
+            })),
+        )
+            .into_response()
+    }
+}
+
 /// The inbound policy gate every route of a surface that reaches its provider
 /// runs after source authentication: the chat pipeline, file upload, speech to
 /// text, and the file and batch GET passthrough. VP evidence (when the surface
@@ -1278,11 +1317,11 @@ struct InboundPolicyRequest<'a> {
 /// is missing. Then two layers apply, both deny-overrides and fail-closed: the
 /// appliance-wide (global) policy set for this surface type, enforced
 /// regardless of the surface's own config, and the surface's own policy.
-/// Either alone gates the request. `Err` carries the 403 to return.
+/// Either alone gates the request.
 async fn enforce_inbound_policy(
     policy_mgr: &crate::pipes::PipePolicyManager,
     request: InboundPolicyRequest<'_>,
-) -> Result<(), Response> {
+) -> Gate<PolicyDenial> {
     let InboundPolicyRequest {
         resolved_pipe,
         pipe_id,
@@ -1296,7 +1335,7 @@ async fn enforce_inbound_policy(
         front_door_id,
     } = request;
     if !inbound_policy_applies(policy_mgr, resolved_pipe) {
-        return Ok(());
+        return Gate::Continue;
     }
     let surface_type = crate::pipes::pipe_policy_type(&resolved_pipe.pipe_type);
     let enforce_global = policy_mgr.has_global(surface_type);
@@ -1336,17 +1375,7 @@ async fn enforce_inbound_policy(
                 Some("Required verifiable presentation missing or invalid".to_string()),
                 false,
             );
-            return Err((
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({
-                    "error": {
-                        "message": "Required verifiable presentation missing or invalid",
-                        "type": "permission_error",
-                        "code": "vp_required"
-                    }
-                })),
-            )
-                .into_response());
+            return Gate::Deny(PolicyDenial::VpRequired);
         }
     }
     let input_value = serde_json::to_value(&policy_input).unwrap_or_default();
@@ -1367,17 +1396,7 @@ async fn enforce_inbound_policy(
                     Some("Request denied by appliance-wide policy".to_string()),
                     false,
                 );
-                return Err((
-                    StatusCode::FORBIDDEN,
-                    Json(serde_json::json!({
-                        "error": {
-                            "message": "Request denied by appliance-wide policy",
-                            "type": "permission_error",
-                            "code": "policy_denied"
-                        }
-                    })),
-                )
-                    .into_response());
+                return Gate::Deny(PolicyDenial::GlobalPolicy { errored: false });
             }
             Err(e) => {
                 error!(pipe_id = %pipe_id, surface_type, reason = %e, "Appliance-wide policy evaluation errored - denying (fail-closed)");
@@ -1390,17 +1409,7 @@ async fn enforce_inbound_policy(
                     Some(e),
                     true,
                 );
-                return Err((
-                    StatusCode::FORBIDDEN,
-                    Json(serde_json::json!({
-                        "error": {
-                            "message": "Request denied by appliance-wide policy",
-                            "type": "permission_error",
-                            "code": "policy_error"
-                        }
-                    })),
-                )
-                    .into_response());
+                return Gate::Deny(PolicyDenial::GlobalPolicy { errored: true });
             }
         }
     }
@@ -1421,36 +1430,16 @@ async fn enforce_inbound_policy(
                     Some("Request denied by pipe policy".to_string()),
                     false,
                 );
-                return Err((
-                    StatusCode::FORBIDDEN,
-                    Json(serde_json::json!({
-                        "error": {
-                            "message": "Request denied by pipe policy",
-                            "type": "permission_error",
-                            "code": "policy_denied"
-                        }
-                    })),
-                )
-                    .into_response());
+                return Gate::Deny(PolicyDenial::SurfacePolicy { errored: false });
             }
             Err(e) => {
                 error!(pipe_id = %pipe_id, reason = %e, "Pipe OPA evaluation errored - denying (fail-closed)");
                 capture_pipe_policy_denial(resolved_pipe, payload, caller_identity, evidence, "policy", Some(e), true);
-                return Err((
-                    StatusCode::FORBIDDEN,
-                    Json(serde_json::json!({
-                        "error": {
-                            "message": "Request denied by pipe policy",
-                            "type": "permission_error",
-                            "code": "policy_error"
-                        }
-                    })),
-                )
-                    .into_response());
+                return Gate::Deny(PolicyDenial::SurfacePolicy { errored: true });
             }
         }
     }
-    Ok(())
+    Gate::Continue
 }
 
 /// The inbound gates a passthrough route (file upload, speech to text, the file
@@ -1466,7 +1455,7 @@ async fn enforce_passthrough_policy(
     path: &str,
     headers: &axum::http::HeaderMap,
     caller_identity: Option<&crate::source_auth::AuthenticatedIdentity>,
-) -> Result<(), Response> {
+) -> Gate<PolicyDenial> {
     crate::observability::request_context::update(|ctx| {
         ctx.usage.tenant_id = resolved_pipe
             .tenant_id
@@ -1474,7 +1463,7 @@ async fn enforce_passthrough_policy(
         ctx.set_identity(caller_identity);
     });
     let Some(policy_mgr) = &state.pipe_policy_manager else {
-        return Ok(());
+        return Gate::Continue;
     };
     let resource = crate::surface_context::ResourceContext {
         surface_type: Some(crate::pipes::pipe_policy_type(&resolved_pipe.pipe_type).to_string()),
@@ -2693,7 +2682,7 @@ async fn handle_chat_completions_inner(
             image_formats: crate::pipes::image_input::image_formats_present(&payload),
             ..Default::default()
         };
-        if let Err(denied) = Box::pin(enforce_inbound_policy(
+        if let Gate::Deny(denial) = Box::pin(enforce_inbound_policy(
             policy_mgr,
             InboundPolicyRequest {
                 resolved_pipe: &resolved_pipe,
@@ -2712,7 +2701,7 @@ async fn handle_chat_completions_inner(
         ))
         .await
         {
-            return denied;
+            return denial.into_response();
         }
     }
 
@@ -5529,10 +5518,10 @@ async fn proxy_api_get(
         }
     }
 
-    if let Err(denied) =
+    if let Gate::Deny(denial) =
         enforce_passthrough_policy(state, &resolved, &pipe_id, "GET", path, headers, caller_identity.as_ref()).await
     {
-        return denied;
+        return denial.into_response();
     }
 
     // ── Team access gate ──
@@ -5707,10 +5696,10 @@ async fn proxy_file_upload(
         }
     }
 
-    if let Err(denied) =
+    if let Gate::Deny(denial) =
         enforce_passthrough_policy(state, &resolved, &pipe_id, "POST", path, headers, caller_identity.as_ref()).await
     {
-        return denied;
+        return denial.into_response();
     }
 
     // ── Team access gate ──

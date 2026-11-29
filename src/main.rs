@@ -37,6 +37,7 @@ mod encryption; // Encryption at rest for local storage
 mod env_compat; // Deprecated AGENT_STREAM_* environment variable names
 mod export; // Storage export with PII redaction and public-key encryption
 mod fabric_marketplace; // Fabric forwarding utility for marketplace DIDComm
+mod gate; // A request gate's decision: continue, or deny for a reason the handler renders
 
 mod drift; // LLM drift detection: per-surface behavioural drift dimensions over time
 mod gateways;
