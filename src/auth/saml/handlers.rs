@@ -243,12 +243,11 @@ pub async fn saml_check_auth(
     headers: axum::http::HeaderMap,
     axum::Extension(session_manager): axum::Extension<Arc<SessionManager>>,
     axum::Extension(terms_manager): axum::Extension<Arc<crate::terms::TermsManager>>,
-) -> Result<Json<serde_json::Value>, Response> {
-    let session_token =
-        crate::auth_manager::middleware::extract_session_token_from_headers(&headers).ok_or_else(|| {
-            tracing::debug!("Auth check: No session token found in Authorization header or cookie");
-            StatusCode::UNAUTHORIZED.into_response()
-        })?;
+) -> Response {
+    let Some(session_token) = crate::auth_manager::middleware::extract_session_token_from_headers(&headers) else {
+        tracing::debug!("Auth check: No session token found in Authorization header or cookie");
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
 
     tracing::debug!(
         "Auth check: Validating session token {}...",
@@ -265,22 +264,25 @@ pub async fn saml_check_auth(
     {
         Some(session) => {
             let consent_required = if session.terms_gate == crate::auth::session::TermsSessionGate::ConsentPending {
-                terms_manager
+                match terms_manager
                     .status(&session.user_id, crate::terms::AcceptanceContext::Login)
                     .await
-                    .map_err(IntoResponse::into_response)?
-                    .consent_required
+                {
+                    Ok(status) => status.consent_required,
+                    Err(error) => return error.into_response(),
+                }
             } else {
                 false
             };
             tracing::info!("Auth check: Session valid for user {} ({})", session.username, session.user_id);
-            Ok(Json(serde_json::json!({
+            Json(serde_json::json!({
                 "authenticated": true,
                 "username": session.username,
                 "user_id": session.user_id,
                 "consent_required": consent_required,
                 "terms_enabled": terms_manager.is_enabled()
-            })))
+            }))
+            .into_response()
         }
         None => {
             tracing::warn!(
@@ -290,7 +292,7 @@ pub async fn saml_check_auth(
                     .take(8)
                     .collect::<String>()
             );
-            Err(StatusCode::UNAUTHORIZED.into_response())
+            StatusCode::UNAUTHORIZED.into_response()
         }
     }
 }

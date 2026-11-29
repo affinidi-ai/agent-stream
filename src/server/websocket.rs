@@ -316,34 +316,38 @@ pub async fn ws_handler_authenticated(
     Extension(session_mgr): Extension<Arc<crate::auth::SessionManager>>,
     Extension(terms_manager): Extension<Arc<crate::terms::TermsManager>>,
     Extension(rbac_guard): Extension<crate::auth_manager::middleware::RbacGuard>,
-) -> Result<Response, Response> {
+) -> Response {
     debug!("WebSocket connection attempt received");
 
-    let session_token = extract_session_token(&headers, &params).ok_or_else(|| {
+    let Some(session_token) = extract_session_token(&headers, &params) else {
         warn!("WebSocket auth failed: missing session token");
-        (StatusCode::UNAUTHORIZED, "Missing session token".to_string()).into_response()
-    })?;
+        return (StatusCode::UNAUTHORIZED, "Missing session token".to_string()).into_response();
+    };
 
     if session_token.source == SessionTokenSource::QueryParameter {
         warn!("Rejected WebSocket query-string token authentication attempt");
-        return Err((
+        return (
             StatusCode::BAD_REQUEST,
             "Query-string token authentication is not supported for WebSocket connections".to_string(),
         )
-            .into_response());
+            .into_response();
     }
 
     let allowed_origins = build_allowed_websocket_origins(state.network_config.as_ref());
-    validate_websocket_origin(&headers, &allowed_origins, session_token.source).map_err(IntoResponse::into_response)?;
+    if let Err(rejection) = validate_websocket_origin(&headers, &allowed_origins, session_token.source) {
+        return rejection.into_response();
+    }
 
-    let session = session_mgr
+    let Some(session) = session_mgr
         .validate_session_record(&session_token.token)
         .await
-        .ok_or_else(|| {
-            warn!("WebSocket auth failed: invalid or expired session via {}", session_token.source.as_str());
-            (StatusCode::UNAUTHORIZED, "Invalid or expired session".to_string()).into_response()
-        })?;
-    verify_websocket_terms(&session, &terms_manager).await?;
+    else {
+        warn!("WebSocket auth failed: invalid or expired session via {}", session_token.source.as_str());
+        return (StatusCode::UNAUTHORIZED, "Invalid or expired session".to_string()).into_response();
+    };
+    if let Err(response) = verify_websocket_terms(&session, &terms_manager).await {
+        return response;
+    }
 
     let username = session.username;
     let user_id = session.user_id;
@@ -363,9 +367,8 @@ pub async fn ws_handler_authenticated(
     };
 
     let ws_state = state.ws_state.clone();
-    Ok(ws
-        .on_upgrade(move |socket| handle_socket(socket, ws_state, Some(username), access, Some(recheck)))
-        .into_response())
+    ws.on_upgrade(move |socket| handle_socket(socket, ws_state, Some(username), access, Some(recheck)))
+        .into_response()
 }
 
 /// Extract session token from Authorization header, rejected query parameters, or cookies.
