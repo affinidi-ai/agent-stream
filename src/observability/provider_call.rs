@@ -8,27 +8,31 @@
 pub enum ProviderCall {
     /// The Surface's model call, answered in one response.
     Chat,
+    /// The Surface's model call, answered as a stream; the span ends when the
+    /// stream starts.
+    ChatStream,
 }
 
 impl ProviderCall {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Chat => "chat",
+            Self::ChatStream => "chat_stream",
         }
     }
 }
 
 /// The span for one `call` to `provider`'s `model` at `endpoint`, in the
-/// request's trace `trace_id`. The endpoint is recorded without credentials,
-/// query or fragment, where a provider key can travel.
+/// trace `trace_id`, else the current request's. The endpoint is recorded
+/// without credentials, query or fragment, where a provider key can travel.
 pub fn provider_call_span(
     call: ProviderCall,
     provider: &str,
     model: &str,
     endpoint: &str,
-    trace_id: &str,
+    trace_id: Option<&str>,
 ) -> tracing::Span {
-    tracing::info_span!(
+    let span = tracing::info_span!(
         target: "agent-stream",
         "llm.provider.request",
         otel.name = "LLM Provider Request",
@@ -37,9 +41,16 @@ pub fn provider_call_span(
         llm.provider = %provider,
         llm.model = %model,
         llm.endpoint = %crate::url_validation::redact_url_for_logging(endpoint),
-        trace_id = %trace_id,
+        trace_id = tracing::field::Empty,
         jury.attempt = tracing::field::Empty,
-    )
+    );
+    if let Some(trace_id) = trace_id
+        .map(str::to_string)
+        .or_else(super::request_context::trace_id)
+    {
+        span.record("trace_id", trace_id);
+    }
+    span
 }
 
 #[cfg(test)]
@@ -54,7 +65,7 @@ mod tests {
                 "gemini",
                 "gemini-2.5-pro",
                 "https://user:pass@generativelanguage.example/v1/models:generate?key=secret-key#frag",
-                "4bf92f3577b34da6a3ce929d0e0e4736",
+                Some("4bf92f3577b34da6a3ce929d0e0e4736"),
             )
             .in_scope(|| {});
         })

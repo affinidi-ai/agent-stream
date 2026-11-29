@@ -2506,6 +2506,13 @@ impl PipeExecutor {
 
         let response = request
             .send()
+            .instrument(crate::observability::provider_call::provider_call_span(
+                crate::observability::provider_call::ProviderCall::ChatStream,
+                provider.provider_type_str(),
+                &model,
+                &endpoint,
+                None,
+            ))
             .await
             .map_err(|e| PipeError::RequestFailed(e.to_string()).with_incurred_usage(judge_usage, decider_usage))?;
 
@@ -4916,7 +4923,7 @@ impl PipeExecutor {
                 provider_str,
                 &model,
                 &endpoint,
-                &trace_id,
+                Some(&trace_id),
             );
             llm_span.record("jury.attempt", jury_attempt);
 
@@ -7889,44 +7896,70 @@ mod tests {
             .map(|kv| kv.value.as_str().to_string())
     }
 
-    #[tokio::test]
-    async fn a_provider_call_is_exported_by_default_as_a_child_of_the_request_span() {
+    /// `call`'s output, the provider-call spans exported by the time it
+    /// returned under the default export filters, and the id of the
+    /// `http.request` span it ran under.
+    async fn provider_calls_in<T>(
+        call: impl std::future::Future<Output = T>
+    ) -> (T, Vec<opentelemetry_sdk::trace::SpanData>, opentelemetry::trace::SpanId) {
+        use opentelemetry::trace::TraceContextExt;
         use tracing::Instrument;
-        let upstream = crate::pipes::test_upstreams::CaptureUpstream::answering("hello").await;
-        let _allowed = crate::url_validation::test_service_endpoints::allow(std::slice::from_ref(&upstream.url));
-        let config = trace_surface(&upstream.url);
-        let request = serde_json::json!({ "messages": [{ "role": "user", "content": "hi" }] });
-        let request_trace_id = "4bf92f3577b34da6a3ce929d0e0e4736";
-
-        let (spans, (answered, request_span_id)) = crate::observability::log_capture::capture_exported_spans(async {
-            use opentelemetry::trace::TraceContextExt;
-            use tracing_opentelemetry::OpenTelemetrySpanExt;
+        use tracing_opentelemetry::OpenTelemetrySpanExt;
+        let (spans, (output, request_span_id)) = crate::observability::log_capture::capture_exported_spans(async {
             let request_span = tracing::info_span!(target: "agent-stream", "http.request");
             let request_span_id = request_span
                 .context()
                 .span()
                 .span_context()
                 .span_id();
-            let answered = PipeExecutor::new(&config)
-                .execute(request, None, Some(request_trace_id.to_string()), None, None)
-                .instrument(request_span)
-                .await;
-            (answered, request_span_id)
+            (call.instrument(request_span).await, request_span_id)
         })
         .await;
-        answered.expect("the execution is answered");
-
-        let provider_calls: Vec<_> = spans
-            .iter()
+        let provider_calls = spans
+            .into_iter()
             .filter(|span| span.name == "LLM Provider Request")
             .collect();
+        (output, provider_calls, request_span_id)
+    }
+
+    #[tokio::test]
+    async fn a_provider_call_is_exported_by_default_as_a_child_of_the_request_span() {
+        let upstream = crate::pipes::test_upstreams::CaptureUpstream::answering("hello").await;
+        let _allowed = crate::url_validation::test_service_endpoints::allow(std::slice::from_ref(&upstream.url));
+        let config = trace_surface(&upstream.url);
+        let request = serde_json::json!({ "messages": [{ "role": "user", "content": "hi" }] });
+        let request_trace_id = "4bf92f3577b34da6a3ce929d0e0e4736";
+
+        let executor = PipeExecutor::new(&config);
+        let (answered, provider_calls, request_span_id) =
+            provider_calls_in(executor.execute(request, None, Some(request_trace_id.to_string()), None, None)).await;
+        answered.expect("the execution is answered");
+
         assert_eq!(
             provider_calls.len(),
             1,
-            "one provider call is exported by the time the call returns, while its connection is still pooled: {spans:#?}"
+            "one provider call is exported by the time the call returns, while its connection is still pooled: {provider_calls:#?}"
         );
         assert_eq!(provider_calls[0].parent_span_id, request_span_id);
-        assert_eq!(attribute(provider_calls[0], "trace_id").as_deref(), Some(request_trace_id));
+        assert_eq!(attribute(&provider_calls[0], "trace_id").as_deref(), Some(request_trace_id));
+        assert_eq!(attribute(&provider_calls[0], "llm.call").as_deref(), Some("chat"));
+    }
+
+    #[tokio::test]
+    async fn a_streamed_provider_call_is_exported_by_default_as_a_child_of_the_request_span() {
+        let upstream = crate::pipes::test_upstreams::CaptureUpstream::answering("hello").await;
+        let _allowed = crate::url_validation::test_service_endpoints::allow(std::slice::from_ref(&upstream.url));
+        let config = trace_surface(&upstream.url);
+        let request = serde_json::json!({ "messages": [{ "role": "user", "content": "hi" }] });
+
+        let executor = PipeExecutor::new(&config);
+        let (streamed, provider_calls, request_span_id) =
+            provider_calls_in(executor.execute_streaming(request, None, CallerCredentials::default(), None)).await;
+        assert!(streamed.is_ok(), "the provider answers");
+
+        assert_eq!(provider_calls.len(), 1, "one provider call is exported: {provider_calls:#?}");
+        assert_eq!(provider_calls[0].parent_span_id, request_span_id);
+        assert_eq!(attribute(&provider_calls[0], "llm.call").as_deref(), Some("chat_stream"));
     }
 
     fn usage(
