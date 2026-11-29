@@ -138,8 +138,9 @@ changes:
         The `LLM Provider Request` span around a Surface's call to its model provider is now
         exported under the default `traces.target_crates`, as a child of the request's
         `http.request` span, carrying the request's `trace_id` and the call kind as `llm.call`.
-        Before, it was exported only when `agent_stream` was added to `target_crates`. No
-        trace header is sent to the provider.
+        Before, it was exported only when `agent_stream` was added to `target_crates`. Its
+        `llm.endpoint` is the provider URL without credentials, query or fragment, so a key
+        passed in the URL is not exported. No trace header is sent to the provider.
     - timestamp: '2026-11-23T14:30:00.000Z'
       title: Ignore a traceparent or X-Gateway-Trace-Id header sent more than once
       description: >-
