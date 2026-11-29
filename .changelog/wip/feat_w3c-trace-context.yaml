@@ -151,6 +151,15 @@ changes:
         `integrations.edit` permission can set the brokers, including a tenant-scoped access
         token within its own tenant, and a connection test dials the address they name.
   fixed:
+    - timestamp: '2026-11-29T12:00:00.000Z'
+      title: End request spans when the request ends, not when its connection closes
+      description: >-
+        A span that was current when Agent Stream opened an outbound HTTP connection, such as
+        a request's `http.request` span around a model call, ended only when that connection
+        left the pool, or never while the pool lived, so its exported duration was wrong or
+        the span was not exported at all. Pooled connections no longer hold the span that
+        opened them: hyper-util's `tracing` feature, which tied every connection task to the
+        current span, is no longer enabled, and its debug and trace log lines are gone.
     - timestamp: '2026-11-24T19:30:00.000Z'
       title: Fill a Connection Point message's DATE, TIME and DATETIME from its receipt
       description: >-
