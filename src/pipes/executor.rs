@@ -6742,6 +6742,13 @@ impl PipeExecutor {
 
             let response = req
                 .send()
+                .instrument(crate::observability::provider_call::provider_call_span(
+                    crate::observability::provider_call::ProviderCall::Candidate,
+                    &provider_str,
+                    &model_ran,
+                    &endpoint,
+                    None,
+                ))
                 .await
                 .map_err(|e| {
                     if e.is_timeout() {
@@ -7912,7 +7919,7 @@ mod tests {
                 .span()
                 .span_context()
                 .span_id();
-            (call.instrument(request_span).await, request_span_id)
+            (Box::pin(call).instrument(request_span).await, request_span_id)
         })
         .await;
         let provider_calls = spans
@@ -10381,6 +10388,43 @@ mod tests {
             assert_eq!(err.to_string(), crate::pipes::request_shaping::BEDROCK_URL_SOURCE_UNSUPPORTED);
             assert_eq!(chosen.requests(), 0, "nothing is sent to Bedrock");
             assert_eq!(base.requests(), 0);
+        }
+
+        #[tokio::test]
+        async fn each_mirror_candidate_call_is_exported_by_default_as_a_child_of_the_request_span() {
+            let base = CaptureUpstream::answering("from the base").await;
+            let first = CaptureUpstream::answering("first answer").await;
+            let second = CaptureUpstream::answering("second answer").await;
+            let _allowed = allow(&[&base, &first, &second]);
+            let mut config = surface(&base.url);
+            config.decider = Some(crate::pipes::judge_jury::DeciderConfig {
+                enabled: true,
+                strategy: crate::pipes::judge_jury::DeciderStrategy::Mirror,
+                llm: None,
+                system_prompt: String::new(),
+                candidates: vec![
+                    candidate("first", target(&first.url, Some("candidate-tunnel"))),
+                    candidate("second", target(&second.url, Some("candidate-2-tunnel"))),
+                ],
+                default_candidate_id: None,
+                mirror: crate::pipes::judge_jury::MirrorConfig {
+                    mode: crate::pipes::judge_jury::MirrorMode::Collect,
+                    ..Default::default()
+                },
+                disable_thinking: None,
+            });
+
+            let (mirrored, provider_calls, request_span_id) = provider_calls_in(run(&config)).await;
+            mirrored.expect("the mirror answers");
+
+            let candidate_calls: Vec<_> = provider_calls
+                .iter()
+                .filter(|span| attribute(span, "llm.call").as_deref() == Some("candidate"))
+                .collect();
+            assert_eq!(candidate_calls.len(), 2, "each candidate call is exported: {provider_calls:#?}");
+            for span in candidate_calls {
+                assert_eq!(span.parent_span_id, request_span_id);
+            }
         }
 
         #[tokio::test]

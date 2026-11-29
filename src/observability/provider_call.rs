@@ -15,6 +15,8 @@ pub enum ProviderCall {
     JudgeJury,
     /// A Judge's moderation API call.
     Moderation,
+    /// A Mirror Decider candidate's model call.
+    Candidate,
 }
 
 impl ProviderCall {
@@ -24,6 +26,7 @@ impl ProviderCall {
             Self::ChatStream => "chat_stream",
             Self::JudgeJury => "judge_jury",
             Self::Moderation => "moderation",
+            Self::Candidate => "candidate",
         }
     }
 }
