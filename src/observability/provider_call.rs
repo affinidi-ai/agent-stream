@@ -17,6 +17,12 @@ pub enum ProviderCall {
     Moderation,
     /// A Mirror Decider candidate's model call.
     Candidate,
+    /// A binary passthrough call, such as text to speech.
+    Binary,
+    /// A file upload passthrough call, such as speech to text.
+    Upload,
+    /// A GET passthrough call, such as listing the provider's files.
+    Get,
 }
 
 impl ProviderCall {
@@ -27,6 +33,9 @@ impl ProviderCall {
             Self::JudgeJury => "judge_jury",
             Self::Moderation => "moderation",
             Self::Candidate => "candidate",
+            Self::Binary => "binary",
+            Self::Upload => "upload",
+            Self::Get => "get",
         }
     }
 }

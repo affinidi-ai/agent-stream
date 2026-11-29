@@ -2717,6 +2717,13 @@ impl PipeExecutor {
 
         let response = request
             .send()
+            .instrument(crate::observability::provider_call::provider_call_span(
+                crate::observability::provider_call::ProviderCall::Binary,
+                provider.provider_type_str(),
+                &model,
+                &endpoint,
+                None,
+            ))
             .await
             .map_err(|e| PipeError::RequestFailed(e.to_string()))?;
 
@@ -2891,6 +2898,13 @@ impl PipeExecutor {
 
         let response = request
             .send()
+            .instrument(crate::observability::provider_call::provider_call_span(
+                crate::observability::provider_call::ProviderCall::Upload,
+                provider.provider_type_str(),
+                provider.get_model(),
+                &endpoint,
+                None,
+            ))
             .await
             .map_err(|e| PipeError::RequestFailed(e.to_string()))?;
 
@@ -3049,6 +3063,13 @@ impl PipeExecutor {
 
         let response = request
             .send()
+            .instrument(crate::observability::provider_call::provider_call_span(
+                crate::observability::provider_call::ProviderCall::Get,
+                provider.provider_type_str(),
+                provider.get_model(),
+                &endpoint,
+                None,
+            ))
             .await
             .map_err(|e| PipeError::RequestFailed(e.to_string()))?;
 
@@ -10388,6 +10409,51 @@ mod tests {
             assert_eq!(err.to_string(), crate::pipes::request_shaping::BEDROCK_URL_SOURCE_UNSUPPORTED);
             assert_eq!(chosen.requests(), 0, "nothing is sent to Bedrock");
             assert_eq!(base.requests(), 0);
+        }
+
+        #[tokio::test]
+        async fn binary_upload_and_get_calls_are_exported_by_default_as_children_of_the_request_span() {
+            let base = CaptureUpstream::answering("bytes").await;
+            let _allowed = test_service_endpoints::allow(&[
+                format!("{}/v1/audio/speech", base.url),
+                format!("{}/v1/files", base.url),
+            ]);
+            let config = surface(&base.url);
+            let executor = PipeExecutor::new_with_secrets(&config, Some(store()));
+
+            let ((), provider_calls, request_span_id) = provider_calls_in(async {
+                executor
+                    .execute_binary(
+                        json!({ "model": "tts-1", "input": "hi" }),
+                        Some("/v1/audio/speech".to_string()),
+                        CallerCredentials::default(),
+                    )
+                    .await
+                    .expect("the speech call is answered");
+                executor
+                    .execute_upload(
+                        Some("/v1/files".to_string()),
+                        "multipart/form-data; boundary=x".to_string(),
+                        b"--x--".to_vec(),
+                        CallerCredentials::default(),
+                    )
+                    .await
+                    .expect("the upload is answered");
+                executor
+                    .execute_get(Some("/v1/files".to_string()), CallerCredentials::default())
+                    .await
+                    .expect("the listing is answered");
+            })
+            .await;
+
+            let calls: Vec<_> = provider_calls
+                .iter()
+                .map(|span| attribute(span, "llm.call").unwrap_or_default())
+                .collect();
+            assert_eq!(calls, ["binary", "upload", "get"]);
+            for span in &provider_calls {
+                assert_eq!(span.parent_span_id, request_span_id);
+            }
         }
 
         #[tokio::test]
