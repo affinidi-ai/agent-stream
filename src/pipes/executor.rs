@@ -7914,41 +7914,7 @@ mod tests {
         assert_eq!(continued.trace_id, request_trace_id, "a request's trace id is kept");
     }
 
-    fn attribute(
-        span: &opentelemetry_sdk::trace::SpanData,
-        key: &str,
-    ) -> Option<String> {
-        span.attributes
-            .iter()
-            .find(|kv| kv.key.as_str() == key)
-            .map(|kv| kv.value.as_str().to_string())
-    }
-
-    /// `call`'s output, the provider-call spans exported by the time it
-    /// returned under the default export filters, and the id of the
-    /// `http.request` span it ran under.
-    async fn provider_calls_in<T>(
-        call: impl std::future::Future<Output = T>
-    ) -> (T, Vec<opentelemetry_sdk::trace::SpanData>, opentelemetry::trace::SpanId) {
-        use opentelemetry::trace::TraceContextExt;
-        use tracing::Instrument;
-        use tracing_opentelemetry::OpenTelemetrySpanExt;
-        let (spans, (output, request_span_id)) = crate::observability::log_capture::capture_exported_spans(async {
-            let request_span = tracing::info_span!(target: "agent-stream", "http.request");
-            let request_span_id = request_span
-                .context()
-                .span()
-                .span_context()
-                .span_id();
-            (Box::pin(call).instrument(request_span).await, request_span_id)
-        })
-        .await;
-        let provider_calls = spans
-            .into_iter()
-            .filter(|span| span.name == "LLM Provider Request")
-            .collect();
-        (output, provider_calls, request_span_id)
-    }
+    use crate::observability::log_capture::{attribute, provider_calls_in};
 
     #[tokio::test]
     async fn a_provider_call_is_exported_by_default_as_a_child_of_the_request_span() {

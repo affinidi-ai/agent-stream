@@ -137,8 +137,9 @@ changes:
       description: >-
         An `LLM Provider Request` span around each call a Surface request makes to a model:
         its own model, answered whole or streamed (until the stream starts), the Judge,
-        Juror, Decider and moderation calls, each Mirror candidate, and the binary, file upload
-        and GET passthrough calls, is now
+        Juror, Decider and moderation calls, each Mirror candidate, the binary, file upload
+        and GET passthrough calls, Prompt Guard's model PII detection, external guardrails and
+        the semantic cache's embedding call, is now
         exported under the default `traces.target_crates`, as a child of the request's
         `http.request` span, carrying the request's `trace_id` and the call kind as `llm.call`.
         Before, it was exported only when `agent_stream` was added to `target_crates`. Its

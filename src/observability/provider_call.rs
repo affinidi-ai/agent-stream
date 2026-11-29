@@ -23,6 +23,12 @@ pub enum ProviderCall {
     Upload,
     /// A GET passthrough call, such as listing the provider's files.
     Get,
+    /// A Prompt Guard model PII detection call.
+    PiiDetection,
+    /// An external guardrail (Expert Witness) call.
+    Guardrail,
+    /// A semantic response cache embedding call.
+    Embedding,
 }
 
 impl ProviderCall {
@@ -36,6 +42,9 @@ impl ProviderCall {
             Self::Binary => "binary",
             Self::Upload => "upload",
             Self::Get => "get",
+            Self::PiiDetection => "pii_detection",
+            Self::Guardrail => "guardrail",
+            Self::Embedding => "embedding",
         }
     }
 }

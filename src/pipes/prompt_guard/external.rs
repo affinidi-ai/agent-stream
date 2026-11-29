@@ -92,7 +92,17 @@ async fn evaluate(
         req = req.header(name, value);
     }
 
-    let response = match req.send().await {
+    let provider_span = crate::observability::provider_call::provider_call_span(
+        crate::observability::provider_call::ProviderCall::Guardrail,
+        provider_label(&config.provider),
+        config
+            .model
+            .as_deref()
+            .unwrap_or_default(),
+        &config.endpoint_url,
+        None,
+    );
+    let response = match tracing::Instrument::instrument(req.send(), provider_span).await {
         Ok(r) => r,
         Err(e) => return (guard_error(config, &format!("request to external guardrail failed: {e}")), None),
     };
@@ -1015,6 +1025,29 @@ mod tests {
         // No recognisable detections object => unparseable => fail closed.
         let unknown = json!({ "choices": [] });
         assert!(eval_verdict(&verdict, &unknown).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_guardrail_call_is_exported_by_default_as_a_child_of_the_request_span() {
+        let upstream = crate::pipes::test_upstreams::CaptureUpstream::answering("not a verdict").await;
+        let _allowed = crate::url_validation::test_service_endpoints::allow(std::slice::from_ref(&upstream.url));
+        let mut config = config_with(ExternalGuardrailProvider::Generic);
+        config.endpoint_url = upstream.url.clone();
+        let (client, body) = (reqwest::Client::new(), json!({ "messages": [{ "role": "user", "content": "hi" }] }));
+
+        // The capture answer is not a verdict, so the outcome is an error; the
+        // call was still made.
+        let (_, provider_calls, request_span_id) = crate::observability::log_capture::provider_calls_in(
+            check_request_external(&client, &config, None, &body),
+        )
+        .await;
+
+        assert_eq!(provider_calls.len(), 1, "one provider call is exported: {provider_calls:#?}");
+        assert_eq!(provider_calls[0].parent_span_id, request_span_id);
+        assert_eq!(
+            crate::observability::log_capture::attribute(&provider_calls[0], "llm.call").as_deref(),
+            Some("guardrail")
+        );
     }
 
     fn config_with(provider: ExternalGuardrailProvider) -> ExternalGuardrailConfig {

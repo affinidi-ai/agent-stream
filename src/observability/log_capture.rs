@@ -62,6 +62,43 @@ pub(crate) async fn capture_exported_spans_of<T>(
     (spans, output)
 }
 
+/// `call`'s output, the `LLM Provider Request` spans exported by the time it
+/// returned under the default export filters, and the id of the
+/// `http.request` span it ran under.
+pub(crate) async fn provider_calls_in<T>(
+    call: impl std::future::Future<Output = T>
+) -> (T, Vec<SpanData>, opentelemetry::trace::SpanId) {
+    use opentelemetry::trace::TraceContextExt;
+    use tracing::Instrument;
+    use tracing_opentelemetry::OpenTelemetrySpanExt;
+    let (spans, (output, request_span_id)) = capture_exported_spans(async {
+        let request_span = tracing::info_span!(target: "agent-stream", "http.request");
+        let request_span_id = request_span
+            .context()
+            .span()
+            .span_context()
+            .span_id();
+        (Box::pin(call).instrument(request_span).await, request_span_id)
+    })
+    .await;
+    let provider_calls = spans
+        .into_iter()
+        .filter(|span| span.name == "LLM Provider Request")
+        .collect();
+    (output, provider_calls, request_span_id)
+}
+
+/// The value of `span`'s attribute `key`, as text.
+pub(crate) fn attribute(
+    span: &SpanData,
+    key: &str,
+) -> Option<String> {
+    span.attributes
+        .iter()
+        .find(|kv| kv.key.as_str() == key)
+        .map(|kv| kv.value.as_str().to_string())
+}
+
 /// Holds captures to one at a time, so two cannot race on the process-wide
 /// callsite cache and drop events.
 async fn exclusive_capture() -> tokio::sync::MutexGuard<'static, ()> {
