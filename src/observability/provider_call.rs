@@ -32,6 +32,9 @@ pub enum ProviderCall {
     /// The Microsoft 365 Copilot call that opens a conversation before a chat
     /// turn.
     CopilotConversation,
+    /// A realtime voice session's upstream dial; the span ends when the
+    /// session opens.
+    Realtime,
 }
 
 impl ProviderCall {
@@ -49,6 +52,7 @@ impl ProviderCall {
             Self::Guardrail => "guardrail",
             Self::Embedding => "embedding",
             Self::CopilotConversation => "copilot_conversation",
+            Self::Realtime => "realtime",
         }
     }
 }

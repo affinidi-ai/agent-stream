@@ -461,11 +461,14 @@ pub async fn handle_realtime_get(
         model = %model,
         "[PIPE:{pipe_id}] realtime session authorized — upgrading and relaying to upstream"
     );
+    // The relay runs in a task of its own, so the upgrade request's span is
+    // carried in for the upstream dial.
+    let request_span = tracing::Span::current();
     // Echo the `realtime` subprotocol so a browser client (which offered it
     // alongside its token subprotocol) completes the handshake.
     ws.protocols(["realtime"])
         .on_upgrade(move |socket| {
-            crate::teams::call_budget::scope(call_budget, run_relay(socket, upstream_url, api_key, ctx))
+            crate::teams::call_budget::scope(call_budget, run_relay(socket, upstream_url, api_key, ctx, request_span))
         })
 }
 
@@ -713,11 +716,13 @@ fn spawn_filler_task(
 
 /// Connect to the upstream provider and pump frames both ways until either side
 /// closes or the session deadline elapses, segmenting turns for governance.
+/// `request_span` is the upgrade request's span, the parent of the dial's.
 async fn run_relay(
     client: WebSocket,
     upstream_url: String,
     api_key: String,
     ctx: SessionCtx,
+    request_span: tracing::Span,
 ) {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
@@ -749,7 +754,16 @@ async fn run_relay(
         headers.insert("OpenAI-Beta", HeaderValue::from_static("realtime=v1"));
     }
 
-    let upstream = match connect_realtime_upstream(request, &upstream_url).await {
+    let upstream = match dial_realtime_upstream(
+        request,
+        &upstream_url,
+        request_span,
+        &ctx.provider,
+        &ctx.model,
+        &ctx.request.trace_id,
+    )
+    .await
+    {
         Ok((stream, _resp)) => stream,
         Err(e) => {
             warn!(error = %e, "[PIPE:{}] realtime upstream connect failed", ctx.surface_id);
@@ -1144,6 +1158,24 @@ type RealtimeUpstream = (
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
     tokio_tungstenite::tungstenite::handshake::client::Response,
 );
+
+/// Dial `provider`'s `model` at `upstream_url` in the trace `trace_id`.
+/// `request_span` is taken by value and released when the dial ends, so the
+/// session never holds the upgrade request's span open.
+async fn dial_realtime_upstream(
+    request: tokio_tungstenite::tungstenite::handshake::client::Request,
+    upstream_url: &str,
+    request_span: tracing::Span,
+    provider: &str,
+    model: &str,
+    trace_id: &str,
+) -> Result<RealtimeUpstream, String> {
+    use crate::observability::provider_call::{ProviderCall, provider_call_span};
+    let provider_span = request_span
+        .in_scope(|| provider_call_span(ProviderCall::Realtime, provider, model, upstream_url, Some(trace_id)));
+    drop(request_span);
+    tracing::Instrument::instrument(connect_realtime_upstream(request, upstream_url), provider_span).await
+}
 
 async fn connect_realtime_upstream(
     request: tokio_tungstenite::tungstenite::handshake::client::Request,
@@ -2382,6 +2414,65 @@ mod tests {
         assert!(error.contains("timed out"), "{error}");
         assert!(started.elapsed() < Duration::from_secs(5));
         held.abort();
+    }
+
+    #[tokio::test]
+    async fn the_upstream_dial_is_exported_by_default_as_a_child_of_the_upgrade_request_span() {
+        use crate::observability::log_capture::{attribute, provider_calls_in};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap();
+        let url = format!(
+            "ws://127.0.0.1:{}/v1/realtime",
+            listener
+                .local_addr()
+                .unwrap()
+                .port()
+        );
+        let upstream = tokio::spawn(async move {
+            let (socket, _) = listener
+                .accept()
+                .await
+                .unwrap();
+            tokio_tungstenite::accept_async(socket)
+                .await
+                .unwrap()
+        });
+        let _allowed = crate::url_validation::test_service_endpoints::allow(std::slice::from_ref(&url));
+        let request =
+            tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(url.as_str()).unwrap();
+
+        let (dialled, provider_calls, request_span_id) = provider_calls_in(async {
+            let request_span = tracing::Span::current();
+            // Like the relay, the dial runs in a task outside the request span.
+            tokio::spawn(async move {
+                dial_realtime_upstream(
+                    request,
+                    &url,
+                    request_span,
+                    "openai",
+                    "gpt-realtime",
+                    "4bf92f3577b34da6a3ce929d0e0e4736",
+                )
+                .await
+            })
+            .await
+            .unwrap()
+        })
+        .await;
+
+        assert!(dialled.is_ok(), "{:?}", dialled.err());
+        let calls: Vec<_> = provider_calls
+            .iter()
+            .map(|span| attribute(span, "llm.call").unwrap_or_default())
+            .collect();
+        assert_eq!(calls, ["realtime"]);
+        assert_eq!(provider_calls[0].parent_span_id, request_span_id);
+        assert_eq!(
+            attribute(&provider_calls[0], "trace_id").as_deref(),
+            Some("4bf92f3577b34da6a3ce929d0e0e4736")
+        );
+        upstream.abort();
     }
 
     #[test]
