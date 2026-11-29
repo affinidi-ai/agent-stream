@@ -10193,6 +10193,44 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_judge_model_call_is_exported_by_default_as_a_child_of_the_request_span() {
+            let judge_upstream = CaptureUpstream::answering(r#"{"decision":"approve"}"#).await;
+            let _allowed = allow(&[&judge_upstream]);
+            let llm_judge = judge(target(&judge_upstream.url, Some("judge-tunnel")));
+            let (secrets, request) = (surface_secrets(), request());
+
+            let (judged, provider_calls, request_span_id) = provider_calls_in(
+                crate::pipes::judge_jury::execute_judge("p-targets", &llm_judge, &request, &secrets),
+            )
+            .await;
+            judged.expect("the Judge approves");
+
+            assert_eq!(provider_calls.len(), 1, "one provider call is exported: {provider_calls:#?}");
+            assert_eq!(provider_calls[0].parent_span_id, request_span_id);
+            assert_eq!(attribute(&provider_calls[0], "llm.call").as_deref(), Some("judge_jury"));
+        }
+
+        #[tokio::test]
+        async fn a_moderation_call_is_exported_by_default_as_a_child_of_the_request_span() {
+            let judge_upstream = CaptureUpstream::answering("unused").await;
+            let _allowed = allow(&[&judge_upstream]);
+            let mut moderation = judge(target(&judge_upstream.url, Some("judge-tunnel")));
+            moderation.mode = crate::pipes::judge_jury::JudgeMode::Moderation;
+            let (secrets, request) = (surface_secrets(), request());
+
+            // The capture answer is not a moderation result, so the verdict is
+            // an error; the call was still made.
+            let (_, provider_calls, request_span_id) = provider_calls_in(
+                crate::pipes::judge_jury::execute_judge("p-targets", &moderation, &request, &secrets),
+            )
+            .await;
+
+            assert_eq!(provider_calls.len(), 1, "one provider call is exported: {provider_calls:#?}");
+            assert_eq!(provider_calls[0].parent_span_id, request_span_id);
+            assert_eq!(attribute(&provider_calls[0], "llm.call").as_deref(), Some("moderation"));
+        }
+
+        #[tokio::test]
         async fn a_routed_decider_sends_the_router_and_the_candidate_only_their_own_headers() {
             let base = CaptureUpstream::answering("from the base").await;
             let router = CaptureUpstream::answering(r#"{"candidate":"own"}"#).await;

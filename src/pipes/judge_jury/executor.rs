@@ -475,6 +475,13 @@ async fn call_moderation(
             .map_err(|e| PipeError::RequestFailed(format!("endpoint_url blocked: {}", e)))?;
         let client = crate::http_client::with_service_endpoint_resolver(timeout)
             .map_err(|e| PipeError::RequestFailed(format!("Failed to create HTTP client: {}", e)))?;
+        let provider_span = crate::observability::provider_call::provider_call_span(
+            crate::observability::provider_call::ProviderCall::Moderation,
+            &target.provider_type,
+            &target.model,
+            &endpoint,
+            None,
+        );
         let mut request = client
             .post(endpoint)
             .header("Content-Type", "application/json")
@@ -489,6 +496,7 @@ async fn call_moderation(
 
         let response = request
             .send()
+            .instrument(provider_span)
             .await
             .map_err(|e| {
                 let current_span = tracing::Span::current();
@@ -1301,6 +1309,13 @@ async fn call_llm_inner(
         .await
         .map_err(|e| PipeError::RequestFailed(format!("endpoint_url blocked: {}", e)))?;
 
+    let provider_span = crate::observability::provider_call::provider_call_span(
+        crate::observability::provider_call::ProviderCall::JudgeJury,
+        &target.provider_type,
+        &target.model,
+        &endpoint,
+        None,
+    );
     let mut request = client
         .post(endpoint)
         .header("Content-Type", "application/json")
@@ -1315,6 +1330,7 @@ async fn call_llm_inner(
 
     let response = request
         .send()
+        .instrument(provider_span)
         .await
         .map_err(|e| {
             let current_span = tracing::Span::current();

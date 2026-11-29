@@ -11,6 +11,10 @@ pub enum ProviderCall {
     /// The Surface's model call, answered as a stream; the span ends when the
     /// stream starts.
     ChatStream,
+    /// A Judge, Juror or Decider model call.
+    JudgeJury,
+    /// A Judge's moderation API call.
+    Moderation,
 }
 
 impl ProviderCall {
@@ -18,6 +22,8 @@ impl ProviderCall {
         match self {
             Self::Chat => "chat",
             Self::ChatStream => "chat_stream",
+            Self::JudgeJury => "judge_jury",
+            Self::Moderation => "moderation",
         }
     }
 }

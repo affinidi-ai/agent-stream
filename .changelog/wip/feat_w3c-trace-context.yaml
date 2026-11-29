@@ -133,10 +133,11 @@ changes:
         same id. Rows written before keep no id: they are answered and delivered without one.
   changed:
     - timestamp: '2026-11-29T12:30:00.000Z'
-      title: Export the span around a Surface's model call by default
+      title: Export the span around each model call of a Surface request by default
       description: >-
-        The `LLM Provider Request` span around a Surface's call to its model provider, answered
-        whole or streamed (until the stream starts), is now
+        An `LLM Provider Request` span around each call a Surface request makes to a model:
+        its own model, answered whole or streamed (until the stream starts), and the Judge,
+        Juror, Decider and moderation calls, is now
         exported under the default `traces.target_crates`, as a child of the request's
         `http.request` span, carrying the request's `trace_id` and the call kind as `llm.call`.
         Before, it was exported only when `agent_stream` was added to `target_crates`. Its
