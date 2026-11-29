@@ -204,6 +204,15 @@ in `pipeMappingHelpers.ts` with a `*FromCanvas` helper for save and a branch in
 `ideAnchorDefinitions` in `elements/ide/definitions.ts`, mapped by `nodesFromIde` and the
 `readIde*` readers in `elements/ide/ideNodesFromConfig.ts`.
 
+### IDE Catalogue dispatch settings
+
+The Catalogue panel (`IdeCatalogPanel` in `elements/ide/panels.tsx`) holds the IDE
+Surface's dispatch settings below its member list. **Anthropic pass-through**
+(`ide-catalog-anthropic-passthrough-toggle`) is stored on the `ide-catalog` node as
+`anthropic_passthrough`, seeded by `nodesFromIde` from
+`pipe_type.config.anthropic_passthrough.enabled`, and saved by `readIdeDispatch` in
+`composeIdePayload` as `anthropic_passthrough: { enabled: true }`, left out while off.
+
 ### Caller Context
 
 **Caller Context** (`pipe-caller-auth` and `ide-caller-auth`) is the source-authentication

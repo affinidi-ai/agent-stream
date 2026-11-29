@@ -195,6 +195,8 @@ function readIdeMemberNodes(allNodes: CanvasNode[] | undefined): CanvasNode[] {
  * inline, and opens the member's own panel for advanced options.
  */
 export const IdeCatalogPanel: React.FC<ConfigPanelProps> = ({
+  config,
+  updateField,
   allNodes,
   addNode,
   removeNode,
@@ -390,6 +392,28 @@ export const IdeCatalogPanel: React.FC<ConfigPanelProps> = ({
           })}
         </ul>
       )}
+
+      <hr className="my-3" />
+      <div className="form-check form-switch mb-1">
+        <input
+          className="form-check-input"
+          type="checkbox"
+          role="switch"
+          id="ide-catalog-anthropic-passthrough"
+          data-testid="ide-catalog-anthropic-passthrough-toggle"
+          checked={config?.anthropic_passthrough === true}
+          onChange={e => updateField('anthropic_passthrough', e.target.checked)}
+        />
+        <label className="form-check-label" htmlFor="ide-catalog-anthropic-passthrough">
+          Anthropic pass-through
+        </label>
+      </div>
+      <p className="text-muted small mb-0">
+        Send Anthropic Messages requests (<code>/v1/messages</code>) to Anthropic LLM Surfaces
+        unchanged, for Anthropic-native clients such as Claude Code. An LLM Surface that runs Prompt
+        Guard, a Judge, Jury or Decider, an Expert Witness, the response cache or server tools
+        cannot take pass-through.
+      </p>
     </div>
   );
 };

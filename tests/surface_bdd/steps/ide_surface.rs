@@ -38,6 +38,100 @@ async fn ide_surface_publishes_llm_surface_as_model(
     .await;
 }
 
+#[given(expr = "IDE Surface {string} passes Anthropic Messages requests through")]
+async fn ide_surface_passes_anthropic_messages_through(
+    world: &mut SurfaceWorld,
+    surface_name: String,
+) {
+    update_surface(
+        world,
+        &surface_name,
+        |pipe| pipe["pipe_type"]["config"]["anthropic_passthrough"] = json!({ "enabled": true }),
+        "Anthropic pass-through",
+    )
+    .await;
+}
+
+#[when(expr = "the caller sends an Anthropic Messages request for model {string} to IDE Surface {string}")]
+async fn caller_sends_anthropic_message_to_ide_surface(
+    world: &mut SurfaceWorld,
+    model: String,
+    surface_name: String,
+) {
+    send_anthropic_message(world, &surface_name, &model, false).await;
+}
+
+#[when(expr = "the caller sends a streamed Anthropic Messages request for model {string} to IDE Surface {string}")]
+async fn caller_sends_streamed_anthropic_message_to_ide_surface(
+    world: &mut SurfaceWorld,
+    model: String,
+    surface_name: String,
+) {
+    send_anthropic_message(world, &surface_name, &model, true).await;
+}
+
+#[then(expr = "the caller receives the Anthropic message from provider {string} unchanged")]
+async fn caller_receives_anthropic_message_unchanged(
+    world: &mut SurfaceWorld,
+    provider_name: String,
+) {
+    let response = world
+        .caller_response
+        .as_ref()
+        .expect("caller response should be recorded");
+    assert_eq!(response.status, 200, "expected an Anthropic message, got {}: {}", response.status, response.text);
+    assert_eq!(response.body["id"], "msg_bdd", "expected the provider's own message, not a converted one");
+    assert_eq!(response.body["content"][0]["text"], format!("hello from {provider_name}"));
+    assert_eq!(response.body["usage"]["output_tokens"], 7);
+}
+
+#[then(expr = "the caller receives an Anthropic message from provider {string}")]
+async fn caller_receives_anthropic_message(
+    world: &mut SurfaceWorld,
+    provider_name: String,
+) {
+    let response = world
+        .caller_response
+        .as_ref()
+        .expect("caller response should be recorded");
+    assert_eq!(response.status, 200, "expected an Anthropic message, got {}: {}", response.status, response.text);
+    assert_eq!(response.body["type"], "message");
+    assert_eq!(response.body["content"][0]["text"], format!("hello from {provider_name}"));
+}
+
+#[then(expr = "the caller receives the Anthropic event stream from provider {string} unchanged")]
+async fn caller_receives_anthropic_event_stream_unchanged(
+    world: &mut SurfaceWorld,
+    provider_name: String,
+) {
+    let response = world
+        .caller_response
+        .as_ref()
+        .expect("caller response should be recorded");
+    assert_eq!(response.status, 200, "expected an event stream, got {}: {}", response.status, response.text);
+    assert!(
+        response
+            .headers
+            .get("content-type")
+            .is_some_and(|value| value.starts_with("text/event-stream")),
+        "expected an event stream, got {:?}",
+        response.headers
+    );
+    for expected in [
+        "\"id\":\"msg_bdd\"".to_string(),
+        format!("\"text\":\"hello from {provider_name}\""),
+        "event: message_stop".to_string(),
+    ] {
+        assert!(
+            response
+                .text
+                .contains(&expected),
+            "expected {expected} in the stream, got {}",
+            response.text
+        );
+    }
+}
+
 #[when(expr = "member {string} discovers models from IDE Surface {string}")]
 async fn member_discovers_models_from_ide_surface(
     world: &mut SurfaceWorld,

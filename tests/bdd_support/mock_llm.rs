@@ -52,6 +52,7 @@ struct State {
     streams_without_usage: Mutex<bool>,
     guardrail_verdict: Mutex<GuardrailVerdict>,
     requests: Mutex<Vec<ReceivedChatCompletion>>,
+    anthropic_messages: Mutex<Vec<ReceivedChatCompletion>>,
     api_requests: Mutex<Vec<ReceivedApiRequest>>,
     guardrail_inspections: Mutex<Vec<ReceivedGuardrailInspection>>,
 }
@@ -75,11 +76,14 @@ impl MockLlmProvider {
             streams_without_usage: Mutex::new(false),
             guardrail_verdict: Mutex::new(GuardrailVerdict::Allow),
             requests: Mutex::new(Vec::new()),
+            anthropic_messages: Mutex::new(Vec::new()),
             api_requests: Mutex::new(Vec::new()),
             guardrail_inspections: Mutex::new(Vec::new()),
         });
         let app = Router::new()
             .route("/v1/chat/completions", post(chat_completion))
+            .route("/v1/messages", post(anthropic_message))
+            .route("/v1/messages/count_tokens", post(anthropic_count_tokens))
             .route("/v1/embeddings", post(embedding))
             .route("/v1/models", get(api_request))
             .route("/v1/files", get(api_request).post(api_request))
@@ -193,6 +197,15 @@ impl MockLlmProvider {
     pub async fn received_chat_completions(&self) -> Vec<ReceivedChatCompletion> {
         self.state
             .requests
+            .lock()
+            .await
+            .clone()
+    }
+
+    /// The Anthropic Messages requests received at `/v1/messages`.
+    pub async fn received_anthropic_messages(&self) -> Vec<ReceivedChatCompletion> {
+        self.state
+            .anthropic_messages
             .lock()
             .await
             .clone()
@@ -312,6 +325,80 @@ async fn guardrail_inspection(
         )
             .into_response(),
     }
+}
+
+fn header_map(headers: &axum::http::HeaderMap) -> HashMap<String, String> {
+    headers
+        .iter()
+        .filter_map(|(name, value)| {
+            Some((
+                name.to_string(),
+                value
+                    .to_str()
+                    .ok()?
+                    .to_string(),
+            ))
+        })
+        .collect()
+}
+
+/// Answer an Anthropic Messages request with `hello from {name}`: one
+/// message, or its event stream when the request asks to stream.
+async fn anthropic_message(
+    axum::extract::State(state): axum::extract::State<Arc<State>>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<Value>,
+) -> axum::response::Response {
+    state
+        .anthropic_messages
+        .lock()
+        .await
+        .push(ReceivedChatCompletion {
+            body: body.clone(),
+            headers: header_map(&headers),
+            received_at: Instant::now(),
+        });
+    let text = format!("hello from {}", state.name);
+    let model = body["model"].clone();
+    if body["stream"] == Value::Bool(true) {
+        let events = [
+            serde_json::json!({ "type": "message_start", "message": {
+                "id": "msg_bdd", "type": "message", "role": "assistant", "model": model, "content": [],
+                "usage": { "input_tokens": 11, "output_tokens": 1 }
+            } }),
+            serde_json::json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } }),
+            serde_json::json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": text } }),
+            serde_json::json!({ "type": "content_block_stop", "index": 0 }),
+            serde_json::json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "output_tokens": 7 } }),
+            serde_json::json!({ "type": "message_stop" }),
+        ];
+        let sse: String = events
+            .iter()
+            .map(|event| {
+                format!(
+                    "event: {}\ndata: {event}\n\n",
+                    event["type"]
+                        .as_str()
+                        .unwrap_or_default()
+                )
+            })
+            .collect();
+        return ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], sse).into_response();
+    }
+    Json(serde_json::json!({
+        "id": "msg_bdd",
+        "type": "message",
+        "role": "assistant",
+        "model": model,
+        "content": [{ "type": "text", "text": text }],
+        "stop_reason": "end_turn",
+        "usage": { "input_tokens": 11, "output_tokens": 7 }
+    }))
+    .into_response()
+}
+
+async fn anthropic_count_tokens(Json(_body): Json<Value>) -> Json<Value> {
+    Json(serde_json::json!({ "input_tokens": 11 }))
 }
 
 async fn chat_completion(

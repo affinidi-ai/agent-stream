@@ -281,6 +281,21 @@ async fn validate_ide_catalog(
                 member.pipe_id, alias
             )));
         }
+        if config.anthropic_passthrough_enabled() {
+            let resolved = member_pipe
+                .resolve_variant(
+                    member
+                        .variant_alias
+                        .as_deref(),
+                )
+                .map_err(|e| AppError::InvalidInput(format!("IDE catalog member '{}': {}", member.pipe_id, e)))?;
+            if let Some(reason) = crate::pipes::anthropic_passthrough::unsupported_reason(&resolved) {
+                return Err(AppError::InvalidInput(format!(
+                    "IDE catalog member '{}' cannot take Anthropic pass-through: {}",
+                    member.pipe_id, reason
+                )));
+            }
+        }
     }
     Ok(())
 }
@@ -2344,7 +2359,76 @@ mod ide_catalog_validation_tests {
     }
 
     fn catalog(members: Vec<IdeCatalogMember>) -> IdeCatalogConfig {
-        IdeCatalogConfig { members, client_auth: None }
+        IdeCatalogConfig {
+            members,
+            client_auth: None,
+            anthropic_passthrough: None,
+        }
+    }
+
+    fn anthropic_pipe(id: &str) -> PipeConfig {
+        PipeConfig::new(
+            id.to_string(),
+            id.to_string(),
+            PipeType::LLM {
+                provider: Box::new(LLMProvider::Anthropic {
+                    provider_type: "anthropic".to_string(),
+                    model: "claude-opus-5-5".to_string(),
+                    api_key_secret: Some("anthropic-key".to_string()),
+                    version: None,
+                    temperature: None,
+                    max_tokens: None,
+                    top_p: None,
+                    frequency_penalty: None,
+                    presence_penalty: None,
+                }),
+                endpoint_path: None,
+            },
+        )
+    }
+
+    fn passthrough_catalog(members: Vec<IdeCatalogMember>) -> IdeCatalogConfig {
+        IdeCatalogConfig {
+            anthropic_passthrough: Some(crate::pipes::catalog::AnthropicPassthroughConfig { enabled: true }),
+            ..catalog(members)
+        }
+    }
+
+    #[tokio::test]
+    async fn anthropic_passthrough_accepts_a_plain_anthropic_member() {
+        let (store, _dir) = store_with(vec![anthropic_pipe("claude")]).await;
+        assert!(
+            validate(&passthrough_catalog(vec![member("claude", None)]), &store)
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn anthropic_passthrough_refuses_a_member_that_cannot_take_it() {
+        let mut cached = anthropic_pipe("cached");
+        cached.cache = Some(crate::pipes::config::CacheConfig {
+            enabled: true,
+            ..Default::default()
+        });
+        let (store, _dir) = store_with(vec![llm_pipe("gpt4o"), cached]).await;
+
+        for (pipe_id, reason) in
+            [("gpt4o", "its upstream does not take the Anthropic Messages format"), ("cached", "it caches responses")]
+        {
+            let refused = validate(&passthrough_catalog(vec![member(pipe_id, None)]), &store).await;
+            assert!(
+                matches!(&refused, Err(AppError::InvalidInput(message))
+                    if message.contains("cannot take Anthropic pass-through") && message.contains(reason)),
+                "{pipe_id}: {refused:?}"
+            );
+            assert!(
+                validate(&catalog(vec![member(pipe_id, None)]), &store)
+                    .await
+                    .is_ok(),
+                "{pipe_id} is still a valid member without pass-through"
+            );
+        }
     }
 
     #[tokio::test]
@@ -2590,7 +2674,11 @@ mod ide_catalog_validation_tests {
             "front".to_string(),
             "front".to_string(),
             PipeType::IDECatalog {
-                config: IdeCatalogConfig { members, client_auth: None },
+                config: IdeCatalogConfig {
+                    members,
+                    client_auth: None,
+                    anthropic_passthrough: None,
+                },
             },
         );
         pipe.route = Some("ide/front".to_string());

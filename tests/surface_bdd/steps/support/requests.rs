@@ -128,6 +128,47 @@ pub(crate) async fn send_chat_completion_to_surface_with_api_key(
     send_chat_prompt_with_api_key(world, &route, DEFAULT_CALLER_PROMPT, api_key).await;
 }
 
+/// The beta flag an Anthropic Messages request in a scenario names.
+pub(crate) const ANTHROPIC_BETA: &str = "context-management-2025-06-27";
+
+/// An Anthropic Messages request for `model`, carrying a field
+/// (`context_management`) the dialect conversion has no mapping for.
+pub(crate) fn anthropic_message_body(
+    model: &str,
+    stream: bool,
+) -> serde_json::Value {
+    json!({
+        "model": model,
+        "max_tokens": 256,
+        "stream": stream,
+        "messages": [{ "role": "user", "content": DEFAULT_CALLER_PROMPT }],
+        "context_management": { "edits": [{ "type": "clear_tool_uses_20250919" }] }
+    })
+}
+
+/// Send an Anthropic Messages request for `model` to the IDE Surface's
+/// `/v1/messages`, with `anthropic-version` and [`ANTHROPIC_BETA`].
+pub(crate) async fn send_anthropic_message(
+    world: &mut SurfaceWorld,
+    surface_name: &str,
+    model: &str,
+    stream: bool,
+) {
+    let route = route_for_surface(world, surface_name);
+    let path = format!("{}/v1/messages", route.trim_end_matches('/'));
+    world.caller_response = Some(
+        world
+            .admin_client()
+            .post_caller_json_with_headers(
+                &path,
+                anthropic_message_body(model, stream),
+                [("anthropic-version", "2023-06-01"), ("anthropic-beta", ANTHROPIC_BETA)],
+            )
+            .await,
+    );
+    world.last_caller_prompt = Some(DEFAULT_CALLER_PROMPT.to_string());
+}
+
 pub(crate) fn route_for_surface(
     world: &SurfaceWorld,
     surface_name: &str,

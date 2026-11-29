@@ -1,0 +1,387 @@
+//! Anthropic Messages pass-through on an IDE Surface (see
+//! `docs/IDE_SURFACES.md#anthropic-pass-through`).
+//!
+//! With an IDE Surface's `anthropic_passthrough` on, a request in the Anthropic
+//! Messages dialect is dispatched to its member as the caller wrote it: the
+//! body goes upstream unchanged apart from `model`, with the caller's
+//! `anthropic-version` and `anthropic-beta`, and the upstream's answer comes
+//! back unchanged. The dialect conversion every other request goes through
+//! keeps only the fields it maps, so an Anthropic-native client would lose the
+//! headers and body fields it depends on.
+
+use axum::http::HeaderMap;
+
+use crate::pipes::config::PipeConfig;
+use crate::pipes::types::llm::LLMProvider;
+use crate::pipes::types::llm_provider_ext::LLMProviderExt;
+
+/// The wire schema a pass-through stream is relayed in: unchanged, so neither
+/// the Anthropic-to-OpenAI stream translation nor the egress re-encoding runs.
+pub const PASSTHROUGH_SCHEMA: &str = "anthropic-passthrough";
+
+/// The request headers sent upstream as the caller sent them, in place of the
+/// provider's own.
+pub const FORWARDED_HEADERS: [&str; 2] = ["anthropic-version", "anthropic-beta"];
+
+/// The Anthropic Messages endpoints a pass-through serves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PassthroughEndpoint {
+    /// `/v1/messages`: a model call, metered and recorded.
+    Messages,
+    /// `/v1/messages/count_tokens`: a free count, relayed and not recorded.
+    CountTokens,
+}
+
+impl PassthroughEndpoint {
+    /// The endpoint a request path ends in, or `None` for any other path. A
+    /// query string (`?beta=true`) and a trailing slash are ignored.
+    pub fn of_path(path: &str) -> Option<Self> {
+        let path = path
+            .split('?')
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches('/');
+        if path.ends_with("/v1/messages/count_tokens") {
+            Some(Self::CountTokens)
+        } else if path.ends_with("/v1/messages") {
+            Some(Self::Messages)
+        } else {
+            None
+        }
+    }
+
+    fn path(self) -> &'static str {
+        match self {
+            Self::Messages => "/v1/messages",
+            Self::CountTokens => "/v1/messages/count_tokens",
+        }
+    }
+}
+
+/// What a pass-through request sends upstream besides its body: the endpoint
+/// it names and the caller's [`FORWARDED_HEADERS`].
+#[derive(Debug, Clone)]
+pub struct PassthroughCall {
+    pub endpoint: PassthroughEndpoint,
+    pub client_headers: Vec<(String, String)>,
+}
+
+/// The [`FORWARDED_HEADERS`] the caller sent, every value of each.
+pub fn client_headers(headers: &HeaderMap) -> Vec<(String, String)> {
+    FORWARDED_HEADERS
+        .iter()
+        .flat_map(|name| {
+            headers
+                .get_all(*name)
+                .iter()
+                .filter_map(|value| value.to_str().ok())
+                .map(move |value| (name.to_string(), value.to_string()))
+        })
+        .collect()
+}
+
+/// Put the caller's `client` headers in place of the provider's own headers of
+/// the same name. A header the caller did not send keeps the provider's value.
+pub fn apply_client_headers(
+    provider_headers: &mut Vec<(String, String)>,
+    client: &[(String, String)],
+) {
+    for name in FORWARDED_HEADERS {
+        if client
+            .iter()
+            .any(|(sent, _)| sent == name)
+        {
+            provider_headers.retain(|(header, _)| !header.eq_ignore_ascii_case(name));
+        }
+    }
+    provider_headers.extend(client.iter().cloned());
+}
+
+/// The URL `endpoint` is served at on `provider`: the caller's path after an
+/// upstream that takes one (an OpenAI-compatible base URL set to the Anthropic
+/// schema), else the provider's fixed Messages endpoint, with `/count_tokens`
+/// after it for a count.
+pub fn upstream_url(
+    provider: &LLMProvider,
+    endpoint: PassthroughEndpoint,
+) -> String {
+    let base = provider.get_endpoint();
+    let base = base.trim_end_matches('/');
+    if provider.supports_path_suffix() {
+        return format!("{base}{}", endpoint.path());
+    }
+    match endpoint {
+        PassthroughEndpoint::Messages => base.to_string(),
+        PassthroughEndpoint::CountTokens => format!("{base}/count_tokens"),
+    }
+}
+
+/// Why `config` cannot serve a pass-through request, or `None` when it can. Its
+/// upstream must take the Anthropic Messages format, and it must run no stage
+/// that reads or rewrites the conversation or its answer, since the body and
+/// the response are never converted to the form those stages read. It must not
+/// forward the caller's front-door token either: an Anthropic upstream would
+/// receive a credential it does not take.
+pub fn unsupported_reason(config: &PipeConfig) -> Option<&'static str> {
+    let crate::pipes::PipeType::LLM { provider, .. } = &config.pipe_type else {
+        return Some("it is not an LLM Surface");
+    };
+    if provider.api_schema() != "anthropic" {
+        return Some("its upstream does not take the Anthropic Messages format");
+    }
+    let prompt_guard = config
+        .prompt_guard
+        .as_ref()
+        .is_some_and(|guard| {
+            guard.enabled
+                && (!guard.request.is_empty()
+                    || !guard.response.is_empty()
+                    || !guard.llm_pii.is_empty()
+                    || guard
+                        .external
+                        .as_ref()
+                        .is_some_and(|external| external.enabled))
+        });
+    let stages = [
+        (prompt_guard, "it runs Prompt Guard"),
+        (
+            config
+                .judge
+                .as_ref()
+                .is_some_and(|judge| judge.enabled),
+            "it runs a Judge",
+        ),
+        (
+            config
+                .jury
+                .as_ref()
+                .is_some_and(|jury| jury.enabled),
+            "it runs a Jury",
+        ),
+        (
+            config
+                .decider
+                .as_ref()
+                .is_some_and(|decider| decider.enabled),
+            "it runs a Decider",
+        ),
+        (
+            config
+                .expert_witnesses
+                .iter()
+                .any(|witness| witness.guardrail.enabled),
+            "it runs an Expert Witness",
+        ),
+        (
+            config
+                .cache
+                .as_ref()
+                .is_some_and(|cache| cache.enabled),
+            "it caches responses",
+        ),
+        (
+            config
+                .server_tools
+                .as_ref()
+                .is_some_and(|tools| tools.is_active()),
+            "it runs server tools",
+        ),
+        (config.forward_caller_token, "it forwards the caller's sign-in token"),
+    ];
+    stages
+        .into_iter()
+        .find(|(runs, _)| *runs)
+        .map(|(_, reason)| reason)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    fn anthropic_member() -> PipeConfig {
+        let mut config = PipeConfig::new(
+            "claude".to_string(),
+            "Claude".to_string(),
+            crate::pipes::PipeType::LLM {
+                provider: Box::new(LLMProvider::Anthropic {
+                    provider_type: "anthropic".to_string(),
+                    model: "claude-opus-5-5".to_string(),
+                    api_key_secret: Some("anthropic-key".to_string()),
+                    version: None,
+                    temperature: None,
+                    max_tokens: None,
+                    top_p: None,
+                    frequency_penalty: None,
+                    presence_penalty: None,
+                }),
+                endpoint_path: None,
+            },
+        );
+        config.route = Some("llm/claude".to_string());
+        config
+    }
+
+    #[test]
+    fn endpoint_of_path_reads_the_messages_paths_only() {
+        let cases = [
+            ("/llm/ide/v1/messages", Some(PassthroughEndpoint::Messages)),
+            ("/v1/messages?beta=true", Some(PassthroughEndpoint::Messages)),
+            ("/v1/messages/", Some(PassthroughEndpoint::Messages)),
+            ("/llm/ide/v1/messages/count_tokens", Some(PassthroughEndpoint::CountTokens)),
+            ("/v1/messages/count_tokens?beta=true", Some(PassthroughEndpoint::CountTokens)),
+            ("/v1/chat/completions", None),
+            ("/v1/responses", None),
+            ("/v1/messages/batches", None),
+            ("", None),
+        ];
+        for (path, expected) in cases {
+            assert_eq!(PassthroughEndpoint::of_path(path), expected, "{path}");
+        }
+    }
+
+    #[test]
+    fn client_headers_takes_every_forwarded_value_and_nothing_else() {
+        let mut headers = HeaderMap::new();
+        headers.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
+        headers.append("anthropic-beta", HeaderValue::from_static("a-2026-01-01"));
+        headers.append("anthropic-beta", HeaderValue::from_static("b-2026-02-02"));
+        headers.insert("x-api-key", HeaderValue::from_static("sk-caller"));
+        headers.insert("authorization", HeaderValue::from_static("Bearer caller"));
+        let sent = client_headers(&headers);
+        assert_eq!(
+            sent,
+            vec![
+                ("anthropic-version".to_string(), "2023-06-01".to_string()),
+                ("anthropic-beta".to_string(), "a-2026-01-01".to_string()),
+                ("anthropic-beta".to_string(), "b-2026-02-02".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn client_headers_replace_the_providers_own_of_the_same_name_only() {
+        let mut provider = vec![
+            ("x-api-key".to_string(), "stored".to_string()),
+            ("Anthropic-Version".to_string(), "2023-06-01".to_string()),
+        ];
+        apply_client_headers(&mut provider, &[("anthropic-beta".to_string(), "b".to_string())]);
+        assert!(provider.contains(&("Anthropic-Version".to_string(), "2023-06-01".to_string())));
+        assert!(provider.contains(&("anthropic-beta".to_string(), "b".to_string())));
+
+        apply_client_headers(&mut provider, &[("anthropic-version".to_string(), "2026-10-21".to_string())]);
+        let versions: Vec<_> = provider
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("anthropic-version"))
+            .collect();
+        assert_eq!(versions, vec![&("anthropic-version".to_string(), "2026-10-21".to_string())]);
+        assert!(provider.contains(&("x-api-key".to_string(), "stored".to_string())));
+    }
+
+    #[test]
+    fn upstream_url_follows_the_provider_endpoint() {
+        let anthropic = anthropic_member();
+        let crate::pipes::PipeType::LLM { provider, .. } = &anthropic.pipe_type else { unreachable!() };
+        assert_eq!(upstream_url(provider, PassthroughEndpoint::Messages), "https://api.anthropic.com/v1/messages");
+        assert_eq!(
+            upstream_url(provider, PassthroughEndpoint::CountTokens),
+            "https://api.anthropic.com/v1/messages/count_tokens"
+        );
+
+        let compatible = LLMProvider::Ollama {
+            provider_type: "ollama".to_string(),
+            model: "claude-opus-5-5".to_string(),
+            api_key_secret: None,
+            base_url: Some("http://gateway.internal:8080/".to_string()),
+            api_schema: Some("anthropic".to_string()),
+            _marketplace_source: None,
+            temperature: None,
+            max_tokens: None,
+            top_p: None,
+            frequency_penalty: None,
+            presence_penalty: None,
+        };
+        assert_eq!(
+            upstream_url(&compatible, PassthroughEndpoint::Messages),
+            "http://gateway.internal:8080/v1/messages"
+        );
+        assert_eq!(
+            upstream_url(&compatible, PassthroughEndpoint::CountTokens),
+            "http://gateway.internal:8080/v1/messages/count_tokens"
+        );
+    }
+
+    #[test]
+    fn a_plain_anthropic_member_takes_pass_through() {
+        assert_eq!(unsupported_reason(&anthropic_member()), None);
+    }
+
+    #[test]
+    fn a_member_on_another_wire_format_is_refused() {
+        let mut member = anthropic_member();
+        member.pipe_type = crate::pipes::PipeType::LLM {
+            provider: Box::new(LLMProvider::OpenAI {
+                provider_type: "openai".to_string(),
+                model: "gpt-5".to_string(),
+                api_key_secret: None,
+                organization_id: None,
+                base_url: None,
+                temperature: None,
+                max_tokens: None,
+                top_p: None,
+                frequency_penalty: None,
+                presence_penalty: None,
+            }),
+            endpoint_path: None,
+        };
+        assert_eq!(unsupported_reason(&member), Some("its upstream does not take the Anthropic Messages format"));
+    }
+
+    fn judge(enabled: bool) -> crate::pipes::judge_jury::JudgeConfig {
+        serde_json::from_value(serde_json::json!({
+            "enabled": enabled,
+            "llm": { "provider_type": "openai", "model": "gpt-5-mini", "endpoint_url": "https://example.test/v1" }
+        }))
+        .expect("a Judge config")
+    }
+
+    fn prompt_guard(request_rules: usize) -> crate::pipes::prompt_guard::PromptGuardConfig {
+        let request: Vec<_> = (0..request_rules)
+            .map(|_| serde_json::json!({ "regex": { "rules": [] } }))
+            .collect();
+        serde_json::from_value(serde_json::json!({ "request": request })).expect("a Prompt Guard config")
+    }
+
+    #[test]
+    fn a_member_running_a_conversation_stage_is_refused() {
+        let with = |edit: fn(&mut PipeConfig)| {
+            let mut member = anthropic_member();
+            edit(&mut member);
+            unsupported_reason(&member)
+        };
+        assert_eq!(with(|m| m.judge = Some(judge(true))), Some("it runs a Judge"));
+        assert_eq!(
+            with(|m| {
+                m.cache = Some(crate::pipes::config::CacheConfig {
+                    enabled: true,
+                    ..Default::default()
+                })
+            }),
+            Some("it caches responses")
+        );
+        assert_eq!(with(|m| m.forward_caller_token = true), Some("it forwards the caller's sign-in token"));
+        assert_eq!(with(|m| m.prompt_guard = Some(prompt_guard(1))), Some("it runs Prompt Guard"));
+    }
+
+    #[test]
+    fn a_stage_that_is_off_or_empty_does_not_refuse() {
+        let mut member = anthropic_member();
+        member.prompt_guard = Some(prompt_guard(0));
+        member.judge = Some(judge(false));
+        member.cache = Some(crate::pipes::config::CacheConfig {
+            enabled: false,
+            ..Default::default()
+        });
+        assert_eq!(unsupported_reason(&member), None);
+    }
+}

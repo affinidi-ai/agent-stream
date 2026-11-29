@@ -159,6 +159,23 @@ fn mock_openai_provider(
     })
 }
 
+/// Publish an LLM Surface whose upstream is `provider_name` taking the
+/// Anthropic Messages format.
+pub(crate) async fn publish_anthropic_llm_surface(
+    world: &mut SurfaceWorld,
+    surface_name: String,
+    route: String,
+    provider_name: &str,
+) {
+    let provider = json!({
+        "provider_type": "ollama",
+        "model": "mock-small",
+        "base_url": world.provider(provider_name).server.base_url(),
+        "api_schema": "anthropic"
+    });
+    publish_llm_surface_with_provider(world, surface_name, route, provider, json!({}), None).await;
+}
+
 /// Publish an LLM Surface owned by `tenant_id` whose OpenAI-compatible provider
 /// is `provider_name`, spending the provider key in secret `secret_id`, for a
 /// model the catalog prices.

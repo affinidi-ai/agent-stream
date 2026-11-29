@@ -28,6 +28,7 @@ validation and previews) and
 | Bootstrap | The public `GET {route}/.well-known/agent-stream` document carrying sign-in identifiers and paths. |
 | OAuth Identifier | A stored, public set of OAuth 2.0 / OIDC sign-in identifiers that a Surface references by id. |
 | Upstream slot | A second sign-in a member needs for its upstream token, published in the bootstrap and sent in `X-Agent-Stream-Upstream-Authorization`. |
+| Anthropic pass-through | An opt-in setting that sends Anthropic Messages requests to Anthropic members unchanged; see [Anthropic pass-through](#anthropic-pass-through). |
 
 ![Editors such as the VS Code extension and OpenAI-compatible agents sign in with corporate SSO through Microsoft Entra and use one Access Point URL. The IDE Surface answers discovery on GET /v1/models with entitled models only, and dispatches POST /v1/chat/completions through a Model Policy, refusing with 403 when it denies, to backing LLM Surfaces that apply their own guardrails, budgets, and policy before reaching model providers](assets/diagrams/ide-sso-flow.png)
 
@@ -184,6 +185,7 @@ See [POLICY.md](POLICY.md).
 | 404 | `model_not_available` | The member Surface is disabled |
 | 403 | `model_policy_denied` | Model Policy denied |
 | 403 | `model_policy_evaluation_error` | Model Policy could not be evaluated |
+| 400 | `passthrough_not_supported` | An Anthropic pass-through request reached a member that cannot take one; see [Anthropic pass-through](#anthropic-pass-through) |
 
 After dispatch, refusals are the member LLM Surface's own; see
 [ARCHITECTURE.md](../ARCHITECTURE.md#front-door-and-gates).
@@ -210,6 +212,76 @@ metrics, cost, the activity log and a `[PIPE:{ide}]` log line. Failures and
 guard rejections are mirrored too. So the IDE Surface's own Monitoring and Logs
 show its traffic, and the cost recorded on it equals the member's cost for the
 same execution.
+
+## Anthropic pass-through
+
+A dispatched request is converted to the OpenAI-canonical form and back (see
+[CLIENT_API_DIALECTS.md](CLIENT_API_DIALECTS.md)), which keeps only the fields the
+conversion maps. A client that depends on Anthropic-only request fields and headers, such
+as Claude Code, loses them. With `anthropic_passthrough` on, an Anthropic Messages request
+is sent to its member as the caller wrote it
+([`src/pipes/anthropic_passthrough.rs`](../src/pipes/anthropic_passthrough.rs)):
+
+```json
+"config": {
+  "members": [{ "pipe_id": "claude", "mnemonic": "claude-opus-5-5" }],
+  "anthropic_passthrough": { "enabled": true }
+}
+```
+
+| Path on the IDE Surface | What happens |
+| --- | --- |
+| `{route}/v1/messages` | The body goes upstream unchanged, apart from `model`, which becomes the member's model. `anthropic-version` and `anthropic-beta` are sent as the caller sent them, in place of the provider's own. The answer, streamed or not, comes back unchanged, metered from Anthropic's own `usage`. |
+| `{route}/v1/messages/count_tokens` | Sent to the upstream's `count_tokens` endpoint and answered unchanged. A count costs nothing, so it is not metered or recorded. |
+
+A query string such as `?beta=true` is ignored. OpenAI Chat and Responses requests on the
+same IDE Surface are converted as before.
+
+The member's upstream must take the Anthropic Messages format: an `anthropic` provider, or
+an OpenAI-compatible provider with `api_schema: "anthropic"`, whose base URL gets the
+caller's path.
+
+### What runs
+
+Every gate up to the content stages runs as for any dispatched request: the IDE front door,
+then the member's Router and Variant stage, inbound policy, team gate, model allow-list and
+Surface usage limits. Before the call the executor checks the circuit breaker, the rate
+limit, the platform-key budget and metering, and the shared-credential rules. The answer
+is recorded like a streamed call on the member and mirrored onto the IDE Surface: usage,
+cost, Governance Records (with the text of the answer), `pipe.executed`, usage alerts and
+drift.
+
+The stages that read or rewrite the conversation do not run: prompt references, document
+ingestion, the audio and image gates, the context-window guard, the IDE Surface's
+`max_reasoning_tokens`, failover, load balancing and retries. A member that configures
+Prompt Guard rules, a Judge, a Jury, a Decider, an Expert Witness, the response cache or
+server tools, or forwards the caller's token (`forward_caller_token`), cannot take
+pass-through. Saving the IDE Surface refuses such a member (base or the Variant it names).
+A request that still reaches one, after a later edit or through a Variant or routing rule,
+is refused with 400 `passthrough_not_supported`.
+
+### Answers and errors
+
+A refusal from the upstream comes back with its status, body and `retry-after`,
+unconverted, and is recorded as a failed request. A refusal of the credentials sent (see
+[PROVIDERS_AND_CREDENTIALS.md](PROVIDERS_AND_CREDENTIALS.md#a-refused-caller-key-is-final))
+gets a generic Anthropic error in place of the provider's body, which can echo part of a
+key. The circuit breaker counts a server error or a 429 as a failure; any other refusal is
+the request's own and leaves it as it was. On `/v1/messages`, errors Agent Stream raises
+itself, such as a policy denial or a spent quota, use the Anthropic error envelope, as for
+any Anthropic Messages request.
+
+The member's own stored key is sent upstream; the caller's credentials are not.
+
+### Clients
+
+A client sets the IDE Surface's Access Point as its Anthropic base URL; for Claude Code that
+is `ANTHROPIC_BASE_URL`. Each Catalogue member's model id (its mnemonic) must be the model
+id the client sends, including any model it uses for background tasks: a model the
+Catalogue does not list is refused with 404 `model_not_found`. The client authenticates to
+the IDE Surface's own source auth (see [SOURCE_AUTH.md](SOURCE_AUTH.md)); an `x-api-key`
+header is read as `Authorization` on `/v1/messages` and `/v1/messages/count_tokens` (see
+[CLIENT_API_DIALECTS.md](CLIENT_API_DIALECTS.md#authentication-header-mapping)).
 
 ## Model discovery
 
@@ -448,6 +520,9 @@ refreshed by VS Code's Microsoft account provider.
   `/v1/chat/completions`.
 - **Model Policies apply at dispatch only.** Discovery may list a model a Model
   Policy then refuses.
+- **Anthropic pass-through runs no content stage.** Members that need Prompt Guard, a
+  Judge, a Jury, a Decider, an Expert Witness, the response cache or server tools cannot
+  serve pass-through traffic, and pass-through traffic is never failed over or retried.
 
 ## Related
 

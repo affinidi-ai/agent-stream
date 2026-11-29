@@ -147,6 +147,7 @@ unless the table says otherwise.
 | Inbound policy | VP evidence, then the appliance-wide policy for the Surface type, then the Surface policy; deny-overrides, fail-closed (`enforce_inbound_policy`; engines in [`src/pipes/policy_manager.rs`](src/pipes/policy_manager.rs)) | 403 |
 | Team gate | Member and Team resolution, access, model allow-list, per-Member rate and token caps; sets the call budget but does not check it ([`src/teams/gate.rs`](src/teams/gate.rs)) | 403, 429, 503 |
 | Usage limits | Surface-level monthly spend (catalog cost) and token caps | 429 |
+| Anthropic pass-through | IDE Surfaces with pass-through on: an Anthropic Messages request leaves here, after the model allow-list, for `execute_anthropic_passthrough` ([`src/pipes/anthropic_passthrough.rs`](src/pipes/anthropic_passthrough.rs)) | 400 |
 | Prompt reference | Expands a stored Prompt ([`src/prompts/`](src/prompts/)) | 400 |
 | Document ingestion, audio and image gates | Allow-lists, capability, format, and size | 400 |
 | Context-window guard | Middle-out compression to fit the model | — |
@@ -208,6 +209,7 @@ Catalogue member LLM Surface:
 3. Find the Catalogue member LLM Surface exposing the requested model, and check it is enabled.
 4. Evaluate that model's Model Policy.
 5. Continue as a request to the Catalogue member LLM Surface, from the Router and Variant stage on. The Catalogue member's source auth is skipped; the identity authenticated at the IDE Surface is carried in.
+6. With Anthropic pass-through on, an Anthropic Messages request leaves after the member's usage limits and model allow-list. It goes upstream with the caller's body (only `model` replaced) through `execute_anthropic_passthrough`, and its answer is relayed and metered unchanged; none of the content stages runs. See [`docs/IDE_SURFACES.md`](docs/IDE_SURFACES.md#anthropic-pass-through).
 
 `GET /v1/models` on an IDE Surface returns, after IDE source auth and the IDE Surface's own
 policy, the Catalogue members whose LLM Surface policy and team gate the caller's identity
