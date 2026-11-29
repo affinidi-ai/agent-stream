@@ -27,6 +27,19 @@ pub(crate) async fn capture_logs<T>(future: impl std::future::Future<Output = T>
 /// Every span `future` exports through the appliance's export filters under
 /// the default `traces.target_crates`, with its output.
 pub(crate) async fn capture_exported_spans<T>(future: impl std::future::Future<Output = T>) -> (Vec<SpanData>, T) {
+    capture_exported_spans_of(
+        crate::config::metrics_config::TracesConfig::default().effective_target_crates(),
+        future,
+    )
+    .await
+}
+
+/// Every span `future` exports through the appliance's export filters when
+/// `traces.target_crates` is `target_crates`, with its output.
+pub(crate) async fn capture_exported_spans_of<T>(
+    target_crates: Vec<String>,
+    future: impl std::future::Future<Output = T>,
+) -> (Vec<SpanData>, T) {
     use tracing_subscriber::layer::SubscriberExt;
     let _capture = exclusive_capture().await;
     let exporter = CollectingSpanExporter::default();
@@ -35,7 +48,7 @@ pub(crate) async fn capture_exported_spans<T>(future: impl std::future::Future<O
         .build();
     let layer = super::opentelemetry::with_export_filters(
         super::build_trace_layer_boxed(&provider, "agent-stream"),
-        crate::config::metrics_config::TracesConfig::default().effective_target_crates(),
+        target_crates,
     );
     let output = {
         let _default = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));

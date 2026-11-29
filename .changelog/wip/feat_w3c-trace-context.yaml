@@ -223,6 +223,15 @@ changes:
         uses it in its log lines and its execution record.
   removed: []
   security:
+    - timestamp: '2026-11-29T14:00:00.000Z'
+      title: Stop exporting model endpoints with the keys they carry
+      description: >-
+        In Agent Stream 1.0.2 and earlier, with `agent_stream` added to
+        `traces.target_crates`, the exported `LLM Provider Request`, Judge LLM Call and Judge
+        Moderation Call spans carried the provider URL as it was configured, so a key passed
+        in the URL's query or user information reached the OpenTelemetry collector unless a
+        log redaction rule removed it. Fixed in the next release: only the `LLM Provider
+        Request` span names the endpoint, without credentials, query or fragment.
     - timestamp: '2026-11-24T20:00:00.000Z'
       title: Update cookie, lettre, libz-sys, quinn-udp and url past their advisories
       description: >-

@@ -10231,6 +10231,32 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn with_module_spans_exported_only_the_provider_call_spans_name_the_endpoint() {
+            let judge_upstream = CaptureUpstream::answering(r#"{"decision":"approve"}"#).await;
+            let _allowed = allow(&[&judge_upstream]);
+            let llm_judge = judge(target(&judge_upstream.url, Some("judge-tunnel")));
+            let mut moderation = llm_judge.clone();
+            moderation.mode = crate::pipes::judge_jury::JudgeMode::Moderation;
+            let (secrets, request) = (surface_secrets(), request());
+
+            let (spans, _) = crate::observability::log_capture::capture_exported_spans_of(
+                vec!["agent-stream".to_string(), "agent_stream".to_string()],
+                async {
+                    let _ = crate::pipes::judge_jury::execute_judge("p-targets", &llm_judge, &request, &secrets).await;
+                    let _ = crate::pipes::judge_jury::execute_judge("p-targets", &moderation, &request, &secrets).await;
+                },
+            )
+            .await;
+
+            let naming_the_endpoint: Vec<_> = spans
+                .iter()
+                .filter(|span| attribute(span, "llm.endpoint").is_some())
+                .map(|span| span.name.to_string())
+                .collect();
+            assert_eq!(naming_the_endpoint, ["LLM Provider Request", "LLM Provider Request"]);
+        }
+
+        #[tokio::test]
         async fn a_routed_decider_sends_the_router_and_the_candidate_only_their_own_headers() {
             let base = CaptureUpstream::answering("from the base").await;
             let router = CaptureUpstream::answering(r#"{"candidate":"own"}"#).await;
