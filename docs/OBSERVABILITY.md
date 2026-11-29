@@ -402,6 +402,12 @@ takes the current request's, or mints one in the same form outside a request, on
 failover attempts and provider calls log and record that one id. The context also carries the caller, the resolved
 Member and Teams, and the owning tenant.
 
+A model provider or AI service is a third party: Agent Stream sends it no `traceparent`,
+`tracestate` or `X-Gateway-Trace-Id`, and a pipe's upstream headers are valued from the secrets
+store only, so they cannot carry the caller's. Each call is recorded instead as an exported
+`LLM Provider Request` span, a child of the request's span, with the trace id as its `trace_id`
+attribute (see `traces.target_crates`).
+
 A trace id or parent span taken from a header is the caller's claim: nothing signs these
 headers, so they link records without proving where a request came from.
 
