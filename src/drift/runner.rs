@@ -936,7 +936,7 @@ async fn replay_session(
     default_path: Option<String>,
     model: &str,
     messages: &Value,
-) -> Result<ReplayOutcome, ReplayFailure> {
+) -> Result<ReplayOutcome, Box<ReplayFailure>> {
     let body = json!({ "model": model, "messages": messages });
     match executor
         .execute_with_path_and_auth(
@@ -964,11 +964,11 @@ async fn replay_session(
             schema_valid: metrics.schema_valid,
             spend: ReplaySpend::from(&metrics),
         }),
-        Err(e) => Err(ReplayFailure {
+        Err(e) => Err(Box::new(ReplayFailure {
             message: e.to_string(),
             spend: incurred_spend(&e),
             refusal: e.platform_refusal(),
-        }),
+        })),
     }
 }
 
@@ -1351,7 +1351,7 @@ mod tests {
         async fn replay(
             config: &PipeConfig,
             budget: Arc<CallBudget>,
-        ) -> Result<ReplayOutcome, ReplayFailure> {
+        ) -> Result<ReplayOutcome, Box<ReplayFailure>> {
             let executor = PipeExecutor::new_with_secrets(config, Some(store()));
             let messages = json!([{ "role": "user", "content": "hello" }]);
             call_budget::scope(Some(budget), replay_session(&executor, None, "gpt-4o", &messages)).await
