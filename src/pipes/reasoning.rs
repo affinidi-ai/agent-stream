@@ -209,15 +209,94 @@ pub fn shape_openai_body(
         .or_insert_with(|| Value::String(resolved.effort_or_default()));
 }
 
+/// How a Claude model takes extended thinking on the Anthropic Messages wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnthropicThinking {
+    /// `thinking: { type: "enabled", budget_tokens }`: Claude 4.5 and earlier,
+    /// and any model id not recognised as a later Claude model.
+    Budget,
+    /// `thinking: { type: "adaptive" }`, its depth set by `output_config.effort`:
+    /// Claude Opus 4.6 and Sonnet 4.6, which still accept a budget but
+    /// deprecate it.
+    Adaptive,
+    /// As [`Self::Adaptive`], plus `thinking.display`: Claude Opus 4.7 and
+    /// later, Sonnet 5 and later, Haiku 5.5, Fable and Mythos. They reject a
+    /// budget and leave the thinking text empty unless `display` asks for a
+    /// summary.
+    AdaptiveWithDisplay,
+}
+
+impl AnthropicThinking {
+    /// The thinking shape `model` takes. Reads direct Anthropic ids and the
+    /// Bedrock (`us.anthropic.claude-…-v1:0`), Vertex (`claude-…@date`) and
+    /// router (`anthropic/claude-4.5`) forms; a dated snapshot suffix is not a
+    /// minor version.
+    pub fn for_model(model: &str) -> Self {
+        let model = model.to_ascii_lowercase();
+        let Some(start) = model.rfind("claude-") else {
+            return Self::Budget;
+        };
+        let mut parts = model[start + "claude-".len()..]
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|part| !part.is_empty());
+        let family = parts
+            .next()
+            .unwrap_or_default();
+        if matches!(family, "fable" | "mythos") {
+            return Self::AdaptiveWithDisplay;
+        }
+        if !matches!(family, "opus" | "sonnet" | "haiku") {
+            return Self::Budget;
+        }
+        let version = |part: Option<&str>| {
+            part.filter(|part| part.len() <= 2)
+                .and_then(|part| part.parse::<u32>().ok())
+        };
+        let Some(major) = version(parts.next()) else {
+            return Self::Budget;
+        };
+        let minor = version(parts.next()).unwrap_or(0);
+        match (major, minor) {
+            (major, _) if major >= 5 => Self::AdaptiveWithDisplay,
+            (4, minor) if minor >= 7 => Self::AdaptiveWithDisplay,
+            (4, 6) => Self::Adaptive,
+            _ => Self::Budget,
+        }
+    }
+
+    /// The `output_config.effort` level for a canonical effort. `minimal` has no
+    /// Anthropic level and runs as `low`; `xhigh` arrived with Opus 4.7, so an
+    /// Opus or Sonnet 4.6 runs it as `high`.
+    fn effort(
+        self,
+        effort: &str,
+    ) -> &'static str {
+        match effort {
+            "minimal" | "low" => "low",
+            "high" => "high",
+            "xhigh" if self == Self::AdaptiveWithDisplay => "xhigh",
+            "xhigh" => "high",
+            "max" => "max",
+            _ => "medium",
+        }
+    }
+}
+
 /// Shape canonical reasoning for an **Anthropic Messages** upstream, in place.
 ///
-/// Sets `thinking: { type: "enabled", budget_tokens }`, guarantees `max_tokens`
-/// leaves headroom above the budget (Anthropic counts thinking against
-/// `max_tokens`), drops the sampling params Anthropic rejects while thinking is
-/// on, and removes the canonical reasoning fields. No-op when reasoning is
-/// absent or explicitly disabled.
+/// Picks the thinking shape the body's `model` takes (see
+/// [`AnthropicThinking`]). A budget shape guarantees `max_tokens` leaves
+/// headroom above the budget (Anthropic counts thinking against `max_tokens`);
+/// an adaptive shape sends `output_config.effort` when the caller set an effort
+/// or a budget, and leaves the depth to the model otherwise. Drops the sampling
+/// params Anthropic rejects while thinking is on and removes the canonical
+/// reasoning fields. No-op when reasoning is absent or explicitly disabled.
 pub fn shape_anthropic_body(body: &mut Value) {
     let resolved = resolve(body);
+    let thinking = body
+        .get("model")
+        .and_then(Value::as_str)
+        .map_or(AnthropicThinking::Budget, AnthropicThinking::for_model);
     let Some(obj) = body.as_object_mut() else {
         return;
     };
@@ -237,6 +316,46 @@ pub fn shape_anthropic_body(body: &mut Value) {
         return;
     }
 
+    // With thinking on, Anthropic requires the default temperature and rejects
+    // `top_p`, so drop both rather than send a rejected combination.
+    obj.remove("temperature");
+    obj.remove("top_p");
+
+    if thinking == AnthropicThinking::Budget {
+        insert_budget_thinking(obj, &resolved);
+        return;
+    }
+
+    let mut config = Map::new();
+    config.insert("type".to_string(), Value::String("adaptive".to_string()));
+    if thinking == AnthropicThinking::AdaptiveWithDisplay {
+        let display = if resolved.exclude {
+            "omitted"
+        } else {
+            "summarized"
+        };
+        config.insert("display".to_string(), Value::String(display.to_string()));
+    }
+    obj.insert("thinking".to_string(), Value::Object(config));
+
+    if resolved.effort.is_some() || resolved.max_tokens.is_some() {
+        let effort = thinking.effort(&resolved.effort_or_default());
+        let output_config = obj
+            .entry("output_config".to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+        if !output_config.is_object() {
+            *output_config = Value::Object(Map::new());
+        }
+        output_config["effort"] = Value::String(effort.to_string());
+    }
+}
+
+/// Insert `thinking: { type: "enabled", budget_tokens }`, raising `max_tokens`
+/// above the budget when it leaves no room for an answer.
+fn insert_budget_thinking(
+    obj: &mut Map<String, Value>,
+    resolved: &ResolvedReasoning,
+) {
     let ceiling = obj
         .get("max_tokens")
         .and_then(|v| v.as_u64())
@@ -256,11 +375,6 @@ pub fn shape_anthropic_body(body: &mut Value) {
     if current_max <= budget {
         obj.insert("max_tokens".to_string(), Value::from(budget + ANTHROPIC_MIN_BUDGET));
     }
-
-    // With thinking on, Anthropic requires the default temperature and rejects
-    // `top_p`, so drop both rather than send a rejected combination.
-    obj.remove("temperature");
-    obj.remove("top_p");
     obj.insert("thinking".to_string(), serde_json::json!({ "type": "enabled", "budget_tokens": budget }));
 }
 
@@ -277,12 +391,15 @@ pub fn gemini_thinking_config(body: &Value) -> Option<Value> {
     }))
 }
 
-/// Ordinal rank of an effort level, for bounding (`minimal < low < medium < high`).
+/// Ordinal rank of an effort level, for bounding
+/// (`minimal < low < medium < high < xhigh < max`).
 fn effort_rank(effort: &str) -> u8 {
     match effort {
         "minimal" => 0,
         "low" => 1,
         "high" => 3,
+        "xhigh" => 4,
+        "max" => 5,
         _ => 2,
     }
 }
@@ -291,9 +408,11 @@ fn effort_rank(effort: &str) -> u8 {
 ///
 /// Sets `reasoning.max_tokens` to at most `cap` and lowers `reasoning.effort`
 /// (and the legacy scalar) to the capped level, so budget-based upstreams
-/// (Anthropic, Gemini) and effort-based upstreams (OpenAI) are both bounded. A
-/// `cap` of `0` disables the governor. No-op when reasoning is absent, disabled,
-/// or already within the ceiling.
+/// (Anthropic, Gemini) and effort-based upstreams (OpenAI, adaptive Claude) are
+/// both bounded. An effort above `high` (`xhigh`, `max`) has no budget of its
+/// own, so a cap at or below the `high` budget lowers it by rank, and a larger
+/// cap admits it. A `cap` of `0` disables the governor. No-op when reasoning is
+/// absent, disabled, or already within the ceiling.
 pub fn apply_cap(
     body: &mut Value,
     cap: u64,
@@ -310,15 +429,24 @@ pub fn apply_cap(
     let requested = resolved
         .max_tokens
         .unwrap_or_else(|| effort_to_budget(&resolved.effort_or_default()));
-    if requested <= cap {
+    let capped_effort = budget_to_effort(cap).to_string();
+    let admits = |effort: &str| cap > BUDGET_HIGH || effort_rank(effort) <= effort_rank(&capped_effort);
+    if requested <= cap
+        && resolved
+            .effort
+            .as_deref()
+            .is_none_or(admits)
+    {
         return;
     }
 
-    let capped_effort = budget_to_effort(cap).to_string();
     let effort = match &resolved.effort {
-        Some(e) if effort_rank(e) <= effort_rank(&capped_effort) => e.clone(),
+        Some(e) if admits(e) => e.clone(),
         _ => capped_effort,
     };
+    let budget = resolved
+        .max_tokens
+        .map_or(cap, |max_tokens| max_tokens.min(cap));
 
     let Some(obj) = body.as_object_mut() else {
         return;
@@ -328,7 +456,7 @@ pub fn apply_cap(
         .entry("reasoning".to_string())
         .or_insert_with(|| serde_json::json!({}));
     if let Some(r) = reasoning.as_object_mut() {
-        r.insert("max_tokens".to_string(), Value::from(cap));
+        r.insert("max_tokens".to_string(), Value::from(budget));
         r.insert("effort".to_string(), Value::String(effort.clone()));
     }
     if had_scalar {
@@ -746,6 +874,189 @@ mod tests {
         apply_cap(&mut body, 1024);
         assert!(
             body.get("reasoning")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn apply_cap_lowers_an_effort_above_high_by_rank() {
+        let mut body = json!({ "reasoning": { "effort": "xhigh" }, "messages": [] });
+        apply_cap(&mut body, 4096);
+        assert_eq!(body["reasoning"]["effort"], json!("medium"));
+        assert_eq!(body["reasoning"]["max_tokens"], json!(4096));
+
+        let mut body = json!({ "reasoning_effort": "max", "messages": [] });
+        apply_cap(&mut body, 16384);
+        assert_eq!(body["reasoning"]["effort"], json!("high"));
+        assert_eq!(body["reasoning_effort"], json!("high"));
+    }
+
+    #[test]
+    fn apply_cap_above_the_high_budget_admits_an_effort_above_high() {
+        let mut body = json!({ "reasoning": { "effort": "xhigh" }, "messages": [] });
+        apply_cap(&mut body, 32768);
+        assert_eq!(body["reasoning"]["effort"], json!("xhigh"));
+        assert!(
+            body["reasoning"]
+                .get("max_tokens")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn apply_cap_above_the_high_budget_bounds_the_budget_but_keeps_an_effort_above_high() {
+        let mut body = json!({ "reasoning": { "effort": "xhigh", "max_tokens": 100000 }, "messages": [] });
+        apply_cap(&mut body, 32768);
+        assert_eq!(body["reasoning"]["effort"], json!("xhigh"));
+        assert_eq!(body["reasoning"]["max_tokens"], json!(32768));
+    }
+
+    #[test]
+    fn apply_cap_on_effort_alone_keeps_a_smaller_budget() {
+        let mut body = json!({ "reasoning": { "effort": "max", "max_tokens": 2000 }, "messages": [] });
+        apply_cap(&mut body, 4096);
+        assert_eq!(body["reasoning"]["effort"], json!("medium"));
+        assert_eq!(body["reasoning"]["max_tokens"], json!(2000));
+    }
+
+    #[test]
+    fn thinking_shape_follows_the_claude_model() {
+        use AnthropicThinking::{Adaptive, AdaptiveWithDisplay, Budget};
+        let cases = [
+            ("claude-opus-5-5", AdaptiveWithDisplay),
+            ("claude-opus-5", AdaptiveWithDisplay),
+            ("claude-opus-4-8", AdaptiveWithDisplay),
+            ("claude-opus-4-7", AdaptiveWithDisplay),
+            ("claude-sonnet-5-5", AdaptiveWithDisplay),
+            ("claude-sonnet-5", AdaptiveWithDisplay),
+            ("claude-haiku-5-5", AdaptiveWithDisplay),
+            ("claude-fable-5-2", AdaptiveWithDisplay),
+            ("claude-mythos-5-2", AdaptiveWithDisplay),
+            ("claude-opus-5-5[1m]", AdaptiveWithDisplay),
+            ("CLAUDE-OPUS-5-5", AdaptiveWithDisplay),
+            ("us.anthropic.claude-opus-4-7-v1:0", AdaptiveWithDisplay),
+            ("anthropic.claude-sonnet-5-5", AdaptiveWithDisplay),
+            ("claude-opus-4-6", Adaptive),
+            ("claude-sonnet-4-6", Adaptive),
+            ("claude-sonnet-4-6@20260101", Adaptive),
+            ("claude-haiku-4-5", Budget),
+            ("claude-haiku-4-5-20251001", Budget),
+            ("claude-sonnet-4-5-20250929", Budget),
+            ("us.anthropic.claude-sonnet-4-5-20250929-v1:0", Budget),
+            ("claude-opus-4-5@20251101", Budget),
+            ("anthropic/claude-opus-4.5", Budget),
+            ("claude-opus-4-1-20250805", Budget),
+            ("claude-opus-4-20250514", Budget),
+            ("claude-3-7-sonnet-20250219", Budget),
+            ("claude-sonnet-latest", Budget),
+            ("gpt-5", Budget),
+            ("", Budget),
+        ];
+        for (model, expected) in cases {
+            assert_eq!(AnthropicThinking::for_model(model), expected, "{model}");
+        }
+    }
+
+    #[test]
+    fn shape_anthropic_sends_adaptive_thinking_with_display_to_current_models() {
+        let mut body = json!({
+            "model": "claude-opus-5-5",
+            "reasoning": { "effort": "high" },
+            "max_tokens": 2000,
+            "temperature": 0.5,
+            "messages": []
+        });
+        shape_anthropic_body(&mut body);
+        assert_eq!(body["thinking"], json!({ "type": "adaptive", "display": "summarized" }));
+        assert_eq!(body["output_config"], json!({ "effort": "high" }));
+        assert_eq!(body["max_tokens"], json!(2000), "no budget headroom is added");
+        assert!(
+            body.get("temperature")
+                .is_none()
+        );
+        assert!(
+            body.get("reasoning")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn shape_anthropic_sends_adaptive_thinking_without_display_to_4_6_models() {
+        let mut body = json!({ "model": "claude-sonnet-4-6", "reasoning_effort": "low", "messages": [] });
+        shape_anthropic_body(&mut body);
+        assert_eq!(body["thinking"], json!({ "type": "adaptive" }));
+        assert_eq!(body["output_config"]["effort"], json!("low"));
+        assert!(
+            body.get("reasoning_effort")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn shape_anthropic_adaptive_omits_thinking_text_when_excluded() {
+        let mut body = json!({ "model": "claude-opus-4-8", "reasoning": { "exclude": true }, "messages": [] });
+        shape_anthropic_body(&mut body);
+        assert_eq!(body["thinking"]["display"], json!("omitted"));
+    }
+
+    #[test]
+    fn shape_anthropic_adaptive_leaves_depth_to_the_model_without_effort_or_budget() {
+        let mut body = json!({ "model": "claude-opus-5-5", "reasoning": { "enabled": true }, "messages": [] });
+        shape_anthropic_body(&mut body);
+        assert_eq!(body["thinking"]["type"], json!("adaptive"));
+        assert!(
+            body.get("output_config")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn shape_anthropic_adaptive_effort_from_budget_and_levels() {
+        let effort_of = |model: &str, reasoning: Value| {
+            let mut body = json!({ "model": model, "reasoning": reasoning, "messages": [] });
+            shape_anthropic_body(&mut body);
+            body["output_config"]["effort"].clone()
+        };
+        assert_eq!(effort_of("claude-opus-5-5", json!({ "max_tokens": 8000 })), json!("high"));
+        assert_eq!(effort_of("claude-opus-5-5", json!({ "max_tokens": 1000 })), json!("low"));
+        assert_eq!(effort_of("claude-opus-5-5", json!({ "effort": "minimal" })), json!("low"));
+        assert_eq!(effort_of("claude-opus-5-5", json!({ "effort": "xhigh" })), json!("xhigh"));
+        assert_eq!(effort_of("claude-opus-4-6", json!({ "effort": "xhigh" })), json!("high"));
+        assert_eq!(effort_of("claude-opus-4-6", json!({ "effort": "max" })), json!("max"));
+        assert_eq!(effort_of("claude-opus-5-5", json!({ "effort": "unknown" })), json!("medium"));
+    }
+
+    #[test]
+    fn shape_anthropic_adaptive_keeps_other_output_config_fields() {
+        let mut body = json!({
+            "model": "claude-opus-5-5",
+            "reasoning": { "effort": "low" },
+            "output_config": { "format": { "type": "json_schema" } },
+            "messages": []
+        });
+        shape_anthropic_body(&mut body);
+        assert_eq!(body["output_config"]["format"], json!({ "type": "json_schema" }));
+        assert_eq!(body["output_config"]["effort"], json!("low"));
+    }
+
+    #[test]
+    fn shape_anthropic_keeps_the_budget_for_older_models() {
+        let mut body = json!({ "model": "claude-haiku-4-5", "reasoning": { "effort": "high" }, "max_tokens": 32000, "messages": [] });
+        shape_anthropic_body(&mut body);
+        assert_eq!(body["thinking"], json!({ "type": "enabled", "budget_tokens": BUDGET_HIGH }));
+        assert!(
+            body.get("output_config")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn shape_anthropic_adaptive_noop_when_disabled() {
+        let mut body = json!({ "model": "claude-opus-5-5", "reasoning": { "enabled": false }, "messages": [] });
+        shape_anthropic_body(&mut body);
+        assert!(body.get("thinking").is_none());
+        assert!(
+            body.get("output_config")
                 .is_none()
         );
     }

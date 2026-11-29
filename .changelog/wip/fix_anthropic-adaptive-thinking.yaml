@@ -1,0 +1,25 @@
+branch: fix/anthropic-adaptive-thinking
+changes:
+  added: []
+  changed: []
+  fixed:
+    - timestamp: '2026-11-29T23:25:46.000Z'
+      title: Send current Claude models the adaptive thinking they accept
+      description: >-
+        A request that asked for reasoning on an Anthropic or Bedrock Claude Surface always
+        sent thinking with budget_tokens, which Claude Opus 4.7 and later, Sonnet 5 and
+        later, Haiku 5.5, Fable and Mythos reject with 400. Thinking is now shaped by the
+        model: adaptive thinking with output_config.effort for Opus and Sonnet 4.6 and every
+        later model, with display set to summarized from Opus 4.7 on so the reasoning text
+        still comes back (omitted when the request excludes it), and budget_tokens for
+        older and unrecognised models as before. Requests without reasoning are unchanged.
+    - timestamp: '2026-11-29T23:25:47.000Z'
+      title: Hold the xhigh and max reasoning efforts to a Surface's reasoning cap
+      description: >-
+        max_reasoning_tokens ranked the xhigh and max efforts as medium, so a request could
+        ask for either past a cap of 4096 to 16384 tokens. A cap at or below 16384 now lowers
+        them to the cap's effort, keeping any smaller explicit budget; a larger cap still
+        lets them through.
+  removed: []
+  security: []
+  breaking: []

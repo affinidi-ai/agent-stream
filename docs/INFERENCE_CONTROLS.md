@@ -40,7 +40,7 @@ The pipeline carries one canonical form: a `reasoning` object
 | Caller dialect | Field read | Canonical form |
 | --- | --- | --- |
 | OpenAI Chat | `reasoning_effort` or `reasoning` | Kept as sent. |
-| Anthropic Messages | `thinking: { type: "enabled", budget_tokens }` | `reasoning: { enabled: true, max_tokens }`; `type: "disabled"` gives `enabled: false`. |
+| Anthropic Messages | `thinking: { type: "enabled", budget_tokens }` or `{ type: "adaptive" }` | `reasoning: { enabled: true, max_tokens }` (no `max_tokens` for `adaptive`); `type: "disabled"` gives `enabled: false`. `output_config.effort` is not read. |
 | OpenAI Responses | `reasoning: { effort, summary }` | `reasoning.effort`; `summary` is dropped. |
 
 `resolve` reads the effort from `reasoning.effort`, else from the scalar. `enabled`
@@ -51,7 +51,9 @@ defaults to `true` and `exclude` to `false`.
 `max_reasoning_tokens` on `PipeConfig` caps the requested budget. The handler applies it
 (`apply_cap`) right after dialect normalisation, before any gate. A request over the cap
 gets `reasoning.max_tokens` set to the cap and its effort lowered to match; `0` disables
-the cap. Parameter override policy can also set or force `reasoning_effort`
+the cap. An effort above `high` (`xhigh`, `max`) has no budget of its own: a cap at or
+below the `high` budget (16384) lowers it to the cap's effort, keeping any smaller
+explicit budget, and a larger cap lets it through. Parameter override policy can also set or force `reasoning_effort`
 (`reasoning_effort` and `reasoning_effort_value` on `ParameterOverrideConfig`).
 
 ### Provider shaping
@@ -59,11 +61,26 @@ the cap. Parameter override policy can also set or force `reasoning_effort`
 | Provider wire format | Sent | Notes |
 | --- | --- | --- |
 | OpenAI Chat | `reasoning_effort` (`shape_openai_body`) | Only to a reasoning-capable model; otherwise reasoning is stripped so the provider does not reject it. The `reasoning` object is never sent. |
-| Anthropic | `thinking: { type: "enabled", budget_tokens }` (`shape_anthropic_body`) | Budget from `reasoning.max_tokens`, else from effort. At least 1024 tokens; `max_tokens` is raised to budget + 1024 when needed. `temperature` and `top_p` are removed while thinking is on. |
+| Anthropic, and Claude on Bedrock | `thinking` in the shape the request's model takes (`shape_anthropic_body`, see below) | `temperature` and `top_p` are removed while thinking is on. |
 | Gemini | `thinkingConfig: { thinkingBudget, includeThoughts }` (`gemini_thinking_config`) | `includeThoughts` is `false` when `exclude` is set; a disabled request sends `thinkingBudget: 0`. |
 
 Effort maps to a budget as `minimal` 512, `low` 1024, `medium` 4096, `high` 16384
 (`effort_to_budget`); a budget maps back to the nearest effort (`budget_to_effort`).
+
+Claude models take thinking in one of three shapes, read from the model id by
+`AnthropicThinking::for_model`. Direct, Bedrock (`us.anthropic.claude-…`) and Vertex
+(`claude-…@date`) ids are recognised; a dated snapshot suffix is not a version.
+
+| Models | Sent |
+| --- | --- |
+| Opus 4.7 and later, Sonnet 5 and later, Haiku 5.5, Fable, Mythos | `thinking: { type: "adaptive", display }`, with `display` `"summarized"`, or `"omitted"` when `exclude` is set. These models reject a budget and return empty thinking text unless `display` asks for a summary. |
+| Opus 4.6, Sonnet 4.6 | `thinking: { type: "adaptive" }`. |
+| Older Claude models, and any model id not recognised | `thinking: { type: "enabled", budget_tokens }`: budget from `reasoning.max_tokens`, else from effort, at least 1024 tokens, with `max_tokens` raised to budget + 1024 when needed. |
+
+An adaptive shape sends `output_config.effort` when the request set an effort or a
+budget, and otherwise leaves the depth to the model's default. `minimal` runs as `low`, a
+budget runs at its nearest effort, and `xhigh` runs as `high` on Opus and Sonnet 4.6. Any
+other `output_config` field in the body is kept.
 
 ### Response
 

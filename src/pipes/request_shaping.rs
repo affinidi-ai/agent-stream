@@ -3945,6 +3945,32 @@ mod tests {
     }
 
     #[test]
+    fn anthropic_wire_sends_adaptive_thinking_to_a_current_model() {
+        let shaped = transform_to_anthropic_format(json!({
+            "model": "claude-opus-5-5",
+            "messages": [{ "role": "user", "content": "hi" }],
+            "max_tokens": 4000,
+            "reasoning_effort": "high"
+        }));
+        assert_eq!(shaped["thinking"], json!({ "type": "adaptive", "display": "summarized" }));
+        assert_eq!(shaped["output_config"], json!({ "effort": "high" }));
+        assert_eq!(shaped["max_tokens"], json!(4000));
+    }
+
+    #[test]
+    fn bedrock_wire_sends_adaptive_thinking_to_a_current_claude_model() {
+        let shaped = transform_to_bedrock_anthropic_format(json!({
+            "model": "us.anthropic.claude-opus-4-7-v1:0",
+            "messages": [{ "role": "user", "content": "hi" }],
+            "max_tokens": 4000,
+            "reasoning": { "effort": "medium" }
+        }));
+        assert_eq!(shaped["thinking"]["type"], json!("adaptive"));
+        assert_eq!(shaped["output_config"]["effort"], json!("medium"));
+        assert!(shaped.get("model").is_none(), "Bedrock names the model in the URL");
+    }
+
+    #[test]
     fn gemini_wire_maps_reasoning_to_thinking_config() {
         let shaped = transform_to_gemini_format(json!({
             "messages": [{ "role": "user", "content": "hi" }],
