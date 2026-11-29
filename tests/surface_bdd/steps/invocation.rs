@@ -45,6 +45,28 @@ async fn caller_sends_chat_completion_with_traceparent(
     send_chat_prompt_with_headers(world, &route, DEFAULT_CALLER_PROMPT, [("traceparent", traceparent.as_str())]).await;
 }
 
+#[when(
+    expr = "the caller sends a chat completion request to LLM Surface {string} with a traceparent, a tracestate and a gateway trace id set"
+)]
+async fn caller_sends_chat_completion_with_trace_headers(
+    world: &mut SurfaceWorld,
+    surface_name: String,
+) {
+    let route = route_for_surface(world, &surface_name);
+    let [traceparent, tracestate, gateway_trace_id] = new_caller_trace_headers(world);
+    send_chat_prompt_with_headers(
+        world,
+        &route,
+        DEFAULT_CALLER_PROMPT,
+        [
+            (traceparent.0, traceparent.1.as_str()),
+            (tracestate.0, tracestate.1.as_str()),
+            (gateway_trace_id.0, gateway_trace_id.1.as_str()),
+        ],
+    )
+    .await;
+}
+
 #[when(expr = "the caller sends a chat completion request to LLM Surface {string}")]
 async fn caller_sends_chat_completion(
     world: &mut SurfaceWorld,

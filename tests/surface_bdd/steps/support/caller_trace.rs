@@ -29,6 +29,21 @@ pub(crate) fn new_caller_gateway_trace_id(world: &mut SurfaceWorld) -> String {
     id.hyphenated().to_string()
 }
 
+/// The trace headers a Managed Agent sends: a new `traceparent`, a
+/// `tracestate`, and an `X-Gateway-Trace-Id` naming the same trace.
+pub(crate) fn new_caller_trace_headers(world: &mut SurfaceWorld) -> [(&'static str, String); 3] {
+    let traceparent = new_caller_traceparent(world);
+    let gateway_trace_id = uuid::Uuid::parse_str(&caller_trace(world).trace_id)
+        .expect("the caller's trace id is 32 hexadecimal digits")
+        .hyphenated()
+        .to_string();
+    [
+        ("traceparent", traceparent),
+        ("tracestate", "caller=00f067aa0ba902b7".to_string()),
+        ("X-Gateway-Trace-Id", gateway_trace_id),
+    ]
+}
+
 pub(crate) fn caller_trace(world: &SurfaceWorld) -> &CallerTrace {
     world
         .caller_trace
