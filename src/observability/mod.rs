@@ -9,6 +9,7 @@ pub mod metrics_updater;
 pub mod opentelemetry;
 pub mod payload_capture;
 pub mod policy_audit;
+pub mod provider_call;
 pub mod request_context;
 pub mod simple_format;
 pub mod span_filter;

@@ -4911,15 +4911,14 @@ impl PipeExecutor {
             let llm_call_timer = Instant::now();
 
             // ── Send request to LLM provider ──
-            let llm_span = tracing::info_span!(
-                "llm.provider.request",
-                otel.name = "LLM Provider Request",
-                llm.provider = %provider_str,
-                llm.model = %model,
-                llm.endpoint = %endpoint,
-                trace_id = %trace_id,
-                jury.attempt = jury_attempt,
+            let llm_span = crate::observability::provider_call::provider_call_span(
+                crate::observability::provider_call::ProviderCall::Chat,
+                provider_str,
+                &model,
+                &endpoint,
+                &trace_id,
             );
+            llm_span.record("jury.attempt", jury_attempt);
 
             let (response_body, response_bytes) = match async {
                 let response = request
@@ -7878,6 +7877,56 @@ mod tests {
             .await
             .expect("the execution is answered");
         assert_eq!(continued.trace_id, request_trace_id, "a request's trace id is kept");
+    }
+
+    fn attribute(
+        span: &opentelemetry_sdk::trace::SpanData,
+        key: &str,
+    ) -> Option<String> {
+        span.attributes
+            .iter()
+            .find(|kv| kv.key.as_str() == key)
+            .map(|kv| kv.value.as_str().to_string())
+    }
+
+    #[tokio::test]
+    async fn a_provider_call_is_exported_by_default_as_a_child_of_the_request_span() {
+        use tracing::Instrument;
+        let upstream = crate::pipes::test_upstreams::CaptureUpstream::answering("hello").await;
+        let _allowed = crate::url_validation::test_service_endpoints::allow(std::slice::from_ref(&upstream.url));
+        let config = trace_surface(&upstream.url);
+        let request = serde_json::json!({ "messages": [{ "role": "user", "content": "hi" }] });
+        let request_trace_id = "4bf92f3577b34da6a3ce929d0e0e4736";
+
+        let (spans, (answered, request_span_id)) = crate::observability::log_capture::capture_exported_spans(async {
+            use opentelemetry::trace::TraceContextExt;
+            use tracing_opentelemetry::OpenTelemetrySpanExt;
+            let request_span = tracing::info_span!(target: "agent-stream", "http.request");
+            let request_span_id = request_span
+                .context()
+                .span()
+                .span_context()
+                .span_id();
+            let answered = PipeExecutor::new(&config)
+                .execute(request, None, Some(request_trace_id.to_string()), None, None)
+                .instrument(request_span)
+                .await;
+            (answered, request_span_id)
+        })
+        .await;
+        answered.expect("the execution is answered");
+
+        let provider_calls: Vec<_> = spans
+            .iter()
+            .filter(|span| span.name == "LLM Provider Request")
+            .collect();
+        assert_eq!(
+            provider_calls.len(),
+            1,
+            "one provider call is exported by the time the call returns, while its connection is still pooled: {spans:#?}"
+        );
+        assert_eq!(provider_calls[0].parent_span_id, request_span_id);
+        assert_eq!(attribute(provider_calls[0], "trace_id").as_deref(), Some(request_trace_id));
     }
 
     fn usage(

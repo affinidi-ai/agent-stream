@@ -1,23 +1,14 @@
-//! Test helper that captures the log lines code emits, so tests can assert a
-//! secret or personal value never reaches the logs.
+//! Test helpers that capture the log lines and the exported spans code emits,
+//! so tests can assert a secret or personal value never reaches the logs, and
+//! which spans an OpenTelemetry collector would receive.
 
 use std::sync::{Arc, Mutex};
 
+use opentelemetry_sdk::trace::SpanData;
+
 /// Everything `future` logs, at every level and target, with its output.
 pub(crate) async fn capture_logs<T>(future: impl std::future::Future<Output = T>) -> (String, T) {
-    // Captures run one at a time, as in policy_audit, so two cannot race
-    // on the process-wide callsite cache and drop events.
-    static CAPTURE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _capture = CAPTURE_LOCK.lock().await;
-    // A process-wide TRACE subscriber keeps a test running under no
-    // subscriber from caching these callsites as disabled.
-    static GLOBAL: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-    GLOBAL.get_or_init(|| {
-        use tracing_subscriber::layer::SubscriberExt;
-        let _ = tracing::subscriber::set_global_default(
-            tracing_subscriber::registry().with(tracing_subscriber::filter::LevelFilter::TRACE),
-        );
-    });
+    let _capture = exclusive_capture().await;
     let buffer = Arc::new(Mutex::new(Vec::new()));
     let writer = buffer.clone();
     let subscriber = tracing_subscriber::fmt()
@@ -31,6 +22,48 @@ pub(crate) async fn capture_logs<T>(future: impl std::future::Future<Output = T>
     };
     let logs = String::from_utf8(buffer.lock().unwrap().clone()).unwrap();
     (logs, output)
+}
+
+/// Every span `future` exports through the appliance's export filters under
+/// the default `traces.target_crates`, with its output.
+pub(crate) async fn capture_exported_spans<T>(future: impl std::future::Future<Output = T>) -> (Vec<SpanData>, T) {
+    use tracing_subscriber::layer::SubscriberExt;
+    let _capture = exclusive_capture().await;
+    let exporter = CollectingSpanExporter::default();
+    let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
+        .with_simple_exporter(exporter.clone())
+        .build();
+    let layer = super::opentelemetry::with_export_filters(
+        super::build_trace_layer_boxed(&provider, "agent-stream"),
+        crate::config::metrics_config::TracesConfig::default().effective_target_crates(),
+    );
+    let output = {
+        let _default = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
+        future.await
+    };
+    let spans = exporter
+        .0
+        .lock()
+        .unwrap()
+        .clone();
+    (spans, output)
+}
+
+/// Holds captures to one at a time, so two cannot race on the process-wide
+/// callsite cache and drop events.
+async fn exclusive_capture() -> tokio::sync::MutexGuard<'static, ()> {
+    static CAPTURE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let capture = CAPTURE_LOCK.lock().await;
+    // A process-wide TRACE subscriber keeps a test running under no
+    // subscriber from caching these callsites as disabled.
+    static GLOBAL: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    GLOBAL.get_or_init(|| {
+        use tracing_subscriber::layer::SubscriberExt;
+        let _ = tracing::subscriber::set_global_default(
+            tracing_subscriber::registry().with(tracing_subscriber::filter::LevelFilter::TRACE),
+        );
+    });
+    capture
 }
 
 struct LogWriter(Arc<Mutex<Vec<u8>>>);
@@ -48,6 +81,39 @@ impl std::io::Write for LogWriter {
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn only_spans_of_the_default_targets_are_exported() {
+        let (spans, ()) = super::capture_exported_spans(async {
+            tracing::info_span!(target: "agent-stream", "kept").in_scope(|| {});
+            tracing::info_span!(target: "agent_stream::pipes", "dropped").in_scope(|| {});
+        })
+        .await;
+        let names: Vec<_> = spans
+            .iter()
+            .map(|span| span.name.as_ref())
+            .collect();
+        assert_eq!(names, ["kept"]);
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct CollectingSpanExporter(Arc<Mutex<Vec<SpanData>>>);
+
+impl opentelemetry_sdk::trace::SpanExporter for CollectingSpanExporter {
+    async fn export(
+        &self,
+        batch: Vec<SpanData>,
+    ) -> opentelemetry_sdk::error::OTelSdkResult {
+        self.0
+            .lock()
+            .unwrap()
+            .extend(batch);
         Ok(())
     }
 }
