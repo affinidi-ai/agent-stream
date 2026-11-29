@@ -110,10 +110,6 @@ mod tests {
             .flat_map(|span| span.attributes.iter())
             .find(|kv| kv.key.as_str() == "llm.endpoint")
             .map(|kv| kv.value.as_str().to_string());
-        assert_eq!(
-            endpoint.as_deref(),
-            Some("https://generativelanguage.example/v1/models:generate"),
-            "{spans:#?}"
-        );
+        assert_eq!(endpoint.as_deref(), Some("https://generativelanguage.example/v1/models:generate"), "{spans:#?}");
     }
 }

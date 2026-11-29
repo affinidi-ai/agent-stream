@@ -10199,10 +10199,9 @@ mod tests {
             let llm_judge = judge(target(&judge_upstream.url, Some("judge-tunnel")));
             let (secrets, request) = (surface_secrets(), request());
 
-            let (judged, provider_calls, request_span_id) = provider_calls_in(
-                crate::pipes::judge_jury::execute_judge("p-targets", &llm_judge, &request, &secrets),
-            )
-            .await;
+            let (judged, provider_calls, request_span_id) =
+                provider_calls_in(crate::pipes::judge_jury::execute_judge("p-targets", &llm_judge, &request, &secrets))
+                    .await;
             judged.expect("the Judge approves");
 
             assert_eq!(provider_calls.len(), 1, "one provider call is exported: {provider_calls:#?}");
@@ -10220,9 +10219,12 @@ mod tests {
 
             // The capture answer is not a moderation result, so the verdict is
             // an error; the call was still made.
-            let (_, provider_calls, request_span_id) = provider_calls_in(
-                crate::pipes::judge_jury::execute_judge("p-targets", &moderation, &request, &secrets),
-            )
+            let (_, provider_calls, request_span_id) = provider_calls_in(crate::pipes::judge_jury::execute_judge(
+                "p-targets",
+                &moderation,
+                &request,
+                &secrets,
+            ))
             .await;
 
             assert_eq!(provider_calls.len(), 1, "one provider call is exported: {provider_calls:#?}");

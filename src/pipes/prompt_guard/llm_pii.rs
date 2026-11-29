@@ -406,10 +406,8 @@ mod tests {
             "endpoint_url": upstream.url, "model": "pii-model", "cache_detection": false
         }))
         .unwrap();
-        let (client, body) = (
-            reqwest::Client::new(),
-            json!({ "messages": [{ "role": "user", "content": "John Smith lives here" }] }),
-        );
+        let (client, body) =
+            (reqwest::Client::new(), json!({ "messages": [{ "role": "user", "content": "John Smith lives here" }] }));
 
         let (detected, provider_calls, request_span_id) =
             crate::observability::log_capture::provider_calls_in(detect(&client, &config, None, &body)).await;

@@ -1037,10 +1037,9 @@ mod tests {
 
         // The capture answer is not a verdict, so the outcome is an error; the
         // call was still made.
-        let (_, provider_calls, request_span_id) = crate::observability::log_capture::provider_calls_in(
-            check_request_external(&client, &config, None, &body),
-        )
-        .await;
+        let (_, provider_calls, request_span_id) =
+            crate::observability::log_capture::provider_calls_in(check_request_external(&client, &config, None, &body))
+                .await;
 
         assert_eq!(provider_calls.len(), 1, "one provider call is exported: {provider_calls:#?}");
         assert_eq!(provider_calls[0].parent_span_id, request_span_id);

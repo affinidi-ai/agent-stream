@@ -27,11 +27,8 @@ pub(crate) async fn capture_logs<T>(future: impl std::future::Future<Output = T>
 /// Every span `future` exports through the appliance's export filters under
 /// the default `traces.target_crates`, with its output.
 pub(crate) async fn capture_exported_spans<T>(future: impl std::future::Future<Output = T>) -> (Vec<SpanData>, T) {
-    capture_exported_spans_of(
-        crate::config::metrics_config::TracesConfig::default().effective_target_crates(),
-        future,
-    )
-    .await
+    capture_exported_spans_of(crate::config::metrics_config::TracesConfig::default().effective_target_crates(), future)
+        .await
 }
 
 /// Every span `future` exports through the appliance's export filters when
@@ -78,7 +75,12 @@ pub(crate) async fn provider_calls_in<T>(
             .span()
             .span_context()
             .span_id();
-        (Box::pin(call).instrument(request_span).await, request_span_id)
+        (
+            Box::pin(call)
+                .instrument(request_span)
+                .await,
+            request_span_id,
+        )
     })
     .await;
     let provider_calls = spans

@@ -2468,10 +2468,7 @@ mod tests {
             .collect();
         assert_eq!(calls, ["realtime"]);
         assert_eq!(provider_calls[0].parent_span_id, request_span_id);
-        assert_eq!(
-            attribute(&provider_calls[0], "trace_id").as_deref(),
-            Some("4bf92f3577b34da6a3ce929d0e0e4736")
-        );
+        assert_eq!(attribute(&provider_calls[0], "trace_id").as_deref(), Some("4bf92f3577b34da6a3ce929d0e0e4736"));
         upstream.abort();
     }
 
