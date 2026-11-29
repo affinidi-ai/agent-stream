@@ -6128,8 +6128,14 @@ impl PipeExecutor {
             request = request.header(name.as_str(), value.as_str());
         }
 
-        let response = request
-            .send()
+        let provider_span = crate::observability::provider_call::provider_call_span(
+            crate::observability::provider_call::ProviderCall::CopilotConversation,
+            "m365_copilot",
+            "",
+            &url,
+            None,
+        );
+        let response = tracing::Instrument::instrument(request.send(), provider_span)
             .await
             .map_err(|e| PipeError::RequestFailed(e.to_string()))?;
         if !response.status().is_success() {
@@ -10420,6 +10426,24 @@ mod tests {
             for span in &provider_calls {
                 assert_eq!(span.parent_span_id, request_span_id);
             }
+        }
+
+        #[tokio::test]
+        async fn a_copilot_conversation_creation_is_exported_by_default_as_a_child_of_the_request_span() {
+            let graph = CaptureUpstream::replying(vec![json!({ "id": "conversation-1" })]).await;
+            let _allowed = test_service_endpoints::allow(&[format!("{}/beta/copilot/conversations", graph.url)]);
+            let executor = PipeExecutor::new_with_secrets(&surface(&graph.url), Some(store()));
+
+            let (conversation, provider_calls, request_span_id) =
+                provider_calls_in(executor.create_copilot_conversation(&graph.url, &[], false)).await;
+
+            assert_eq!(conversation.expect("the conversation is created"), "conversation-1");
+            let calls: Vec<_> = provider_calls
+                .iter()
+                .map(|span| attribute(span, "llm.call").unwrap_or_default())
+                .collect();
+            assert_eq!(calls, ["copilot_conversation"]);
+            assert_eq!(provider_calls[0].parent_span_id, request_span_id);
         }
 
         #[tokio::test]

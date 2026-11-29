@@ -139,7 +139,8 @@ changes:
         its own model, answered whole or streamed (until the stream starts), the Judge,
         Juror, Decider and moderation calls, each Mirror candidate, the binary, file upload
         and GET passthrough calls, Prompt Guard's model PII detection, external guardrails and
-        the semantic cache's embedding call, is now
+        the semantic cache's embedding call, and the Microsoft 365 Copilot call that opens a
+        conversation, is now
         exported under the default `traces.target_crates`, as a child of the request's
         `http.request` span, carrying the request's `trace_id` and the call kind as `llm.call`.
         Before, it was exported only when `agent_stream` was added to `target_crates`. Its

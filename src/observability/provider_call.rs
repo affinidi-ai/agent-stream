@@ -29,6 +29,9 @@ pub enum ProviderCall {
     Guardrail,
     /// A semantic response cache embedding call.
     Embedding,
+    /// The Microsoft 365 Copilot call that opens a conversation before a chat
+    /// turn.
+    CopilotConversation,
 }
 
 impl ProviderCall {
@@ -45,6 +48,7 @@ impl ProviderCall {
             Self::PiiDetection => "pii_detection",
             Self::Guardrail => "guardrail",
             Self::Embedding => "embedding",
+            Self::CopilotConversation => "copilot_conversation",
         }
     }
 }
