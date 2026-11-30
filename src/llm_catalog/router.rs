@@ -9,6 +9,7 @@ use axum::{
 
 use super::{handlers, refresh::CatalogRefresher, store::LlmProviderCatalog};
 use crate::auth_manager::middleware::RbacGuard;
+use crate::integrations::FileSystemNotificationStore;
 use crate::rbac::Feature;
 
 /// Create the LLM provider catalog API router.
@@ -16,7 +17,9 @@ use crate::rbac::Feature;
 /// `refresh_url` is the published catalog manifest for the "Refresh Builtin
 /// Models" flow (`llm_catalog.refresh_url` in agent-stream.json); `None`
 /// disables that action. `allow_insecure_source` (`llm_catalog.allow_insecure_source`)
-/// lets the downloads reach a plain http or private-network mirror.
+/// lets the downloads reach a plain http or private-network mirror. With
+/// `notifications`, a refresh that accepts a publication marks its update
+/// notifications read.
 ///
 /// Every route needs `llm_catalog.edit`, reads included: the catalog prices
 /// every call no surface prices itself, so it moves every budget on the
@@ -27,13 +30,19 @@ pub fn create_llm_providers_router(
     refresh_url: Option<String>,
     allow_insecure_source: bool,
     gate: RbacGuard,
+    notifications: Option<Arc<FileSystemNotificationStore>>,
 ) -> Router {
     // Treat an absent or blank URL identically: the refresh action is
     // unavailable, so the dashboard hides the button rather than letting it fail.
     let refresher = refresh_url
         .filter(|u| !u.trim().is_empty())
         .map(|url| Arc::new(CatalogRefresher::new(url, allow_insecure_source, &catalog)));
-    let state = handlers::LlmCatalogState { catalog, refresher };
+    let state = handlers::LlmCatalogState {
+        catalog,
+        refresher,
+        users: gate.storage.clone(),
+        notifications,
+    };
     Router::new()
         .route("/api/v1/llm-providers", get(handlers::list_providers))
         .route("/api/v1/llm-providers", post(handlers::create_provider))
@@ -134,7 +143,7 @@ mod tests {
                 .collect()
         });
 
-        let router = create_llm_providers_router(catalog.clone(), None, false, gate).layer(axum::middleware::from_fn(
+        let router = create_llm_providers_router(catalog.clone(), None, false, gate, None).layer(axum::middleware::from_fn(
             move |mut request: axum::extract::Request, next: axum::middleware::Next| {
                 let scopes = scopes.clone();
                 async move {
@@ -369,7 +378,7 @@ mod tests {
         .await
         .unwrap();
         let gate = RbacGuard::new(Arc::new(storage), Arc::new(RbacConfig::default()));
-        let app = create_llm_providers_router(catalog, None, false, gate);
+        let app = create_llm_providers_router(catalog, None, false, gate, None);
 
         for (method, path, body) in every_catalog_route() {
             assert_eq!(status(&app, method.clone(), path, body).await, StatusCode::UNAUTHORIZED, "{method} {path}");

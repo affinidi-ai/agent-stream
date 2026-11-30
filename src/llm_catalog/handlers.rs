@@ -12,11 +12,14 @@ use serde::Deserialize;
 use serde_json::Value;
 use tracing::info;
 
+use super::notifications::mark_update_notifications_read;
 use super::refresh::{
     CatalogRefresher, RefreshFailure, RefreshFailureKind, RefreshOutcome, reset_sequence, rollback_catalog,
 };
 use super::store::{CatalogError, LlmProviderCatalog};
+use crate::auth::storage::PasskeyStorage;
 use crate::auth_manager::middleware::AuthGuardOk;
+use crate::integrations::FileSystemNotificationStore;
 
 #[derive(Clone)]
 pub struct LlmCatalogState {
@@ -24,6 +27,28 @@ pub struct LlmCatalogState {
     /// Refresh from the manifest at `llm_catalog.refresh_url` for the "Refresh
     /// Builtin Models" flow. `None` disables the refresh action.
     pub(crate) refresher: Option<Arc<CatalogRefresher>>,
+    pub(crate) users: Arc<PasskeyStorage>,
+    /// Where model list update notifications are marked read once a refresh
+    /// accepts their publication. `None` skips that step.
+    pub(crate) notifications: Option<Arc<FileSystemNotificationStore>>,
+}
+
+/// Mark read the update notifications an accepted publication settles. A
+/// failure leaves them unread and is logged; the refresh still succeeds.
+async fn settle_update_notifications(
+    state: &LlmCatalogState,
+    accepted_sequence: u64,
+) {
+    let Some(store) = state
+        .notifications
+        .as_ref()
+    else {
+        return;
+    };
+    match mark_update_notifications_read(store.as_ref(), &state.users, accepted_sequence).await {
+        Ok(marked) => info!(marked, accepted_sequence, "Model list update notifications marked read"),
+        Err(e) => tracing::warn!(error = %e, "Model list update notifications could not be marked read"),
+    }
 }
 
 const STORAGE_ERROR: &str = "The LLM catalog could not be read or written. See the server log.";
@@ -196,7 +221,9 @@ pub async fn refresh_status(State(state): State<LlmCatalogState>) -> impl IntoRe
 /// Read the manifest at `llm_catalog.refresh_url`, download the catalog it
 /// names, check it against the manifest, and merge its model data into the
 /// built-in catalog, keeping the previous file as `llm.json.bak`. A refused
-/// publication or a failed download leaves the catalog untouched.
+/// publication or a failed download leaves the catalog untouched. Once a
+/// publication is accepted, unread update notifications at or below its
+/// sequence are marked read for every user.
 pub async fn refresh_builtin(State(state): State<LlmCatalogState>) -> impl IntoResponse {
     let Some(refresher) = state.refresher.clone() else {
         return (
@@ -208,10 +235,13 @@ pub async fn refresh_builtin(State(state): State<LlmCatalogState>) -> impl IntoR
             .into_response();
     };
 
-    match refresher
+    let result = refresher
         .refresh(&state.catalog)
-        .await
-    {
+        .await;
+    if let Ok(RefreshOutcome::Updated { manifest, .. } | RefreshOutcome::Unchanged { manifest }) = &result {
+        settle_update_notifications(&state, manifest.publication_sequence).await;
+    }
+    match result {
         Ok(RefreshOutcome::Updated { manifest, refresh }) => (
             StatusCode::OK,
             Json(serde_json::json!({

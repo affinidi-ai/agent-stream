@@ -18,6 +18,8 @@ pub enum NotificationType {
 pub enum NotificationAction {
     /// New user awaiting approval
     UserApproval,
+    /// A newer built-in model catalog publication is waiting to be installed
+    LlmCatalogUpdate,
 }
 
 /// Represents the status of a notification

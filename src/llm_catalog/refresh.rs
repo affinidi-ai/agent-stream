@@ -238,6 +238,7 @@ impl CatalogRefresher {
             Ok(RefreshOutcome::Updated { manifest, .. } | RefreshOutcome::Unchanged { manifest }) => {
                 crate::metrics::backends::prometheus::LLM_CATALOG_PUBLICATION_SEQUENCE
                     .set(manifest.publication_sequence as f64);
+                clear_accepted_pending(catalog, manifest.publication_sequence);
                 Some(manifest.publication_sequence)
             }
             Err(failure) => {
@@ -723,6 +724,32 @@ fn validate_history(
         return Err(format!("catalog version_id '{}' was already used", candidate.version_id));
     }
     Ok(())
+}
+
+/// Drop the pending publication once a publication at or above its sequence
+/// is accepted. A failure only delays it: the next update check drops it too.
+fn clear_accepted_pending(
+    catalog: &LlmProviderCatalog,
+    accepted_sequence: u64,
+) {
+    let path = catalog.refresh_state_path();
+    let cleared = load_state(&path).and_then(|mut state| {
+        let accepted = state
+            .pending_manifest
+            .as_ref()
+            .is_some_and(|pending| pending.publication_sequence <= accepted_sequence);
+        if accepted {
+            state.pending_manifest = None;
+            save_state(&path, &state)?;
+        }
+        Ok(())
+    });
+    if let Err(failure) = cleared {
+        tracing::warn!(
+            error = %failure.message,
+            "Built-in LLM catalog refresh could not clear the pending update; the next update check clears it"
+        );
+    }
 }
 
 /// Whether `candidate` is a publication the refresh would accept that is newer
@@ -2406,11 +2433,53 @@ mod tests {
             "{outcome:?}"
         );
         assert_eq!(models(&catalog), vec!["gpt-6"]);
+        assert_eq!(pending_sequence(&catalog), None);
 
         let after = checked(&refresher, &catalog).await;
         assert!(after.not_modified);
         assert_eq!(after.pending, None);
         assert_eq!(pending_sequence(&catalog), None);
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_refresh_clears_a_pending_publication_it_accepted() {
+        let source = Source::start().await;
+        let _allowed = source.allow();
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = store(&directory);
+        let refresher = refresher(&source);
+        source.publish(1, "1.0.3", &catalog_with("gpt-5"), |_| {});
+        refresher
+            .refresh(&catalog)
+            .await
+            .unwrap();
+        let path = catalog.refresh_state_path();
+        let mut state = load_state(&path).unwrap();
+        state.pending_manifest = state.manifest.clone();
+        save_state(&path, &state).unwrap();
+
+        let outcome = refresher
+            .refresh(&catalog)
+            .await
+            .unwrap();
+        assert!(matches!(outcome, RefreshOutcome::Unchanged { .. }), "{outcome:?}");
+        assert_eq!(pending_sequence(&catalog), None);
+    }
+
+    #[tokio::test]
+    async fn a_failed_refresh_keeps_the_pending_publication() {
+        let source = Source::start().await;
+        let _allowed = source.allow();
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = store(&directory);
+        let refresher = refresher(&source);
+        source.publish(1, "1.0.3", &catalog_with("gpt-5"), |m| {
+            m["sha256"] = json!(hex::encode(Sha256::digest(b"something else")))
+        });
+        checked(&refresher, &catalog).await;
+
+        refused(&refresher, &catalog).await;
+        assert_eq!(pending_sequence(&catalog), Some(1));
     }
 
     #[tokio::test]

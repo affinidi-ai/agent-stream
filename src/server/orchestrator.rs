@@ -3726,6 +3726,7 @@ pub async fn run_axum_proxy(
                     catalog_refresh_url,
                     allow_insecure_source,
                     vault_rbac_guard.clone(),
+                    notification_store.clone(),
                 ));
             }
 
