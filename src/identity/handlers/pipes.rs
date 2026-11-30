@@ -340,6 +340,30 @@ fn refuse_ide_vp_evidence(pipe: &PipeConfig) -> Result<(), AppError> {
     Ok(())
 }
 
+/// Refuse an IDE Surface that forwards its callers' own Anthropic credential
+/// without Anthropic pass-through, or behind caller authentication that reads
+/// the headers the credential travels in or does not authenticate callers at
+/// all (see [`crate::pipes::anthropic_passthrough::forwarding_front_door_reason`]).
+fn refuse_unguarded_credential_forwarding(pipe: &PipeConfig) -> Result<(), AppError> {
+    let PipeType::IDECatalog { config } = &pipe.pipe_type else {
+        return Ok(());
+    };
+    if !config.forwards_caller_credential() {
+        return Ok(());
+    }
+    if !config.anthropic_passthrough_enabled() {
+        return Err(AppError::InvalidInput(
+            "Forwarding the caller's own credential needs Anthropic pass-through on".to_string(),
+        ));
+    }
+    match crate::pipes::anthropic_passthrough::forwarding_front_door_reason(pipe.source_auth.as_ref()) {
+        Some(reason) => Err(AppError::InvalidInput(format!(
+            "This IDE Surface cannot forward its callers' own credential: {reason}"
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// Refuse caller authentication that admits no caller, on the base and on
 /// every variant: a JWT bearer check with no accepted audience refuses every
 /// token.
@@ -389,6 +413,7 @@ pub async fn create_pipe(
     validate_source_auth(&pipe)?;
 
     refuse_ide_vp_evidence(&pipe)?;
+    refuse_unguarded_credential_forwarding(&pipe)?;
 
     // Validate an IDE Surface catalog (structural + member referential checks).
     if let PipeType::IDECatalog { config } = &pipe.pipe_type {
@@ -562,6 +587,7 @@ pub async fn update_pipe(
     validate_source_auth(&pipe)?;
 
     refuse_ide_vp_evidence(&pipe)?;
+    refuse_unguarded_credential_forwarding(&pipe)?;
 
     // Validate an IDE Surface catalog (structural + member referential checks).
     if let PipeType::IDECatalog { config } = &pipe.pipe_type {
@@ -2389,7 +2415,10 @@ mod ide_catalog_validation_tests {
 
     fn passthrough_catalog(members: Vec<IdeCatalogMember>) -> IdeCatalogConfig {
         IdeCatalogConfig {
-            anthropic_passthrough: Some(crate::pipes::catalog::AnthropicPassthroughConfig { enabled: true }),
+            anthropic_passthrough: Some(crate::pipes::catalog::AnthropicPassthroughConfig {
+                enabled: true,
+                ..Default::default()
+            }),
             ..catalog(members)
         }
     }
@@ -2459,6 +2488,43 @@ mod ide_catalog_validation_tests {
         assert!(refuse_ide_vp_evidence(&llm).is_ok());
         ide.vp_evidence = None;
         assert!(refuse_ide_vp_evidence(&ide).is_ok());
+    }
+
+    #[test]
+    fn credential_forwarding_needs_pass_through_and_a_front_door_on_another_header() {
+        let surface = |enabled: bool, source_auth: Option<serde_json::Value>| {
+            let (_, mut ide) = ide_surface(Vec::new());
+            if let PipeType::IDECatalog { config } = &mut ide.pipe_type {
+                config.anthropic_passthrough = Some(crate::pipes::catalog::AnthropicPassthroughConfig {
+                    enabled,
+                    forward_caller_credential: true,
+                });
+            }
+            ide.source_auth = source_auth.map(|auth| serde_json::from_value(auth).expect("a source auth config"));
+            ide
+        };
+        let api_key_in = |field: &str| {
+            serde_json::json!({
+                "type": "api_key",
+                "extraction": { "source": "http_header", "field": field },
+                "secret_id": "caller-keys"
+            })
+        };
+        let refused = |pipe: &PipeConfig, needle: &str| {
+            assert!(
+                matches!(refuse_unguarded_credential_forwarding(pipe), Err(AppError::InvalidInput(message)) if message.contains(needle)),
+                "{needle}"
+            );
+        };
+
+        refused(&surface(false, Some(api_key_in("X-Agent-Stream-Key"))), "needs Anthropic pass-through on");
+        refused(&surface(true, None), "it does not authenticate its callers");
+        refused(&surface(true, Some(api_key_in("x-api-key"))), "reads x-api-key or Authorization");
+        assert!(refuse_unguarded_credential_forwarding(&surface(true, Some(api_key_in("X-Agent-Stream-Key")))).is_ok());
+
+        let (_, plain) = ide_surface(Vec::new());
+        assert!(refuse_unguarded_credential_forwarding(&plain).is_ok(), "nothing to check without forwarding");
+        assert!(refuse_unguarded_credential_forwarding(&llm_pipe("member")).is_ok());
     }
 
     fn owned_llm_pipe(

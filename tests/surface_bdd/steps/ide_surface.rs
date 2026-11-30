@@ -52,6 +52,62 @@ async fn ide_surface_passes_anthropic_messages_through(
     .await;
 }
 
+#[given(expr = "IDE Surface {string} forwards the caller's own Anthropic credential")]
+async fn ide_surface_forwards_callers_own_anthropic_credential(
+    world: &mut SurfaceWorld,
+    surface_name: String,
+) {
+    update_surface(
+        world,
+        &surface_name,
+        |pipe| pipe["pipe_type"]["config"]["anthropic_passthrough"]["forward_caller_credential"] = json!(true),
+        "caller credential forwarding",
+    )
+    .await;
+}
+
+#[when(
+    expr = "the caller sends an Anthropic Messages request for model {string} to IDE Surface {string} with their own Anthropic key and header {string} value {string}"
+)]
+async fn caller_sends_anthropic_message_with_own_key(
+    world: &mut SurfaceWorld,
+    model: String,
+    surface_name: String,
+    header: String,
+    value: String,
+) {
+    send_anthropic_message_with_front_door_header(world, &surface_name, &model, &header, &value, true).await;
+}
+
+#[when(
+    expr = "the caller sends an Anthropic Messages request for model {string} to IDE Surface {string} with header {string} value {string} and no Anthropic credential"
+)]
+async fn caller_sends_anthropic_message_without_own_key(
+    world: &mut SurfaceWorld,
+    model: String,
+    surface_name: String,
+    header: String,
+    value: String,
+) {
+    send_anthropic_message_with_front_door_header(world, &surface_name, &model, &header, &value, false).await;
+}
+
+#[then(expr = "the caller is told to send their own Anthropic credential")]
+async fn caller_is_told_to_send_own_anthropic_credential(world: &mut SurfaceWorld) {
+    let response = world
+        .caller_response
+        .as_ref()
+        .expect("caller response should be recorded");
+    assert_eq!(response.status, 401, "expected the request to be refused, got {}: {}", response.status, response.text);
+    assert!(
+        response
+            .text
+            .contains("your own Anthropic credential"),
+        "expected the refusal to ask for the caller's own credential, got {}",
+        response.text
+    );
+}
+
 #[when(expr = "the caller sends an Anthropic Messages request for model {string} to IDE Surface {string}")]
 async fn caller_sends_anthropic_message_to_ide_surface(
     world: &mut SurfaceWorld,

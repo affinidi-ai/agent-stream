@@ -306,6 +306,44 @@ async fn provider_received_anthropic_message_unchanged(
     );
 }
 
+#[then(expr = "provider {string} received the caller's own Anthropic key instead of the operator's")]
+async fn provider_received_callers_own_anthropic_key(
+    world: &mut SurfaceWorld,
+    provider_name: String,
+) {
+    let requests = world
+        .provider(&provider_name)
+        .server
+        .received_anthropic_messages()
+        .await;
+    assert_eq!(requests.len(), 1, "expected provider {provider_name:?} to receive one Anthropic Messages request");
+    let headers = &requests[0].headers;
+    assert_eq!(
+        headers
+            .get("x-api-key")
+            .map(String::as_str),
+        Some(OWN_ANTHROPIC_KEY),
+        "expected the caller's own key"
+    );
+    assert!(
+        !headers.contains_key("authorization"),
+        "expected no other credential, the operator's included, got {headers:?}"
+    );
+}
+
+#[then(expr = "provider {string} received no Anthropic Messages requests")]
+async fn provider_received_no_anthropic_messages(
+    world: &mut SurfaceWorld,
+    provider_name: String,
+) {
+    let requests = world
+        .provider(&provider_name)
+        .server
+        .received_anthropic_messages()
+        .await;
+    assert!(requests.is_empty(), "expected provider {provider_name:?} to receive no Anthropic Messages requests");
+}
+
 #[then(expr = "provider {string} received the chat completion request")]
 async fn provider_received_chat_completion_request(
     world: &mut SurfaceWorld,

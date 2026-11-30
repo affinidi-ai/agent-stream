@@ -185,7 +185,8 @@ See [POLICY.md](POLICY.md).
 | 404 | `model_not_available` | The member Surface is disabled |
 | 403 | `model_policy_denied` | Model Policy denied |
 | 403 | `model_policy_evaluation_error` | Model Policy could not be evaluated |
-| 400 | `passthrough_not_supported` | An Anthropic pass-through request reached a member that cannot take one; see [Anthropic pass-through](#anthropic-pass-through) |
+| 400 | `passthrough_not_supported` | An Anthropic pass-through request reached a member that cannot take one, or one that cannot be sent the caller's own credential; see [Anthropic pass-through](#anthropic-pass-through) |
+| 401 | `caller_credential_required` | The IDE Surface forwards the caller's own Anthropic credential and the request carried none |
 
 After dispatch, refusals are the member LLM Surface's own; see
 [ARCHITECTURE.md](../ARCHITECTURE.md#front-door-and-gates).
@@ -203,6 +204,9 @@ The IDE front door's credential authenticates the caller only:
   `X-Agent-Stream-Upstream-Authorization` when the caller sent it, else the
   front-door token. This is the dual-token path a Microsoft 365 Copilot member
   uses; see [M365_COPILOT.md](M365_COPILOT.md).
+- An Anthropic pass-through request on an IDE Surface that forwards the caller's
+  own credential sends the caller's `x-api-key` or `Authorization` upstream; see
+  [The caller's own credential](#the-callers-own-credential).
 
 ### Attribution to the IDE Surface
 
@@ -271,7 +275,40 @@ the request's own and leaves it as it was. On `/v1/messages`, errors Agent Strea
 itself, such as a policy denial or a spent quota, use the Anthropic error envelope, as for
 any Anthropic Messages request.
 
-The member's own stored key is sent upstream; the caller's credentials are not.
+### The caller's own credential
+
+By default the member's own stored key is sent upstream and the caller's credentials are
+not. With `forward_caller_credential`, each caller's own Anthropic credential is sent in
+its place, so the provider meters and bills each caller on their own key or sign-in:
+
+```json
+"anthropic_passthrough": { "enabled": true, "forward_caller_credential": true }
+```
+
+- The caller's `x-api-key` is sent when it sent one, else its `Authorization`, unchanged
+  (`caller_credential` in
+  [`src/pipes/anthropic_passthrough.rs`](../src/pipes/anthropic_passthrough.rs)). The
+  member's stored key and every other provider credential header are dropped, and
+  `anthropic-beta` is forwarded as for any pass-through request, which a sign-in token
+  needs.
+- The IDE Surface must authenticate its callers on another header, such as mTLS or an API
+  key in its own header: `x-api-key` and `Authorization` carry the caller's Anthropic
+  credential. Saving refuses forwarding without pass-through, without source auth, or with
+  source auth that reads either header.
+- Only the member's own upstream is sent the credential. A request a Variant or routing
+  rule sends to another upstream is refused with 400 `passthrough_not_supported`, rather
+  than sent the stored key; so is one whose front door, after an edit on disk, reads either
+  header.
+- A request that carries neither header is refused with 401 `caller_credential_required`
+  before any provider is called.
+- The call is labelled `client`
+  ([key sources](PROVIDERS_AND_CREDENTIALS.md#key-sources)): its billed cost is zero, its
+  catalog cost is still recorded against the Member and Teams, and Member and Team budgets
+  do not refuse it; token caps still apply. An operator secret in the member's
+  `upstream_headers` makes the call `platform` again.
+- An upstream refusal of the credential gets the generic Anthropic error described above,
+  never the provider's body, and is never failed over or counted against the circuit
+  breaker. The credential is never logged.
 
 ### Clients
 

@@ -408,11 +408,33 @@ export const IdeCatalogPanel: React.FC<ConfigPanelProps> = ({
           Anthropic pass-through
         </label>
       </div>
-      <p className="text-muted small mb-0">
+      <p className="text-muted small mb-2">
         Send Anthropic Messages requests (<code>/v1/messages</code>) to Anthropic LLM Surfaces
         unchanged, for Anthropic-native clients such as Claude Code. An LLM Surface that runs Prompt
         Guard, a Judge, Jury or Decider, an Expert Witness, the response cache or server tools
         cannot take pass-through.
+      </p>
+      <div className="form-check form-switch mb-1 ms-3">
+        <input
+          className="form-check-input"
+          type="checkbox"
+          role="switch"
+          id="ide-catalog-forward-caller-credential"
+          data-testid="ide-catalog-forward-caller-credential-toggle"
+          checked={
+            config?.anthropic_passthrough === true && config?.forward_caller_credential === true
+          }
+          disabled={config?.anthropic_passthrough !== true}
+          onChange={e => updateField('forward_caller_credential', e.target.checked)}
+        />
+        <label className="form-check-label" htmlFor="ide-catalog-forward-caller-credential">
+          Use each caller&apos;s own Anthropic credential
+        </label>
+      </div>
+      <p className="text-muted small mb-0 ms-3">
+        Send the caller&apos;s <code>x-api-key</code> or <code>Authorization</code> upstream in
+        place of the LLM Surface&apos;s stored key. Needs Caller Context on another header, such as
+        mTLS or an API key in its own header.
       </p>
     </div>
   );

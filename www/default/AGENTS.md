@@ -212,6 +212,10 @@ Surface's dispatch settings below its member list. **Anthropic pass-through**
 `anthropic_passthrough`, seeded by `nodesFromIde` from
 `pipe_type.config.anthropic_passthrough.enabled`, and saved by `readIdeDispatch` in
 `composeIdePayload` as `anthropic_passthrough: { enabled: true }`, left out while off.
+Below it, **Use each caller's own Anthropic credential**
+(`ide-catalog-forward-caller-credential-toggle`, node field `forward_caller_credential`) is
+disabled until pass-through is on and is saved only with it, as
+`anthropic_passthrough.forward_caller_credential: true`.
 
 ### Caller Context
 

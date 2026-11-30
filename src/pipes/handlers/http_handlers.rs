@@ -444,6 +444,7 @@ async fn caller_credentials(
         authorization,
         upstream_authorization,
         provider_key,
+        passthrough_credential: None,
     }
 }
 
@@ -2108,7 +2109,7 @@ async fn handle_chat_completions_inner(
     let mut passthrough_body = match &_pipe.pipe_type {
         crate::pipes::PipeType::IDECatalog { config } if config.anthropic_passthrough_enabled() => {
             crate::pipes::anthropic_passthrough::PassthroughEndpoint::of_path(&path_suffix)
-                .map(|endpoint| (endpoint, payload.clone()))
+                .map(|endpoint| (endpoint, payload.clone(), config.forwards_caller_credential()))
         }
         _ => None,
     };
@@ -2520,7 +2521,7 @@ async fn handle_chat_completions_inner(
         }
         if let Some(obj) = passthrough_body
             .as_mut()
-            .and_then(|(_, body)| body.as_object_mut())
+            .and_then(|(_, body, _)| body.as_object_mut())
         {
             obj.remove("model");
         }
@@ -2948,7 +2949,50 @@ async fn handle_chat_completions_inner(
     // upstream as the caller wrote it, so the stages below, which read or
     // rewrite the conversation, do not apply (a pass-through member runs none
     // of the configurable ones, see `unsupported_reason` above).
-    if let Some((endpoint, body)) = passthrough_body {
+    if let Some((endpoint, body, forward_credential)) = passthrough_body {
+        let mut caller = caller;
+        // The caller's own Anthropic credential goes upstream in place of the
+        // stored key: only behind a front door that authenticates the caller
+        // on another header, and only to the member's own upstream, which is
+        // the one offered a caller's credential (see `primary_upstream`).
+        if forward_credential {
+            let front_door = front_door_auth
+                .as_ref()
+                .and_then(|(auth, _)| auth.as_ref());
+            if let Some(reason) =
+                crate::pipes::anthropic_passthrough::forwarding_front_door_reason(front_door).or_else(|| {
+                    (!primary_upstream)
+                        .then_some("this request is routed to an upstream other than its LLM Surface's own")
+                })
+            {
+                warn!(pipe_id = %pipe_id, reason, "Anthropic pass-through cannot forward the caller's credential — returning 400");
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({
+                        "error": {
+                            "message": format!("This model cannot be served with your own credential: {reason}"),
+                            "type": "invalid_request_error",
+                            "code": "passthrough_not_supported"
+                        }
+                    })),
+                )
+                    .into_response();
+            }
+            let Some(credential) = crate::pipes::anthropic_passthrough::caller_credential(&headers) else {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(serde_json::json!({
+                        "error": {
+                            "message": "This model is served with your own Anthropic credential: send it in x-api-key or Authorization",
+                            "type": "authentication_error",
+                            "code": "caller_credential_required"
+                        }
+                    })),
+                )
+                    .into_response();
+            };
+            caller.passthrough_credential = Some(credential);
+        }
         let call = crate::pipes::anthropic_passthrough::PassthroughCall {
             endpoint,
             client_headers: crate::pipes::anthropic_passthrough::client_headers(&headers),
@@ -7379,6 +7423,7 @@ mod response_cache_scope_tests {
             authorization: authorization.map(str::to_string),
             upstream_authorization: upstream_authorization.map(str::to_string),
             provider_key: None,
+            passthrough_credential: None,
         }
     }
 
@@ -7773,6 +7818,7 @@ mod billing_header_tests {
                 authorization: Some("Bearer eyJ.secret".to_string()),
                 upstream_authorization: None,
                 provider_key: Some("sk-secret".to_string()),
+                passthrough_credential: None,
             };
             let printed = format!("{credentials:?}");
             assert!(!printed.contains("secret"), "{printed}");

@@ -101,7 +101,7 @@ export interface IdeConfigLike {
        * Anthropic Messages pass-through on dispatch. Mirrors
        * `IdeCatalogConfig::anthropic_passthrough` in `catalog.rs`.
        */
-      anthropic_passthrough?: { enabled?: boolean } | null;
+      anthropic_passthrough?: { enabled?: boolean; forward_caller_credential?: boolean } | null;
     };
     [k: string]: unknown;
   };
@@ -172,6 +172,8 @@ export function nodesFromIde(
     parentId: 'ide-source',
     config: {
       anthropic_passthrough: config?.pipe_type?.config?.anthropic_passthrough?.enabled === true,
+      forward_caller_credential:
+        config?.pipe_type?.config?.anthropic_passthrough?.forward_caller_credential === true,
     },
   };
 
@@ -608,11 +610,18 @@ export function readIdeClientAuth(nodes: CanvasNode[]): IdeClientAuthChange {
 export interface IdeDispatchChange {
   /** Send Anthropic Messages requests to Anthropic members unchanged. */
   anthropic_passthrough: boolean;
+  /** Send the caller's own Anthropic credential upstream; only with pass-through. */
+  forward_caller_credential: boolean;
 }
 
 export function readIdeDispatch(nodes: CanvasNode[]): IdeDispatchChange {
   const catalog = nodes.find(n => n.id === 'ide-catalog');
-  return { anthropic_passthrough: catalog?.config?.anthropic_passthrough === true };
+  const anthropicPassthrough = catalog?.config?.anthropic_passthrough === true;
+  return {
+    anthropic_passthrough: anthropicPassthrough,
+    forward_caller_credential:
+      anthropicPassthrough && catalog?.config?.forward_caller_credential === true,
+  };
 }
 
 /** Front-door OPA gate read back off the canvas on save (`null` when absent). */

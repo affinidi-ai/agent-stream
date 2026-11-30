@@ -71,6 +71,12 @@ pub struct IdeCatalogConfig {
 pub struct AnthropicPassthroughConfig {
     #[serde(default)]
     pub enabled: bool,
+
+    /// Send the caller's own Anthropic credential (`x-api-key`, else
+    /// `Authorization`) upstream in place of the member's stored key. Needs
+    /// `enabled`, and caller authentication that reads neither header.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub forward_caller_credential: bool,
 }
 
 impl IdeCatalogConfig {
@@ -79,6 +85,15 @@ impl IdeCatalogConfig {
         self.anthropic_passthrough
             .as_ref()
             .is_some_and(|passthrough| passthrough.enabled)
+    }
+
+    /// Whether the caller's own Anthropic credential is sent upstream (see
+    /// [`AnthropicPassthroughConfig::forward_caller_credential`]), as asked:
+    /// whether pass-through is on is checked on save and at dispatch.
+    pub fn forwards_caller_credential(&self) -> bool {
+        self.anthropic_passthrough
+            .as_ref()
+            .is_some_and(|passthrough| passthrough.forward_caller_credential)
     }
 }
 

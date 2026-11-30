@@ -80,6 +80,44 @@ pub fn client_headers(headers: &HeaderMap) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The caller's own Anthropic credential, for an IDE Surface that forwards it
+/// (`forward_caller_credential`): the `x-api-key` header when the caller sent
+/// one (an API key), else its `Authorization` header (a sign-in token), as
+/// `(header name, value)`. An `x-api-key` is also copied into `Authorization`
+/// before the front door runs, so the key's own header is the one forwarded.
+pub fn caller_credential(headers: &HeaderMap) -> Option<(String, String)> {
+    ["x-api-key", "authorization"]
+        .into_iter()
+        .find_map(|name| {
+            headers
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(|value| (name.to_string(), value.to_string()))
+        })
+}
+
+/// Why an IDE Surface whose caller authentication is `source_auth` cannot
+/// forward its callers' own Anthropic credential, or `None` when it can. The
+/// credential travels in `x-api-key` or `Authorization`, so the front door
+/// must authenticate the caller some other way (mTLS, or an API key in another
+/// header); and it must authenticate the caller at all, or anyone could use
+/// the Surface with any credential.
+pub fn forwarding_front_door_reason(
+    source_auth: Option<&crate::source_auth::SourceAuthConfig>
+) -> Option<&'static str> {
+    let Some(source_auth) = source_auth else {
+        return Some("it does not authenticate its callers");
+    };
+    ["x-api-key", "authorization"]
+        .into_iter()
+        .any(|header| source_auth.reads_header(header))
+        .then_some(
+            "its caller authentication reads x-api-key or Authorization, which carry the caller's own credential",
+        )
+}
+
 /// Put the caller's `client` headers in place of the provider's own headers of
 /// the same name. A header the caller did not send keeps the provider's value.
 pub fn apply_client_headers(
@@ -257,6 +295,59 @@ mod tests {
                 ("anthropic-beta".to_string(), "b-2026-02-02".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn the_callers_api_key_is_forwarded_before_its_authorization() {
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", HeaderValue::from_static("Bearer sk-ant-copied"));
+        headers.insert("x-api-key", HeaderValue::from_static("sk-ant-own"));
+        assert_eq!(caller_credential(&headers), Some(("x-api-key".to_string(), "sk-ant-own".to_string())));
+
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", HeaderValue::from_static("Bearer sign-in-token"));
+        assert_eq!(
+            caller_credential(&headers),
+            Some(("authorization".to_string(), "Bearer sign-in-token".to_string()))
+        );
+
+        let mut headers = HeaderMap::new();
+        headers.insert("x-api-key", HeaderValue::from_static("  "));
+        assert_eq!(caller_credential(&headers), None, "a blank header is no credential");
+        assert_eq!(caller_credential(&HeaderMap::new()), None);
+    }
+
+    fn source_auth(value: serde_json::Value) -> crate::source_auth::SourceAuthConfig {
+        serde_json::from_value(value).expect("a source auth config")
+    }
+
+    #[test]
+    fn forwarding_needs_a_front_door_on_another_credential() {
+        let api_key_in = |field: &str| {
+            source_auth(serde_json::json!({
+                "type": "api_key",
+                "extraction": { "source": "http_header", "field": field },
+                "secret_id": "caller-keys"
+            }))
+        };
+        let jwt = source_auth(serde_json::json!({
+            "type": "jwt_bearer",
+            "jwt_verification_strategy_id": "entra",
+            "audiences": ["api://agent-stream"]
+        }));
+        let mtls = source_auth(serde_json::json!({
+            "type": "mtls",
+            "trust": { "type": "pinned", "certificate_ids": ["laptop"] },
+            "identity_binding": { "type": "fingerprint" }
+        }));
+
+        assert_eq!(forwarding_front_door_reason(None), Some("it does not authenticate its callers"));
+        for refused in [api_key_in("X-API-Key"), api_key_in("Authorization"), jwt] {
+            assert!(forwarding_front_door_reason(Some(&refused)).is_some(), "{refused:?}");
+        }
+        for accepted in [api_key_in("X-Agent-Stream-Key"), mtls] {
+            assert_eq!(forwarding_front_door_reason(Some(&accepted)), None, "{accepted:?}");
+        }
     }
 
     #[test]

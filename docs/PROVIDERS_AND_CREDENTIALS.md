@@ -597,7 +597,7 @@ Every model call knows where its credentials came from
 
 | Source | Meaning | Owned? |
 | --- | --- | --- |
-| `client` | The caller's own key from the request | Yes |
+| `client` | The caller's own key from the request, or the caller's own Anthropic credential an IDE Surface's pass-through forwards | Yes |
 | `customer` | A secret of the Surface's tenant (`SurfaceSecrets::key_source`) | Yes |
 | `platform` | An appliance-wide (operator) secret, or no key | No |
 
@@ -644,8 +644,10 @@ flowchart TB
 
 ### Which calls are offered the caller's key
 
-The caller's key, and identity pass-through (`forward_caller_token`), are
-offered **only to the main call of the Surface's default upstream**:
+The caller's key, identity pass-through (`forward_caller_token`), and the caller's
+own credential an IDE Surface's Anthropic pass-through forwards
+(`forward_caller_credential`), are offered **only to the main call of the Surface's
+default upstream**:
 
 - `resolve_provider_headers` takes `main_call`, which is false for a Decider
   Candidate, the Summariser merger and every Comparer or Summariser Candidate.
@@ -718,6 +720,19 @@ provider bills the signed-in user (`LLMProviderExt::requires_forward_caller_toke
 the `copilot` wire schema), where it is `client`. The response cache keeps a separate
 scope for each forwarded token (see
 [`RESILIENCE_AND_CACHING.md`](RESILIENCE_AND_CACHING.md#keys-and-scopes)).
+
+### The caller's own credential on Anthropic pass-through
+
+An IDE Surface with `anthropic_passthrough.forward_caller_credential` puts the caller's
+`x-api-key`, else its `Authorization`, in `CallerCredentials::passthrough_credential`.
+`build_provider_headers` sends it unchanged in place of every provider credential header
+and labels the call `client`; an operator secret in the target headers makes it
+`platform`, as for any owned key sent beside one. `execute_anthropic_passthrough` refuses
+the call on any executor but the Surface's primary one, so the stored key is never sent
+in the caller's place. The IDE Surface's own source auth must read neither header. The
+upstream's refusal of the credential is relayed with a generic Anthropic error, never the
+provider's body, and does not count against the circuit breaker; see
+[`IDE_SURFACES.md`](IDE_SURFACES.md#the-callers-own-credential).
 
 ### A refused caller key is final
 
