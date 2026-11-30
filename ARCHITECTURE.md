@@ -145,7 +145,7 @@ unless the table says otherwise.
 | Router and Variant | `$alias`, then a routing rule, then a canary split, then base (`resolve_route_decision`; Variants in [`src/pipes/pipe_variants.rs`](src/pipes/pipe_variants.rs)) | 404, 503, 500 |
 | Source auth | The resolved Variant's API key, JWT, or mTLS check ([`src/source_auth/`](src/source_auth/)) | 401, or 503 if the middleware is unavailable |
 | Inbound policy | VP evidence, then the appliance-wide policy for the Surface type, then the Surface policy; deny-overrides, fail-closed (`enforce_inbound_policy`; engines in [`src/pipes/policy_manager.rs`](src/pipes/policy_manager.rs)) | 403 |
-| Team gate | Member and Team resolution, access, model allow-list, per-Member rate and token caps; sets the call budget but does not check it ([`src/teams/gate.rs`](src/teams/gate.rs)) | 403, 429, 503 |
+| Team gate | Member and Team resolution (narrowed to the one Team a request names as its project on an IDE Surface with project attribution), access, model allow-list, per-Member rate and token caps; sets the call budget but does not check it ([`src/teams/gate.rs`](src/teams/gate.rs), [`src/teams/project.rs`](src/teams/project.rs)) | 403, 429, 503 |
 | Usage limits | Surface-level monthly spend (catalog cost) and token caps | 429 |
 | Anthropic pass-through | IDE Surfaces with pass-through on: an Anthropic Messages request leaves here, after the model allow-list, for `execute_anthropic_passthrough` ([`src/pipes/anthropic_passthrough.rs`](src/pipes/anthropic_passthrough.rs)) | 400 |
 | Prompt reference | Expands a stored Prompt ([`src/prompts/`](src/prompts/)) | 400 |
@@ -205,7 +205,7 @@ A request to an IDE Surface runs its own front door, then becomes a request to o
 Catalogue member LLM Surface:
 
 1. IDE source auth, then the appliance-wide policy for IDE Surfaces, then the IDE Surface policy.
-2. The IDE Surface's rate limit.
+2. The IDE Surface's rate limit, then, with project attribution, reading the project the request names.
 3. Find the Catalogue member LLM Surface exposing the requested model, and check it is enabled.
 4. Evaluate that model's Model Policy.
 5. Continue as a request to the Catalogue member LLM Surface, from the Router and Variant stage on. The Catalogue member's source auth is skipped; the identity authenticated at the IDE Surface is carried in.

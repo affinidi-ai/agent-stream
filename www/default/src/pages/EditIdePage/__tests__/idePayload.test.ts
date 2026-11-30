@@ -189,6 +189,32 @@ describe('composeIdePayload', () => {
     expect(dispatchConfig(passthroughOff).anthropic_passthrough).toBeUndefined();
   });
 
+  it('round-trips project attribution and saves a required project only with it', () => {
+    const projects: IdeConfigLike = {
+      ...sourceConfig,
+      pipe_type: {
+        ...sourceConfig.pipe_type,
+        config: {
+          ...sourceConfig.pipe_type!.config,
+          project_attribution: { enabled: true, required: true },
+        },
+      },
+    };
+    const nodes = nodesFromIde(projects, routing);
+    expect(dispatchConfig(nodes).project_attribution).toEqual({ enabled: true, required: true });
+
+    const optional = nodes.map(n =>
+      n.id === 'ide-catalog' ? { ...n, config: { ...n.config, project_required: false } } : n
+    );
+    expect(dispatchConfig(optional).project_attribution).toEqual({ enabled: true });
+
+    const off = nodes.map(n =>
+      n.id === 'ide-catalog' ? { ...n, config: { ...n.config, project_attribution: false } } : n
+    );
+    expect(dispatchConfig(off).project_attribution).toBeUndefined();
+    expect(dispatchConfig(nodesFromIde(sourceConfig, routing)).project_attribution).toBeUndefined();
+  });
+
   it('omits source_auth when no caller-context node is present', () => {
     const nodes = nodesFromIde(sourceConfig, routing);
     const payload = composeIdePayload({

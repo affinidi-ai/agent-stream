@@ -2157,6 +2157,10 @@ async fn handle_chat_completions_inner(
     // dispatched request: no credential it reads is ever sent upstream as the
     // caller's provider key.
     let front_door_auth = front_door_dispatch.then(|| (_pipe.source_auth.clone(), _pipe.tenant_id.clone()));
+    // The project an IDE Surface with project attribution attributes this
+    // request to (see `crate::teams::project`): one of the caller's Teams,
+    // which the member's team gate narrows the request's usage to.
+    let mut project: Option<String> = None;
     let (pipe_id, variant_alias, _pipe, front_door_identity): (
         String,
         Option<String>,
@@ -2374,6 +2378,45 @@ async fn handle_chat_completions_inner(
                     })),
                 )
                     .into_response();
+            }
+        }
+
+        // ── Project attribution ──
+        // Read once the caller is authenticated and admitted, so the project
+        // header is never examined for a caller the front door refused.
+        if let Some(attribution) = config.project_attribution() {
+            match crate::teams::project::requested_project(&headers) {
+                Ok(Some(named)) => project = Some(named),
+                Ok(None) if attribution.required => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({
+                            "error": {
+                                "message": "This IDE Surface attributes every request to a project: name one of your Teams in the X-Agent-Stream-Project header",
+                                "type": "invalid_request_error",
+                                "code": "project_required"
+                            }
+                        })),
+                    )
+                        .into_response();
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({
+                            "error": {
+                                "message": format!(
+                                    "The X-Agent-Stream-Project header must be text of at most {} characters",
+                                    crate::teams::project::MAX_PROJECT_LEN
+                                ),
+                                "type": "invalid_request_error",
+                                "code": "project_invalid"
+                            }
+                        })),
+                    )
+                        .into_response();
+                }
             }
         }
 
@@ -2840,6 +2883,7 @@ async fn handle_chat_completions_inner(
         &headers,
         caller_identity.as_ref(),
         &payload,
+        project.as_deref(),
     )
     .await
     {
@@ -2861,6 +2905,22 @@ async fn handle_chat_completions_inner(
         crate::teams::TeamGateDecision::Allow(ctx) => Some(ctx),
         crate::teams::TeamGateDecision::Skip => None,
     };
+    // A project is recorded through the member's team gate; a member that does
+    // not attribute usage to Teams would drop it, so the request is refused.
+    if project.is_some() && team_ctx.is_none() {
+        warn!(pipe_id = %pipe_id, "Project named but the member Surface attributes no usage to Teams — returning 400");
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": {
+                    "message": "This model's LLM Surface does not attribute usage to Teams, so the project cannot be recorded",
+                    "type": "invalid_request_error",
+                    "code": "project_attribution_unavailable"
+                }
+            })),
+        )
+            .into_response();
+    }
     if let Some(team) = &team_ctx {
         crate::observability::request_context::update(|ctx| {
             ctx.usage
@@ -5835,6 +5895,7 @@ async fn proxy_api_get(
         headers,
         caller_identity.as_ref(),
         &serde_json::Value::Null,
+        None,
     )
     .await
     {
@@ -6011,6 +6072,7 @@ async fn proxy_file_upload(
         headers,
         caller_identity.as_ref(),
         &serde_json::Value::Null,
+        None,
     )
     .await
     {
@@ -6674,6 +6736,7 @@ async fn serve_ide_models(
             headers,
             caller_identity.as_ref(),
             &empty_body,
+            None,
         )
         .await
             && status == StatusCode::FORBIDDEN

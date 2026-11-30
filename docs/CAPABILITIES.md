@@ -116,6 +116,10 @@ at the IDE Surface carried in.
   Catalogue entry as the client wrote it, and its answer comes back unchanged, still
   behind the IDE Surface's and the LLM Surface's gates and metering. See
   [`IDE_SURFACES.md`](IDE_SURFACES.md#anthropic-pass-through).
+- With **project attribution** on, a request names the project it is for, one of the
+  caller's Teams, in `X-Agent-Stream-Project`, and its usage counts against that Team only,
+  so each project's cost reads on its own. See
+  [`IDE_SURFACES.md`](IDE_SURFACES.md#project-attribution).
 - A public `GET {route}/.well-known/agent-stream` document carries the OAuth sign-in
   identifiers and the discovery and dispatch paths, so a client can configure its sign-in
   from the Access Point URL alone. It holds public identifiers only, never secrets.

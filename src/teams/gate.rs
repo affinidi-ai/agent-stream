@@ -78,11 +78,17 @@ pub enum TeamGateDecision {
 /// `body` should be the parsed request body (or `Value::Null` when not
 /// available); it is only consulted for a
 /// [`crate::teams::caller_identity::CallerIdentitySource::BodyJsonPath`] source.
+///
+/// `project`, when the request names one (see [`crate::teams::project`]),
+/// narrows the caller's Teams to the one it names: access, token caps, budgets
+/// and the usage recorded afterwards then count that Team only. A project that
+/// is not one of the caller's Teams is refused with 403.
 pub async fn team_pre_check(
     attribution: Option<&TeamAttributionConfig>,
     headers: &HeaderMap,
     identity: Option<&AuthenticatedIdentity>,
     body: &serde_json::Value,
+    project: Option<&str>,
 ) -> TeamGateDecision {
     let Some(attr) = attribution else {
         return TeamGateDecision::Skip;
@@ -144,6 +150,24 @@ pub async fn team_pre_check(
     // this surface are all denied with HTTP 403.
     if let Some((status, code, reason)) = evaluate_access(attr, &member, &teams) {
         return TeamGateDecision::Block { status, code, reason };
+    }
+
+    // A project narrows the caller's Teams to the one it names, which must
+    // itself be permitted on this surface.
+    if let Some(project) = project {
+        match crate::teams::project::project_team(&teams, project) {
+            Ok(team) => teams = vec![team],
+            Err(refusal) => {
+                return TeamGateDecision::Block {
+                    status: StatusCode::FORBIDDEN,
+                    code: crate::teams::project::PROJECT_NOT_PERMITTED,
+                    reason: refusal.reason(project),
+                };
+            }
+        }
+        if let Some((status, code, reason)) = evaluate_access(attr, &member, &teams) {
+            return TeamGateDecision::Block { status, code, reason };
+        }
     }
 
     // Per-member model allow-list (the "virtual key" scope). Enforced after
@@ -508,13 +532,13 @@ mod tests {
         let headers = HeaderMap::new();
         let mut tracking = attr(vec![]);
         assert!(matches!(
-            team_pre_check(Some(&tracking), &headers, None, &serde_json::Value::Null).await,
+            team_pre_check(Some(&tracking), &headers, None, &serde_json::Value::Null, None).await,
             TeamGateDecision::Skip
         ));
 
         tracking.enforce = true;
         let TeamGateDecision::Block { status, code, reason } =
-            team_pre_check(Some(&tracking), &headers, None, &serde_json::Value::Null).await
+            team_pre_check(Some(&tracking), &headers, None, &serde_json::Value::Null, None).await
         else {
             panic!("an enforcing surface ran without its gate");
         };

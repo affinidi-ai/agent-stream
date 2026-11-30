@@ -103,6 +103,9 @@ export function composeIdePayload(args: ComposeIdePayloadArgs): Record<string, u
               forward_caller_credential: dispatch.forward_caller_credential || undefined,
             }
           : undefined,
+        project_attribution: dispatch.project_attribution
+          ? { enabled: true, required: dispatch.project_required || undefined }
+          : undefined,
       },
     },
     opa_policy: opa.present

@@ -216,6 +216,11 @@ Below it, **Use each caller's own Anthropic credential**
 (`ide-catalog-forward-caller-credential-toggle`, node field `forward_caller_credential`) is
 disabled until pass-through is on and is saved only with it, as
 `anthropic_passthrough.forward_caller_credential: true`.
+**Project attribution** (`ide-catalog-project-attribution-toggle`, node field
+`project_attribution`) and, below it, **Require every request to name a project**
+(`ide-catalog-project-required-toggle`, node field `project_required`, disabled until
+project attribution is on) save as `project_attribution: { enabled: true, required? }`,
+left out while off.
 
 ### Caller Context
 

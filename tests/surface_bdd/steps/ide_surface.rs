@@ -307,6 +307,94 @@ async fn member_invokes_model_through_ide_surface(
     world.caller_response = Some(response);
 }
 
+#[given(expr = "IDE Surface {string} attributes usage to the project each request names")]
+async fn ide_surface_attributes_usage_to_projects(
+    world: &mut SurfaceWorld,
+    surface_name: String,
+) {
+    configure_project_attribution(world, &surface_name, false).await;
+}
+
+#[given(expr = "IDE Surface {string} requires every request to name a project")]
+async fn ide_surface_requires_a_project(
+    world: &mut SurfaceWorld,
+    surface_name: String,
+) {
+    configure_project_attribution(world, &surface_name, true).await;
+}
+
+async fn configure_project_attribution(
+    world: &mut SurfaceWorld,
+    surface_name: &str,
+    required: bool,
+) {
+    update_surface(
+        world,
+        surface_name,
+        |pipe| {
+            pipe["pipe_type"]["config"]["project_attribution"] = json!({ "enabled": true, "required": required });
+        },
+        "project attribution",
+    )
+    .await;
+}
+
+#[when(expr = "member {string} invokes model {string} through IDE Surface {string} for project {string}")]
+async fn member_invokes_model_through_ide_surface_for_project(
+    world: &mut SurfaceWorld,
+    member_name: String,
+    model: String,
+    surface_name: String,
+    project: String,
+) {
+    let route = route_for_surface(world, &surface_name);
+    let path = format!("{}/v1/chat/completions", route.trim_end_matches('/'));
+    let (header, value) = member_identity_header(world, &member_name);
+    let response = world
+        .admin_client()
+        .post_caller_json_with_headers(
+            &path,
+            json!({
+                "model": model,
+                "messages": [{ "role": "user", "content": DEFAULT_CALLER_PROMPT }]
+            }),
+            [(header.as_str(), value.as_str()), ("X-Agent-Stream-Project", project.as_str())],
+        )
+        .await;
+    world.last_caller_prompt = Some(DEFAULT_CALLER_PROMPT.to_string());
+    world.caller_response = Some(response);
+}
+
+#[then(expr = "the caller is refused because project {string} is not one of their Teams")]
+async fn caller_is_refused_for_project(
+    world: &mut SurfaceWorld,
+    project: String,
+) {
+    let response = world
+        .caller_response
+        .as_ref()
+        .expect("caller response should be recorded");
+    assert_eq!(response.status, 403, "expected the project to be refused, got {}: {}", response.status, response.text);
+    assert_eq!(response.body["error"]["code"], "project_not_permitted", "unexpected refusal: {}", response.text);
+    assert!(
+        response.body["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains(&project)),
+        "expected the refusal to name project {project:?}: {}",
+        response.text
+    );
+}
+
+#[then(expr = "the caller is told to name a project")]
+async fn caller_is_told_to_name_a_project(world: &mut SurfaceWorld) {
+    let response = world
+        .caller_response
+        .as_ref()
+        .expect("caller response should be recorded");
+    assert_eq!(response.status, 400, "expected the request to be refused, got {}: {}", response.status, response.text);
+    assert_eq!(response.body["error"]["code"], "project_required", "unexpected refusal: {}", response.text);
+}
+
 #[when(expr = "the caller sends a chat completion request for model {string} to IDE Surface {string}")]
 async fn caller_sends_chat_completion_for_model_to_ide_surface(
     world: &mut SurfaceWorld,

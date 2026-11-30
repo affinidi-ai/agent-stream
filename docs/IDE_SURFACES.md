@@ -29,6 +29,7 @@ validation and previews) and
 | OAuth Identifier | A stored, public set of OAuth 2.0 / OIDC sign-in identifiers that a Surface references by id. |
 | Upstream slot | A second sign-in a member needs for its upstream token, published in the bootstrap and sent in `X-Agent-Stream-Upstream-Authorization`. |
 | Anthropic pass-through | An opt-in setting that sends Anthropic Messages requests to Anthropic members unchanged; see [Anthropic pass-through](#anthropic-pass-through). |
+| Project attribution | An opt-in setting that counts each request against the project it names, one of the caller's Teams; see [Project attribution](#project-attribution). |
 
 ![Editors such as the VS Code extension and OpenAI-compatible agents sign in with corporate SSO through Microsoft Entra and use one Access Point URL. The IDE Surface answers discovery on GET /v1/models with entitled models only, and dispatches POST /v1/chat/completions through a Model Policy, refusing with 403 when it denies, to backing LLM Surfaces that apply their own guardrails, budgets, and policy before reaching model providers](assets/diagrams/ide-sso-flow.png)
 
@@ -187,6 +188,10 @@ See [POLICY.md](POLICY.md).
 | 403 | `model_policy_evaluation_error` | Model Policy could not be evaluated |
 | 400 | `passthrough_not_supported` | An Anthropic pass-through request reached a member that cannot take one, or one that cannot be sent the caller's own credential; see [Anthropic pass-through](#anthropic-pass-through) |
 | 401 | `caller_credential_required` | The IDE Surface forwards the caller's own Anthropic credential and the request carried none |
+| 400 | `project_required` | Project attribution requires a project and the request named none |
+| 400 | `project_invalid` | The `X-Agent-Stream-Project` header is not text, or longer than 256 characters |
+| 403 | `project_not_permitted` | The project is not one of the caller's Teams, names more than one of them, or is a Team the member Surface does not permit (from the member's team gate) |
+| 400 | `project_attribution_unavailable` | A request named a project but the member Surface attributes no usage to Teams |
 
 After dispatch, refusals are the member LLM Surface's own; see
 [ARCHITECTURE.md](../ARCHITECTURE.md#front-door-and-gates).
@@ -319,6 +324,50 @@ Catalogue does not list is refused with 404 `model_not_found`. The client authen
 the IDE Surface's own source auth (see [SOURCE_AUTH.md](SOURCE_AUTH.md)); an `x-api-key`
 header is read as `Authorization` on `/v1/messages` and `/v1/messages/count_tokens` (see
 [CLIENT_API_DIALECTS.md](CLIENT_API_DIALECTS.md#authentication-header-mapping)).
+
+## Project attribution
+
+A caller's request counts against every Team the caller belongs to, so a Member on two
+projects charges both. With `project_attribution` on, a request names the project it is
+for in the `X-Agent-Stream-Project` header, and its usage, token caps and budgets count that
+one Team only ([`src/teams/project.rs`](../src/teams/project.rs)):
+
+```json
+"config": {
+  "members": [{ "pipe_id": "claude", "mnemonic": "claude-opus-5-5" }],
+  "project_attribution": { "enabled": true, "required": true }
+}
+```
+
+- The header names one of the caller's own enabled Teams: by its id, else by a name that
+  matches exactly one of them, ignoring case. A project that is not one of them, or names
+  more than one, is refused with 403 `project_not_permitted`. The refusal never says
+  whether a Team the caller is not in exists.
+- The member LLM Surface's team gate does the narrowing, so the member must attribute
+  usage to Teams (`team_attribution`). Saving the IDE Surface refuses a member, base or the
+  Variant it names, that does not. A request that names a project and still reaches such a
+  member is refused with 400 `project_attribution_unavailable`, rather than recorded
+  without its project.
+- The named Team must also pass the member's `allowed_teams`. The Member's own budget,
+  token cap and rate limits still apply; Team caps and budgets are checked against the
+  named Team alone.
+- With `required`, a request that names no project is refused with 400
+  `project_required`. Without it, such a request counts against every Team of the caller's,
+  as on any Surface.
+- The header is read after the IDE front door has authenticated and admitted the caller,
+  and is never sent upstream. It works for every client dialect, with or without Anthropic
+  pass-through.
+
+Usage then reads per project from the Team views: `GET /v1/teams/{id}/usage`, and the
+spend report with `scope=team` (see
+[USAGE_LIMITS_AND_ATTRIBUTION.md](USAGE_LIMITS_AND_ATTRIBUTION.md#spend-report)).
+
+A client that sends custom headers can name the project per repository. For Claude Code,
+set it in the repository's `.claude/settings.json`:
+
+```json
+{ "env": { "ANTHROPIC_CUSTOM_HEADERS": "X-Agent-Stream-Project: payments" } }
+```
 
 ## Model discovery
 
