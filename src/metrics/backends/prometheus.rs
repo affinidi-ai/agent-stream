@@ -420,6 +420,26 @@ lazy_static! {
         gauge
     };
 
+    pub static ref LLM_CATALOG_CHECK: IntCounterVec = {
+        let opts = Opts::new(
+            names::LLM_CATALOG_CHECK_TOTAL,
+            "Built-in LLM catalog update checks by result",
+        );
+        let counter = IntCounterVec::new(opts, &["result"]).unwrap();
+        REGISTRY.register(Box::new(counter.clone())).unwrap();
+        counter
+    };
+
+    pub static ref LLM_CATALOG_AVAILABLE_SEQUENCE: Gauge = {
+        let opts = Opts::new(
+            names::LLM_CATALOG_AVAILABLE_SEQUENCE,
+            "Publication sequence of the newest valid built-in LLM catalog the source published",
+        );
+        let gauge = Gauge::with_opts(opts).unwrap();
+        REGISTRY.register(Box::new(gauge.clone())).unwrap();
+        gauge
+    };
+
     pub static ref AFFINIDI_TERMS_REFRESH_DURATION_SECONDS: Histogram = {
         let opts = HistogramOpts::new(
             names::AFFINIDI_TERMS_REFRESH_DURATION_SECONDS,

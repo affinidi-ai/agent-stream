@@ -19,6 +19,11 @@
 //! time. A publication may not jump more than [`MAX_SEQUENCE_STEP`] past the
 //! accepted sequence; an appliance pinned by a wrong sequence is recovered
 //! with [`reset_sequence`], which keeps every `version_id` seen refused.
+//!
+//! [`CatalogRefresher::check_for_update`] reads the manifest only. It applies
+//! the same transport and manifest checks, and records as pending a
+//! publication the refresh would accept that is newer than the accepted one.
+//! It keeps its own ETag, so a check never makes a refresh skip the download.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -72,6 +77,10 @@ struct RefreshState {
     installed_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sequence_floor: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_manifest: Option<CatalogManifest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    check_etag: Option<String>,
 }
 
 impl RefreshState {
@@ -128,18 +137,46 @@ impl RefreshFailure {
     }
 }
 
+/// What an update check found.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct UpdateCheck {
+    /// The newest publication the refresh would accept that is newer than the
+    /// accepted one.
+    pub pending: Option<CatalogManifest>,
+    /// The source answered not modified to the ETag of the last check.
+    pub not_modified: bool,
+}
+
+enum ManifestFetch {
+    NotModified,
+    Fetched { manifest: CatalogManifest, etag: Option<String> },
+}
+
+fn failure_label(kind: RefreshFailureKind) -> &'static str {
+    match kind {
+        RefreshFailureKind::Transport => "transport_failure",
+        RefreshFailureKind::Validation => "validation_failure",
+        RefreshFailureKind::Rollback => "rollback_rejection",
+        RefreshFailureKind::HashMismatch => "hash_mismatch",
+        RefreshFailureKind::Storage => "storage_failure",
+        RefreshFailureKind::Conflict => "conflict",
+    }
+}
+
 fn result_label(result: &Result<RefreshOutcome, RefreshFailure>) -> &'static str {
     match result {
         Ok(RefreshOutcome::Updated { .. }) => "updated",
         Ok(RefreshOutcome::Unchanged { .. }) => "unchanged",
-        Err(failure) => match failure.kind {
-            RefreshFailureKind::Transport => "transport_failure",
-            RefreshFailureKind::Validation => "validation_failure",
-            RefreshFailureKind::Rollback => "rollback_rejection",
-            RefreshFailureKind::HashMismatch => "hash_mismatch",
-            RefreshFailureKind::Storage => "storage_failure",
-            RefreshFailureKind::Conflict => "conflict",
-        },
+        Err(failure) => failure_label(failure.kind),
+    }
+}
+
+fn check_label(result: &Result<UpdateCheck, RefreshFailure>) -> &'static str {
+    match result {
+        Ok(UpdateCheck { not_modified: true, .. }) => "not_modified",
+        Ok(UpdateCheck { pending: Some(_), .. }) => "update_available",
+        Ok(UpdateCheck { pending: None, .. }) => "up_to_date",
+        Err(failure) => failure_label(failure.kind),
     }
 }
 
@@ -159,6 +196,14 @@ impl CatalogRefresher {
             Ok(state) => {
                 if let Some(manifest) = &state.manifest {
                     crate::metrics::backends::prometheus::LLM_CATALOG_PUBLICATION_SEQUENCE
+                        .set(manifest.publication_sequence as f64);
+                }
+                if let Some(manifest) = state
+                    .pending_manifest
+                    .as_ref()
+                    .or(state.manifest.as_ref())
+                {
+                    crate::metrics::backends::prometheus::LLM_CATALOG_AVAILABLE_SEQUENCE
                         .set(manifest.publication_sequence as f64);
                 }
                 warn_if_unrecorded(catalog, &state);
@@ -211,6 +256,119 @@ impl CatalogRefresher {
         result
     }
 
+    /// Read the manifest only and record whether it names a publication the
+    /// refresh would accept that is newer than the accepted one. Never
+    /// downloads the catalog or changes `llm.json`. Waits for a running
+    /// refresh.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) async fn check_for_update(
+        &self,
+        catalog: &LlmProviderCatalog,
+    ) -> Result<UpdateCheck, RefreshFailure> {
+        let _guard = catalog
+            .refresh_lock()
+            .lock()
+            .await;
+        let result = self
+            .check_inner(catalog)
+            .await;
+        let label = check_label(&result);
+        crate::metrics::backends::prometheus::LLM_CATALOG_CHECK
+            .with_label_values(&[label])
+            .inc();
+        match &result {
+            Ok(check) => tracing::info!(
+                outcome = label,
+                publication_sequence = check
+                    .pending
+                    .as_ref()
+                    .map(|manifest| manifest.publication_sequence),
+                "Built-in LLM catalog update check completed"
+            ),
+            Err(failure) => {
+                tracing::warn!(outcome = label, error = %failure.message, "Built-in LLM catalog update check refused")
+            }
+        }
+        result
+    }
+
+    async fn check_inner(
+        &self,
+        catalog: &LlmProviderCatalog,
+    ) -> Result<UpdateCheck, RefreshFailure> {
+        let manifest_url = checked_source(&self.manifest_url).await?;
+        let state_path = catalog.refresh_state_path();
+        let mut state = load_state(&state_path)?;
+        let sent = state.check_etag.clone();
+        let (pending, not_modified) = match self
+            .fetch_manifest(&manifest_url, sent.as_deref())
+            .await?
+        {
+            ManifestFetch::NotModified => {
+                if sent.is_none() {
+                    return Err(validation(
+                        "the manifest source answered not modified to a request that sent no ETag".to_string(),
+                    ));
+                }
+                let pending = state
+                    .pending_manifest
+                    .clone()
+                    .filter(|manifest| is_update(&state, manifest).unwrap_or(false));
+                (pending, true)
+            }
+            ManifestFetch::Fetched { manifest, etag } => {
+                validate_manifest(&manifest, &manifest_url, self.allow_insecure_source).map_err(validation)?;
+                let newer = is_update(&state, &manifest)
+                    .map_err(|message| RefreshFailure::new(RefreshFailureKind::Rollback, message))?;
+                crate::metrics::backends::prometheus::LLM_CATALOG_AVAILABLE_SEQUENCE
+                    .set(manifest.publication_sequence as f64);
+                state.check_etag = etag;
+                (newer.then_some(manifest), false)
+            }
+        };
+        if !not_modified || pending != state.pending_manifest {
+            state.pending_manifest = pending.clone();
+            save_state(&state_path, &state)?;
+        }
+        Ok(UpdateCheck { pending, not_modified })
+    }
+
+    /// Download and parse the manifest, sending `if_none_match` when given.
+    /// The caller validates it.
+    async fn fetch_manifest(
+        &self,
+        manifest_url: &Url,
+        if_none_match: Option<&str>,
+    ) -> Result<ManifestFetch, RefreshFailure> {
+        let mut request = self
+            .client(MANIFEST_TIMEOUT)?
+            .get(manifest_url.clone());
+        if let Some(etag) = if_none_match {
+            request = request.header(IF_NONE_MATCH, etag);
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|e| transport(format!("failed to fetch the catalog manifest: {}", e.without_url())))?;
+        if response.status() == reqwest::StatusCode::NOT_MODIFIED {
+            return Ok(ManifestFetch::NotModified);
+        }
+        if !response.status().is_success() {
+            return Err(transport(format!("the manifest source returned HTTP {}", response.status())));
+        }
+        let etag = response
+            .headers()
+            .get(ETAG)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        let body = crate::http_client::read_capped(response, MAX_MANIFEST_BYTES)
+            .await
+            .map_err(|e| transport(format!("catalog manifest: {e}")))?;
+        let manifest =
+            serde_json::from_slice(&body).map_err(|e| validation(format!("the catalog manifest is not valid: {e}")))?;
+        Ok(ManifestFetch::Fetched { manifest, etag })
+    }
+
     fn client(
         &self,
         timeout: Duration,
@@ -235,49 +393,32 @@ impl CatalogRefresher {
         warn_if_unrecorded(catalog, &state);
         let in_step = !state.rolled_back && state.installed_in_step(catalog);
 
-        let mut request = self
-            .client(MANIFEST_TIMEOUT)?
-            .get(manifest_url.clone());
         let conditional = state
             .manifest
             .as_ref()
             .zip(state.etag.as_deref())
             .filter(|_| in_step);
-        if let Some((_, etag)) = conditional {
-            request = request.header(IF_NONE_MATCH, etag);
-        }
-        let response = request
-            .send()
-            .await
-            .map_err(|e| transport(format!("failed to fetch the catalog manifest: {}", e.without_url())))?;
-        if response.status() == reqwest::StatusCode::NOT_MODIFIED {
-            let Some((manifest, _)) = conditional else {
-                return Err(validation(
-                    "the manifest source answered not modified to a request that named no accepted publication"
-                        .to_string(),
-                ));
-            };
-            if !state.installed_in_step(catalog) {
-                return Err(RefreshFailure::new(
-                    RefreshFailureKind::Conflict,
-                    "the built-in LLM catalog changed during the refresh; try again",
-                ));
+        let fetched = self
+            .fetch_manifest(&manifest_url, conditional.map(|(_, etag)| etag))
+            .await?;
+        let (candidate, etag) = match fetched {
+            ManifestFetch::NotModified => {
+                let Some((manifest, _)) = conditional else {
+                    return Err(validation(
+                        "the manifest source answered not modified to a request that named no accepted publication"
+                            .to_string(),
+                    ));
+                };
+                if !state.installed_in_step(catalog) {
+                    return Err(RefreshFailure::new(
+                        RefreshFailureKind::Conflict,
+                        "the built-in LLM catalog changed during the refresh; try again",
+                    ));
+                }
+                return Ok(RefreshOutcome::Unchanged { manifest: manifest.clone() });
             }
-            return Ok(RefreshOutcome::Unchanged { manifest: manifest.clone() });
-        }
-        if !response.status().is_success() {
-            return Err(transport(format!("the manifest source returned HTTP {}", response.status())));
-        }
-        let etag = response
-            .headers()
-            .get(ETAG)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_string);
-        let body = crate::http_client::read_capped(response, MAX_MANIFEST_BYTES)
-            .await
-            .map_err(|e| transport(format!("catalog manifest: {e}")))?;
-        let candidate: CatalogManifest =
-            serde_json::from_slice(&body).map_err(|e| validation(format!("the catalog manifest is not valid: {e}")))?;
+            ManifestFetch::Fetched { manifest, etag } => (manifest, etag),
+        };
         let catalog_url =
             validate_manifest(&candidate, &manifest_url, self.allow_insecure_source).map_err(validation)?;
         validate_history(state.manifest.as_ref(), &candidate, &state.seen_version_ids, state.sequence_floor)
@@ -584,6 +725,20 @@ fn validate_history(
     Ok(())
 }
 
+/// Whether `candidate` is a publication the refresh would accept that is newer
+/// than the accepted one, or the first. A publication the refresh would refuse
+/// is an error.
+fn is_update(
+    state: &RefreshState,
+    candidate: &CatalogManifest,
+) -> Result<bool, String> {
+    validate_history(state.manifest.as_ref(), candidate, &state.seen_version_ids, state.sequence_floor)?;
+    Ok(state
+        .manifest
+        .as_ref()
+        .is_none_or(|accepted| candidate.publication_sequence > accepted.publication_sequence))
+}
+
 fn load_state(path: &Path) -> Result<RefreshState, RefreshFailure> {
     let contents = match std::fs::read(path) {
         Ok(contents) => contents,
@@ -663,6 +818,7 @@ mod tests {
         /// File written once, the next time the manifest is asked for, before
         /// the answer: an edit landing while a refresh is running.
         edit_on_manifest: Option<(std::path::PathBuf, Vec<u8>)>,
+        catalog_requests: usize,
     }
 
     struct Source {
@@ -722,12 +878,14 @@ mod tests {
                 .route(
                     "/llm/v1/catalogues/{name}",
                     axum::routing::get(move |axum::extract::Path(name): axum::extract::Path<String>| {
-                        let body = catalog_state
-                            .lock()
-                            .unwrap()
-                            .catalogs
-                            .get(&name)
-                            .cloned();
+                        let body = {
+                            let mut published = catalog_state.lock().unwrap();
+                            published.catalog_requests += 1;
+                            published
+                                .catalogs
+                                .get(&name)
+                                .cloned()
+                        };
                         async move {
                             body.map_or_else(|| StatusCode::NOT_FOUND.into_response(), IntoResponse::into_response)
                         }
@@ -2111,6 +2269,315 @@ mod tests {
             assert_eq!(result_label(&Err(RefreshFailure::new(kind, "test"))), expected);
         }
         assert_eq!(result_label(&Ok(RefreshOutcome::Unchanged { manifest: manifest() })), "unchanged");
+    }
+
+    fn catalog_requests(source: &Source) -> usize {
+        source
+            .published
+            .lock()
+            .unwrap()
+            .catalog_requests
+    }
+
+    fn pending_sequence(catalog: &LlmProviderCatalog) -> Option<u64> {
+        load_state(&catalog.refresh_state_path())
+            .unwrap()
+            .pending_manifest
+            .map(|manifest| manifest.publication_sequence)
+    }
+
+    async fn checked(
+        refresher: &CatalogRefresher,
+        catalog: &LlmProviderCatalog,
+    ) -> UpdateCheck {
+        refresher
+            .check_for_update(catalog)
+            .await
+            .expect("the check must succeed")
+    }
+
+    #[tokio::test]
+    async fn a_check_records_a_newer_publication_without_downloading_the_catalog() {
+        let source = Source::start().await;
+        let _allowed = source.allow();
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = store(&directory);
+        let refresher = refresher(&source);
+        source.publish(1, "1.0.3", &catalog_with("gpt-5"), |_| {});
+        refresher
+            .refresh(&catalog)
+            .await
+            .unwrap();
+        let downloads = catalog_requests(&source);
+        let installed = std::fs::read(
+            directory
+                .path()
+                .join("llm.json"),
+        )
+        .unwrap();
+
+        source.publish(2, "1.0.4", &catalog_with("gpt-6"), |_| {});
+        let check = checked(&refresher, &catalog).await;
+        assert_eq!(
+            check
+                .pending
+                .as_ref()
+                .map(|manifest| manifest.version.as_str()),
+            Some("1.0.4")
+        );
+        assert!(!check.not_modified);
+        assert_eq!(check_label(&Ok(check)), "update_available");
+        assert_eq!(catalog_requests(&source), downloads);
+        assert_eq!(
+            std::fs::read(
+                directory
+                    .path()
+                    .join("llm.json")
+            )
+            .unwrap(),
+            installed
+        );
+        let state = load_state(&catalog.refresh_state_path()).unwrap();
+        assert_eq!(
+            state
+                .manifest
+                .map(|manifest| manifest.publication_sequence),
+            Some(1)
+        );
+        assert_eq!(pending_sequence(&catalog), Some(2));
+        assert!(state.check_etag.is_some());
+        assert_ne!(state.check_etag, state.etag);
+        assert!(
+            !state
+                .seen_version_ids
+                .contains("agent-stream:1.0.4")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_repeated_check_is_not_modified_and_keeps_the_pending_publication() {
+        let source = Source::start().await;
+        let _allowed = source.allow();
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = store(&directory);
+        let refresher = refresher(&source);
+        source.publish(1, "1.0.3", &catalog_with("gpt-5"), |_| {});
+        refresher
+            .refresh(&catalog)
+            .await
+            .unwrap();
+        source.publish(2, "1.0.4", &catalog_with("gpt-6"), |_| {});
+        checked(&refresher, &catalog).await;
+
+        let again = checked(&refresher, &catalog).await;
+        assert!(again.not_modified);
+        assert_eq!(
+            again
+                .pending
+                .as_ref()
+                .map(|manifest| manifest.publication_sequence),
+            Some(2)
+        );
+        assert_eq!(check_label(&Ok(again)), "not_modified");
+        assert_eq!(pending_sequence(&catalog), Some(2));
+    }
+
+    #[tokio::test]
+    async fn a_check_does_not_stop_the_refresh_installing_the_pending_publication() {
+        let source = Source::start().await;
+        let _allowed = source.allow();
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = store(&directory);
+        let refresher = refresher(&source);
+        source.publish(1, "1.0.3", &catalog_with("gpt-5"), |_| {});
+        refresher
+            .refresh(&catalog)
+            .await
+            .unwrap();
+        source.publish(2, "1.0.4", &catalog_with("gpt-6"), |_| {});
+        checked(&refresher, &catalog).await;
+
+        let outcome = refresher
+            .refresh(&catalog)
+            .await
+            .unwrap();
+        assert!(
+            matches!(outcome, RefreshOutcome::Updated { ref manifest, .. } if manifest.publication_sequence == 2),
+            "{outcome:?}"
+        );
+        assert_eq!(models(&catalog), vec!["gpt-6"]);
+
+        let after = checked(&refresher, &catalog).await;
+        assert!(after.not_modified);
+        assert_eq!(after.pending, None);
+        assert_eq!(pending_sequence(&catalog), None);
+    }
+
+    #[tokio::test]
+    async fn a_check_reports_the_first_publication_when_none_is_accepted() {
+        let source = Source::start().await;
+        let _allowed = source.allow();
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = store(&directory);
+        source.publish(1, "1.0.3", &catalog_with("gpt-5"), |_| {});
+
+        let check = checked(&refresher(&source), &catalog).await;
+        assert_eq!(
+            check
+                .pending
+                .map(|manifest| manifest.publication_sequence),
+            Some(1)
+        );
+        assert_eq!(models(&catalog), vec!["gpt-4o"]);
+        assert_eq!(catalog_requests(&source), 0);
+    }
+
+    #[tokio::test]
+    async fn a_check_of_the_accepted_publication_is_up_to_date() {
+        let source = Source::start().await;
+        let _allowed = source.allow();
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = store(&directory);
+        let refresher = refresher(&source);
+        source.publish(1, "1.0.3", &catalog_with("gpt-5"), |_| {});
+        refresher
+            .refresh(&catalog)
+            .await
+            .unwrap();
+
+        let check = checked(&refresher, &catalog).await;
+        assert_eq!(check, UpdateCheck { pending: None, not_modified: false });
+        assert_eq!(check_label(&Ok(check)), "up_to_date");
+        assert_eq!(pending_sequence(&catalog), None);
+    }
+
+    #[tokio::test]
+    async fn after_a_rollback_a_check_does_not_offer_the_rolled_back_publication() {
+        let source = Source::start().await;
+        let _allowed = source.allow();
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = store(&directory);
+        let refresher = refresher(&source);
+        source.publish(1, "1.0.3", &catalog_with("gpt-5"), |_| {});
+        refresher
+            .refresh(&catalog)
+            .await
+            .unwrap();
+        rollback_catalog(&catalog)
+            .await
+            .unwrap();
+
+        let check = checked(&refresher, &catalog).await;
+        assert_eq!(check.pending, None);
+        assert_eq!(models(&catalog), vec!["gpt-4o"]);
+    }
+
+    #[tokio::test]
+    async fn a_check_refuses_an_older_changed_or_reused_publication() {
+        let source = Source::start().await;
+        let _allowed = source.allow();
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = store(&directory);
+        let refresher = refresher(&source);
+        source.publish(2, "1.0.4", &catalog_with("gpt-5"), |_| {});
+        refresher
+            .refresh(&catalog)
+            .await
+            .unwrap();
+        let recorded = std::fs::read(catalog.refresh_state_path()).unwrap();
+
+        for name in ["older", "changed", "reused"] {
+            match name {
+                "older" => source.publish(1, "1.0.3", &catalog_with("gpt-6"), |_| {}),
+                "changed" => source.publish(2, "1.0.4", &catalog_with("gpt-5"), |m| {
+                    m["version"] = json!("1.0.4-rebuilt")
+                }),
+                _ => source.publish(3, "1.0.5", &catalog_with("gpt-6"), |m| {
+                    m["version_id"] = json!("agent-stream:1.0.4")
+                }),
+            }
+            let failure = refresher
+                .check_for_update(&catalog)
+                .await
+                .expect_err("the check must be refused");
+            assert_eq!(failure.kind, RefreshFailureKind::Rollback, "{name}: {}", failure.message);
+            assert_eq!(check_label(&Err(failure)), "rollback_rejection");
+        }
+        assert_eq!(std::fs::read(catalog.refresh_state_path()).unwrap(), recorded);
+        assert_eq!(pending_sequence(&catalog), None);
+    }
+
+    #[tokio::test]
+    async fn a_check_refuses_an_invalid_manifest_a_redirect_and_an_oversized_manifest() {
+        let source = Source::start().await;
+        let _allowed = source.allow();
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = store(&directory);
+
+        source.publish(1, "1.0.3", &catalog_with("gpt-5"), |m| m["sha256"] = json!("not-a-hash"));
+        let invalid = refresher(&source)
+            .check_for_update(&catalog)
+            .await
+            .unwrap_err();
+        assert_eq!(invalid.kind, RefreshFailureKind::Validation, "{}", invalid.message);
+
+        source.publish(1, "1.0.3", &catalog_with("gpt-5"), |_| {});
+        let moved = CatalogRefresher {
+            manifest_url: format!("{}/moved.json", source.base),
+            allow_insecure_source: true,
+        };
+        let redirect = moved
+            .check_for_update(&catalog)
+            .await
+            .unwrap_err();
+        assert_eq!(redirect.kind, RefreshFailureKind::Transport, "{}", redirect.message);
+
+        source.publish(1, "1.0.3", &catalog_with("gpt-5"), |m| m["padding"] = json!("x".repeat(MAX_MANIFEST_BYTES)));
+        let oversized = refresher(&source)
+            .check_for_update(&catalog)
+            .await
+            .unwrap_err();
+        assert_eq!(oversized.kind, RefreshFailureKind::Transport, "{}", oversized.message);
+        assert_eq!(check_label(&Err(oversized)), "transport_failure");
+
+        assert!(
+            !catalog
+                .refresh_state_path()
+                .exists()
+        );
+        assert_eq!(catalog_requests(&source), 0);
+    }
+
+    #[tokio::test]
+    async fn a_not_modified_answer_to_a_check_that_sent_no_etag_is_refused() {
+        let source = Source::start().await;
+        let _allowed = source.allow();
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = store(&directory);
+        let refresher = CatalogRefresher {
+            manifest_url: format!("{}/not-modified.json", source.base),
+            allow_insecure_source: true,
+        };
+
+        let failure = refresher
+            .check_for_update(&catalog)
+            .await
+            .unwrap_err();
+        assert_eq!(failure.kind, RefreshFailureKind::Validation, "{}", failure.message);
+        assert!(failure.message.contains("sent no ETag"), "{}", failure.message);
+    }
+
+    #[test]
+    fn a_record_without_the_check_fields_still_loads() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory
+            .path()
+            .join("llm_catalog_refresh.json");
+        std::fs::write(&path, r#"{"seen_version_ids": ["agent-stream:1.0.3"]}"#).unwrap();
+        let state = load_state(&path).unwrap();
+        assert_eq!(state.pending_manifest, None);
+        assert_eq!(state.check_etag, None);
+        assert_eq!(state.seen_version_ids.len(), 1);
     }
 
     #[test]
