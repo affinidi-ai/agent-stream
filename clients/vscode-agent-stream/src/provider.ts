@@ -74,7 +74,7 @@ async function cachedBootstrap(base: string): Promise<IdeBootstrap | null> {
 }
 
 /** Map a bootstrap document to the auth override consumed by `resolveEntraConfig`. */
-function bootstrapAuth(bootstrap: IdeBootstrap | null) {
+export function bootstrapAuth(bootstrap: IdeBootstrap | null) {
   return bootstrap
     ? {
         tenantId: bootstrap.auth.tenant_id,

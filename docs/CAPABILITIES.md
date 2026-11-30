@@ -122,8 +122,9 @@ at the IDE Surface carried in.
   [`IDE_SURFACES.md`](IDE_SURFACES.md#project-attribution).
 - With **personal keys** on, a developer signs in once and the IDE Surface issues them an
   API key of their own that identifies them on every request, so their Member, Teams and
-  projects apply without an operator handing keys out. See
-  [`IDE_SURFACES.md`](IDE_SURFACES.md#personal-keys).
+  projects apply without an operator handing keys out. The VS Code extension and a
+  terminal helper write it, with the project, into a repository's Claude Code settings.
+  See [`IDE_SURFACES.md`](IDE_SURFACES.md#personal-keys).
 - A public `GET {route}/.well-known/agent-stream` document carries the OAuth sign-in
   identifiers and the discovery and dispatch paths, so a client can configure its sign-in
   from the Access Point URL alone. It holds public identifiers only, never secrets.

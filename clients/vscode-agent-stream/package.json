@@ -2,7 +2,7 @@
   "name": "agent-stream-vscode",
   "displayName": "Agent Stream Connector",
   "description": "Use an Affinidi Agent Stream IDE Surface as a Copilot Chat model provider (Ask, Edit, Agent, and Plan modes), authenticated per-user with your corporate Microsoft Entra ID (Azure AD) sign-in. Usage, budgets, quotas, and OPA group policies are enforced centrally by Agent Stream.",
-  "version": "0.4.4",
+  "version": "0.5.0",
   "publisher": "affinidi",
   "private": true,
   "license": "Apache-2.0",
@@ -16,7 +16,8 @@
   ],
   "main": "./out/extension.js",
   "activationEvents": [
-    "onLanguageModelChat:agent-stream"
+    "onLanguageModelChat:agent-stream",
+    "workspaceContains:.claude/settings.local.json"
   ],
   "contributes": {
     "languageModelChatProviders": [
@@ -45,6 +46,11 @@
       {
         "command": "agent-stream.refreshModels",
         "title": "Agent Stream: Refresh Models",
+        "category": "Agent Stream"
+      },
+      {
+        "command": "agent-stream.connectClaudeCode",
+        "title": "Agent Stream: Connect Claude Code to this workspace",
         "category": "Agent Stream"
       }
     ],

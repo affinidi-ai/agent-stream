@@ -388,6 +388,42 @@ variants — just set each entry's `model` to a real provider id.
    Requests flow through Agent Stream with your Entra identity, so the
    administrator sees usage, spend, and policy decisions per user/team.
 
+### Claude Code
+
+When Claude Code runs on your own claude.ai seat and an IDE Surface passes its
+requests through to Anthropic, the gateway still needs to know who you are and
+which project the work is for. Run **"Agent Stream: Connect Claude Code to this
+workspace"** to set that up for a folder:
+
+1. The extension reads the IDE Surface's bootstrap from `agentStream.endpoint`
+   (only ever from User/Machine settings, never from the repository). The surface
+   must publish `personal_key_path`; otherwise it does not issue personal keys.
+2. It signs you in with Microsoft Entra ID and asks the surface for a **personal
+   key**. The key is cached in VS Code's SecretStorage and reused while it has more
+   than 7 days left.
+3. It picks the **project**: the `X-Agent-Stream-Project` already named in the
+   committed `.claude/settings.json`, else your only project, else a list of your
+   projects to choose from.
+4. It merges `ANTHROPIC_BASE_URL` and `ANTHROPIC_CUSTOM_HEADERS` (the key header and
+   the project header, after any header lines from the committed
+   `.claude/settings.json`) into the folder's `.claude/settings.local.json`, written
+   with mode `0600`. Every other setting in that file is kept.
+5. If the folder is in a git repository and nothing ignores the file yet, it adds
+   `.claude/settings.local.json` to the repository's `info/exclude`. It refuses to
+   write the key into a file git already tracks.
+
+The key is personal: do not share it or commit it. Start a new Claude Code session
+in the folder after connecting.
+
+**Renewal.** Whenever the extension starts in a connected folder, it renews a key
+that expires within 7 days with a silent sign-in and rewrites every open connected
+folder, keeping each folder's project. If a silent sign-in is not possible, it asks
+you to **Reconnect**. To disconnect a folder, remove `ANTHROPIC_BASE_URL` and
+`ANTHROPIC_CUSTOM_HEADERS` from its `.claude/settings.local.json`.
+
+For Claude Code in a terminal without VS Code, use
+[`clients/claude-code-connect`](../claude-code-connect/README.md).
+
 ---
 
 ## How identity flows (why this works)
@@ -400,8 +436,10 @@ variants — just set each entry's `model` to a real provider id.
 | "Must be in group X" | **OPA** reads `input.source_auth.claims.groups` / `.roles` |
 | Cost & usage reporting | Agent Stream dashboards + `GET /v1/spend-report` |
 
-The extension never sees or stores a long-lived secret — VS Code's Microsoft
-account manages token acquisition and refresh.
+For Copilot Chat the extension never sees or stores a long-lived secret — VS
+Code's Microsoft account manages token acquisition and refresh. The one secret it
+stores is the Claude Code personal key, in VS Code's SecretStorage and in the
+connected folder's `.claude/settings.local.json`.
 
 ---
 

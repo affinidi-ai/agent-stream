@@ -466,6 +466,35 @@ To stop a developer:
   works they can sign in for another key, so disable the Member or their account at the
   identity provider as well.
 
+### Connecting Claude Code
+
+The [VS Code extension](#vs-code-extension) command **Agent Stream: Connect Claude Code to
+this workspace** and the terminal helper
+[`clients/claude-code-connect`](../clients/claude-code-connect/README.md) each read the
+bootstrap, sign the developer in with its `auth`, take a key from `personal_key_path`, and
+write the repository's `.claude/settings.local.json`:
+
+```json
+{
+  "env": {
+    "ANTHROPIC_BASE_URL": "https://gateway.example.com/llm/claude-code",
+    "ANTHROPIC_CUSTOM_HEADERS": "X-Agent-Stream-Key: atgs_…\nX-Agent-Stream-Project: payments"
+  }
+}
+```
+
+- Claude Code reads one `ANTHROPIC_CUSTOM_HEADERS` value, and the local file overrides the
+  committed `.claude/settings.json`, so the key and the project are written together. The
+  project comes from the one the committed file names, else the developer picks from
+  `projects`.
+- The file is added to the repository's `.git/info/exclude` when git does not already
+  ignore it, and written readable by the developer only.
+- The Access Point comes only from the developer's own configuration (`agentStream.endpoint`,
+  or the helper's `--url`), never from the repository, so a repository cannot send their
+  sign-in elsewhere.
+- Both reuse a key until it has 7 days left, then issue a new one; the extension renews in
+  the background when VS Code can sign in silently.
+
 ## Model discovery
 
 `GET {route}/v1/models` on an IDE Surface (`serve_ide_models`) returns the
@@ -693,6 +722,10 @@ refreshed by VS Code's Microsoft account provider.
   sends it in `X-Agent-Stream-Upstream-Authorization`.
 - **Agent Stream: Refresh Models** re-fetches the menu; **Agent Stream: Show
   Logs** shows configuration, request URLs and statuses.
+- **Agent Stream: Connect Claude Code to this workspace** takes a
+  [personal key](#personal-keys) from an IDE Surface that issues them and writes
+  it, with the project, into the workspace's Claude Code settings; see
+  [Connecting Claude Code](#connecting-claude-code).
 - Errors name the endpoint tried and distinguish an unreachable appliance, a
   wrong Access Point and a Surface with no bootstrap.
 - The extension supports Entra only and needs v2 access tokens, since the JWT
