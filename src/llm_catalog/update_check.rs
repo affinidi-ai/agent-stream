@@ -30,7 +30,28 @@ fn jitter(max: Duration) -> Duration {
     Duration::from_millis(rand::random_range(0..=max.as_millis() as u64))
 }
 
-struct UpdateCheckTask {
+/// Every wait, jitter included, for real-process tests: read from
+/// `AS_TEST_MODE=true` and `AS_TEST_LLM_CATALOG_CHECK_SECONDS`. Compiled into
+/// debug builds only, like the other test-mode variables.
+#[cfg(debug_assertions)]
+fn test_check_period(var: impl Fn(&str) -> Option<String>) -> Option<Duration> {
+    if var("AS_TEST_MODE").as_deref() != Some("true") {
+        return None;
+    }
+    var("AS_TEST_LLM_CATALOG_CHECK_SECONDS")?
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|seconds| *seconds > 0)
+        .map(Duration::from_secs)
+}
+
+#[cfg(not(debug_assertions))]
+fn test_check_period(_var: impl Fn(&str) -> Option<String>) -> Option<Duration> {
+    None
+}
+
+pub(crate) struct UpdateCheckTask {
     refresher: CatalogRefresher,
     catalog: Arc<LlmProviderCatalog>,
     notifications: Arc<FileSystemNotificationStore>,
@@ -39,16 +60,34 @@ struct UpdateCheckTask {
 }
 
 impl UpdateCheckTask {
+    /// A check of the manifest at `refresh_url` whose recipients are the
+    /// users `gate` finds holding `llm_catalog.edit`.
+    pub(crate) fn new(
+        catalog: Arc<LlmProviderCatalog>,
+        refresh_url: String,
+        allow_insecure_source: bool,
+        notifications: Arc<FileSystemNotificationStore>,
+        gate: &RbacGuard,
+    ) -> Self {
+        Self {
+            refresher: CatalogRefresher::new(refresh_url, allow_insecure_source, &catalog),
+            catalog,
+            notifications,
+            users: gate.storage.clone(),
+            rbac: gate.rbac_config.clone(),
+        }
+    }
+
     async fn run(self) {
-        tokio::time::sleep(FIRST_CHECK_DELAY + jitter(FIRST_CHECK_JITTER)).await;
+        let test_period = test_check_period(|name| std::env::var(name).ok());
+        tokio::time::sleep(test_period.unwrap_or_else(|| FIRST_CHECK_DELAY + jitter(FIRST_CHECK_JITTER))).await;
         loop {
             if !crate::server::mode::is_ready_to_serve() {
-                tokio::time::sleep(STANDBY_RECHECK).await;
+                tokio::time::sleep(test_period.unwrap_or(STANDBY_RECHECK)).await;
                 continue;
             }
-            self.check_once()
-                .await;
-            tokio::time::sleep(CHECK_INTERVAL + jitter(CHECK_JITTER)).await;
+            self.check_once().await;
+            tokio::time::sleep(test_period.unwrap_or_else(|| CHECK_INTERVAL + jitter(CHECK_JITTER))).await;
         }
     }
 
@@ -56,7 +95,7 @@ impl UpdateCheckTask {
     /// have no notification for the pending publication. Returns how many
     /// notifications were created. A failed check is logged and counted by
     /// the check itself.
-    async fn check_once(&self) -> usize {
+    pub(crate) async fn check_once(&self) -> usize {
         let Ok(check) = self
             .refresher
             .check_for_update(&self.catalog)
@@ -97,14 +136,7 @@ pub fn spawn_update_check(
     let Some(url) = refresh_url.filter(|u| !u.trim().is_empty()) else {
         return false;
     };
-    let task = UpdateCheckTask {
-        refresher: CatalogRefresher::new(url, allow_insecure_source, &catalog),
-        catalog,
-        notifications,
-        users: gate.storage.clone(),
-        rbac: gate.rbac_config.clone(),
-    };
-    tokio::spawn(task.run());
+    tokio::spawn(UpdateCheckTask::new(catalog, url, allow_insecure_source, notifications, gate).run());
     true
 }
 
@@ -138,12 +170,10 @@ mod tests {
             let app = axum::Router::new().route(
                 "/llm/v1/current.json",
                 axum::routing::get(move || {
-                    let manifest = served
-                        .lock()
-                        .unwrap()
-                        .clone();
+                    let manifest = served.lock().unwrap().clone();
                     async move {
-                        manifest.map_or_else(|| StatusCode::NOT_FOUND.into_response(), |m| axum::Json(m).into_response())
+                        manifest
+                            .map_or_else(|| StatusCode::NOT_FOUND.into_response(), |m| axum::Json(m).into_response())
                     }
                 }),
             );
@@ -171,10 +201,7 @@ mod tests {
             &self,
             sequence: u64,
         ) {
-            *self
-                .manifest
-                .lock()
-                .unwrap() = Some(json!({
+            *self.manifest.lock().unwrap() = Some(json!({
                 "schema_version": 1,
                 "publication_sequence": sequence,
                 "version_id": format!("agent-stream:{sequence}"),
@@ -280,6 +307,30 @@ mod tests {
             assert!(jitter(max) <= max);
         }
         assert_eq!(jitter(Duration::ZERO), Duration::ZERO);
+    }
+
+    #[test]
+    fn the_test_check_period_needs_test_mode_and_a_positive_number() {
+        let period = |vars: &[(&str, &str)]| {
+            let vars: Vec<(String, String)> = vars
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            test_check_period(move |name| {
+                vars.iter()
+                    .find(|(k, _)| k == name)
+                    .map(|(_, v)| v.clone())
+            })
+        };
+        assert_eq!(
+            period(&[("AS_TEST_MODE", "true"), ("AS_TEST_LLM_CATALOG_CHECK_SECONDS", " 2 ")]),
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(period(&[("AS_TEST_LLM_CATALOG_CHECK_SECONDS", "2")]), None);
+        assert_eq!(period(&[("AS_TEST_MODE", "1"), ("AS_TEST_LLM_CATALOG_CHECK_SECONDS", "2")]), None);
+        assert_eq!(period(&[("AS_TEST_MODE", "true"), ("AS_TEST_LLM_CATALOG_CHECK_SECONDS", "0")]), None);
+        assert_eq!(period(&[("AS_TEST_MODE", "true"), ("AS_TEST_LLM_CATALOG_CHECK_SECONDS", "soon")]), None);
+        assert_eq!(period(&[("AS_TEST_MODE", "true")]), None);
     }
 
     #[tokio::test]

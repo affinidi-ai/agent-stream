@@ -15,6 +15,8 @@ pub mod store;
 mod update_check;
 
 pub use store::{LlmProviderCatalog, retain_enabled_models};
+#[cfg(test)]
+pub(crate) use update_check::UpdateCheckTask;
 pub use update_check::spawn_update_check;
 
 use std::sync::{Arc, OnceLock};

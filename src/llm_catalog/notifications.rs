@@ -248,14 +248,24 @@ pub(super) mod tests {
         assert_eq!(created, 1);
         assert_eq!(update_sequences(&f.store, "admin").await, vec![(2, NotificationStatus::New)]);
         for user_id in ["power", "user", "pending-admin"] {
-            assert!(update_sequences(&f.store, user_id).await.is_empty(), "{user_id}");
+            assert!(
+                update_sequences(&f.store, user_id)
+                    .await
+                    .is_empty(),
+                "{user_id}"
+            );
         }
 
         let again = ensure_update_notifications(&f.store, &f.users, &rbac, &manifest(2))
             .await
             .unwrap();
         assert_eq!(again, 0);
-        assert_eq!(update_sequences(&f.store, "admin").await.len(), 1);
+        assert_eq!(
+            update_sequences(&f.store, "admin")
+                .await
+                .len(),
+            1
+        );
     }
 
     #[tokio::test]
@@ -270,9 +280,23 @@ pub(super) mod tests {
             .await
             .unwrap();
         assert_eq!(created, 2);
-        assert_eq!(update_sequences(&f.store, "admin").await.len(), 1);
-        assert_eq!(update_sequences(&f.store, "power").await.len(), 1);
-        assert!(update_sequences(&f.store, "user").await.is_empty());
+        assert_eq!(
+            update_sequences(&f.store, "admin")
+                .await
+                .len(),
+            1
+        );
+        assert_eq!(
+            update_sequences(&f.store, "power")
+                .await
+                .len(),
+            1
+        );
+        assert!(
+            update_sequences(&f.store, "user")
+                .await
+                .is_empty()
+        );
     }
 
     #[tokio::test]
@@ -330,7 +354,12 @@ pub(super) mod tests {
             .unwrap();
         assert_eq!(created, 1);
         assert_eq!(update_sequences(&f.store, "second").await, vec![(2, NotificationStatus::New)]);
-        assert_eq!(update_sequences(&f.store, "first").await.len(), 1);
+        assert_eq!(
+            update_sequences(&f.store, "first")
+                .await
+                .len(),
+            1
+        );
     }
 
     #[tokio::test]

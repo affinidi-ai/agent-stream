@@ -39,10 +39,7 @@ async fn settle_update_notifications(
     state: &LlmCatalogState,
     accepted_sequence: u64,
 ) {
-    let Some(store) = state
-        .notifications
-        .as_ref()
-    else {
+    let Some(store) = state.notifications.as_ref() else {
         return;
     };
     match mark_update_notifications_read(store.as_ref(), &state.users, accepted_sequence).await {

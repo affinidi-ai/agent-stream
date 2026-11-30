@@ -2514,7 +2514,13 @@ mod tests {
             .unwrap();
 
         let check = checked(&refresher, &catalog).await;
-        assert_eq!(check, UpdateCheck { pending: None, not_modified: false });
+        assert_eq!(
+            check,
+            UpdateCheck {
+                pending: None,
+                not_modified: false
+            }
+        );
         assert_eq!(check_label(&Ok(check)), "up_to_date");
         assert_eq!(pending_sequence(&catalog), None);
     }
@@ -2557,12 +2563,11 @@ mod tests {
         for name in ["older", "changed", "reused"] {
             match name {
                 "older" => source.publish(1, "1.0.3", &catalog_with("gpt-6"), |_| {}),
-                "changed" => source.publish(2, "1.0.4", &catalog_with("gpt-5"), |m| {
-                    m["version"] = json!("1.0.4-rebuilt")
-                }),
-                _ => source.publish(3, "1.0.5", &catalog_with("gpt-6"), |m| {
-                    m["version_id"] = json!("agent-stream:1.0.4")
-                }),
+                "changed" => {
+                    source.publish(2, "1.0.4", &catalog_with("gpt-5"), |m| m["version"] = json!("1.0.4-rebuilt"))
+                }
+                _ => source
+                    .publish(3, "1.0.5", &catalog_with("gpt-6"), |m| m["version_id"] = json!("agent-stream:1.0.4")),
             }
             let failure = refresher
                 .check_for_update(&catalog)
@@ -2632,7 +2637,13 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(failure.kind, RefreshFailureKind::Validation, "{}", failure.message);
-        assert!(failure.message.contains("sent no ETag"), "{}", failure.message);
+        assert!(
+            failure
+                .message
+                .contains("sent no ETag"),
+            "{}",
+            failure.message
+        );
     }
 
     #[test]

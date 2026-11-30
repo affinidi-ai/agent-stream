@@ -182,10 +182,14 @@ The reverse also holds, so a configuration that still names `AGENT_STREAM_MASTER
 `TRUST_GATEWAY_MASTER_KEY` or `env://AGENT_STREAM_BACKUP_ENCRYPTION_KEY` finds the `AS_*` variable.
 `docker-compose.yml` accepts `AS_MASTER_KEY` or `AGENT_STREAM_MASTER_KEY`.
 
-`AS_TEST_MODE` and `AS_TEST_SERVICE_ENDPOINT_ALLOWLIST` exist for the test suites and have
-no role in a deployment. Only debug builds read them: a release build ignores both, so neither
-can enable the test-auth login or relax service-endpoint SSRF validation
-([`url_validation.rs`](../src/url_validation.rs)).
+`AS_TEST_MODE`, `AS_TEST_SERVICE_ENDPOINT_ALLOWLIST` and `AS_TEST_LLM_CATALOG_CHECK_SECONDS`
+exist for the test suites and have no role in a deployment. Only debug builds read them: a
+release build ignores all three, so none can enable the test-auth login, relax service-endpoint
+SSRF validation ([`url_validation.rs`](../src/url_validation.rs)) or change the model list
+update check's schedule. With `AS_TEST_MODE=true`, an `llm_catalog.refresh_url` listed exactly
+in `AS_TEST_SERVICE_ENDPOINT_ALLOWLIST` passes startup validation when
+`llm_catalog.allow_insecure_source` is set, and `AS_TEST_LLM_CATALOG_CHECK_SECONDS` replaces
+every wait of the [update check](PROVIDERS_AND_CREDENTIALS.md#update-check).
 
 ## `config.toml`
 

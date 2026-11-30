@@ -113,6 +113,9 @@ impl LlmCatalogConfig {
             anyhow::bail!("llm_catalog.refresh_url must be an absolute URL without credentials");
         }
         if self.allow_insecure_source {
+            if crate::url_validation::bdd_allowlist_lists(raw) {
+                return Ok(());
+            }
             return crate::url_validation::validate_url_not_cloud_metadata(raw)
                 .map(|_| ())
                 .map_err(|reason| anyhow::anyhow!("llm_catalog.refresh_url is refused: {reason}"));
@@ -635,6 +638,21 @@ mod url_mapping_tests {
                 "{reason}: {error}"
             );
         }
+    }
+
+    #[test]
+    fn llm_catalog_admits_a_loopback_source_only_when_test_mode_lists_it_with_insecure_source() {
+        let listed = "http://127.0.0.1:41234/agent-stream/llm/v1/current.json";
+        let _allowed = crate::url_validation::test_service_endpoints::allow(&[listed.to_string()]);
+        llm_catalog(listed, true)
+            .validate()
+            .expect("a listed loopback source is admitted with allow_insecure_source");
+        llm_catalog(listed, false)
+            .validate()
+            .expect_err("a listed loopback source still needs allow_insecure_source");
+        llm_catalog("http://127.0.0.1:41234/other.json", true)
+            .validate()
+            .expect_err("an unlisted loopback source is refused");
     }
 
     #[test]

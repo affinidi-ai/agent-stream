@@ -143,8 +143,8 @@ mod tests {
                 .collect()
         });
 
-        let router = create_llm_providers_router(catalog.clone(), None, false, gate, None).layer(axum::middleware::from_fn(
-            move |mut request: axum::extract::Request, next: axum::middleware::Next| {
+        let router = create_llm_providers_router(catalog.clone(), None, false, gate, None).layer(
+            axum::middleware::from_fn(move |mut request: axum::extract::Request, next: axum::middleware::Next| {
                 let scopes = scopes.clone();
                 async move {
                     request
@@ -157,8 +157,8 @@ mod tests {
                     }
                     next.run(request).await
                 }
-            },
-        ));
+            }),
+        );
         (router, catalog, temp)
     }
 
