@@ -211,6 +211,12 @@ Catalogue member LLM Surface:
 5. Continue as a request to the Catalogue member LLM Surface, from the Router and Variant stage on. The Catalogue member's source auth is skipped; the identity authenticated at the IDE Surface is carried in.
 6. With Anthropic pass-through on, an Anthropic Messages request leaves after the member's usage limits and model allow-list. It goes upstream with the caller's body (only `model` replaced) through `execute_anthropic_passthrough`, and its answer is relayed and metered unchanged; none of the content stages runs. See [`docs/IDE_SURFACES.md`](docs/IDE_SURFACES.md#anthropic-pass-through).
 
+`POST {route}/v1/personal-key` on an IDE Surface with personal keys on is answered before
+the front door: it verifies the developer's sign-in token and issues them a managed API key
+that authenticates as the identity it names
+([`src/pipes/personal_keys.rs`](src/pipes/personal_keys.rs); see
+[`docs/IDE_SURFACES.md`](docs/IDE_SURFACES.md#personal-keys)).
+
 `GET /v1/models` on an IDE Surface returns, after IDE source auth and the IDE Surface's own
 policy, the Catalogue members whose LLM Surface policy and team gate the caller's identity
 passes. Model Policies are evaluated only at dispatch.

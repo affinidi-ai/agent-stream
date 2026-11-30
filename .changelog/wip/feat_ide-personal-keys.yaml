@@ -1,0 +1,21 @@
+branch: feat/ide-personal-keys
+changes:
+  added:
+    - timestamp: '2026-11-30T23:47:42.000Z'
+      title: ⭐ Issue each developer a personal key on an IDE Surface once they sign in
+      description: >-
+        An IDE Surface can turn on personal_keys from the Access Point panel. A developer then
+        signs in with the Surface's published OAuth metadata and posts the sign-in token to
+        POST {route}/v1/personal-key, which verifies it with a JWT verification strategy and
+        issues a managed API key of their own. The key authenticates as the identity the
+        token names, for example their email, rather than its key id, so their Member, Teams
+        and project attribution apply without an operator creating and handing out keys.
+        Keys expire after 1 to 90 days (30 by default), each new key leaves at most one
+        earlier key valid, a disabled Member is refused a key, and keys are listed, revoked
+        and deleted with the Surface's other API keys. The bootstrap document publishes
+        personal_key_path while the setting is on. Off by default.
+  changed: []
+  fixed: []
+  removed: []
+  security: []
+  breaking: []

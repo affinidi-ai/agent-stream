@@ -3410,6 +3410,7 @@ pub async fn run_axum_proxy(
                         });
                     }
                     let management_store: std::sync::Arc<dyn crate::api_keys::traits::ApiKeyStore> = store_arc.clone();
+                    crate::api_keys::set_global_api_key_store(management_store.clone());
                     let validator: std::sync::Arc<dyn crate::api_keys::ApiKeyValidator> = store_arc;
                     (router, Some(validator), Some(management_store))
                 }

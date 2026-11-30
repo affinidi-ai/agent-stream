@@ -35,6 +35,11 @@ describe('nodesFromIde spine seeding', () => {
       client_auth_client_id: '',
       client_auth_scopes: [],
       client_auth_oauth_identifier_id: '',
+      personal_keys: false,
+      personal_keys_strategy_id: '',
+      personal_keys_audiences: '',
+      personal_keys_identity_claim: 'email',
+      personal_keys_lifetime_days: 30,
     });
     expect(nodes.find(n => n.id === 'ide-catalog')?.parentId).toBe('ide-source');
     expect(nodes.find(n => n.id === 'ide-response')?.parentId).toBe('ide-catalog');

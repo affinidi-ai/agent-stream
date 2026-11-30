@@ -107,6 +107,16 @@ export interface IdeConfigLike {
        * it names. Mirrors `IdeCatalogConfig::project_attribution` in `catalog.rs`.
        */
       project_attribution?: { enabled?: boolean; required?: boolean } | null;
+      /**
+       * Personal keys issued to developers who sign in. Mirrors
+       * `IdeCatalogConfig::personal_keys` in `catalog.rs`.
+       */
+      personal_keys?: {
+        enabled?: boolean;
+        sign_in?: { jwt_verification_strategy_id?: string; audiences?: string[] };
+        identity_claim?: string;
+        lifetime_days?: number;
+      } | null;
     };
     [k: string]: unknown;
   };
@@ -150,6 +160,7 @@ export function nodesFromIde(
   const { prefix, custom_path } = decomposeRoute(config?.route, routing);
 
   const clientAuth = config?.pipe_type?.config?.client_auth ?? undefined;
+  const personalKeys = config?.pipe_type?.config?.personal_keys ?? undefined;
 
   const source: CanvasNode = {
     id: 'ide-source',
@@ -165,6 +176,12 @@ export function nodesFromIde(
       client_auth_client_id: clientAuth?.client_id ?? '',
       client_auth_scopes: Array.isArray(clientAuth?.scopes) ? clientAuth!.scopes! : [],
       client_auth_oauth_identifier_id: clientAuth?.oauth_identifier_id ?? '',
+      personal_keys: personalKeys?.enabled === true,
+      personal_keys_strategy_id: personalKeys?.sign_in?.jwt_verification_strategy_id ?? '',
+      personal_keys_audiences: (personalKeys?.sign_in?.audiences ?? []).join(', '),
+      personal_keys_identity_claim: personalKeys?.identity_claim ?? DEFAULT_PERSONAL_KEY_CLAIM,
+      personal_keys_lifetime_days:
+        personalKeys?.lifetime_days ?? DEFAULT_PERSONAL_KEY_LIFETIME_DAYS,
     },
   };
 
@@ -610,6 +627,42 @@ export function readIdeClientAuth(nodes: CanvasNode[]): IdeClientAuthChange {
     client_id: client,
     scopes,
     oauth_identifier_id: oauthId,
+  };
+}
+
+/** The sign-in token claim a personal key is bound to unless set otherwise. */
+export const DEFAULT_PERSONAL_KEY_CLAIM = 'email';
+/** Days a personal key stays valid unless set otherwise. */
+export const DEFAULT_PERSONAL_KEY_LIFETIME_DAYS = 30;
+/** The longest a personal key may stay valid, in days. */
+export const MAX_PERSONAL_KEY_LIFETIME_DAYS = 90;
+
+/** Split the comma- or space-separated audiences typed in the Access Point panel. */
+export function splitAudiences(raw: unknown): string[] {
+  return str(raw)
+    .split(/[\s,]+/)
+    .map(a => a.trim())
+    .filter(a => a.length > 0);
+}
+
+/** Personal keys read back off the Access Point on save; `null` while off. */
+export interface IdePersonalKeysChange {
+  jwt_verification_strategy_id: string;
+  audiences: string[];
+  identity_claim: string;
+  lifetime_days: number;
+}
+
+export function readIdePersonalKeys(nodes: CanvasNode[]): IdePersonalKeysChange | null {
+  const source = nodes.find(n => n.id === 'ide-source');
+  const c = (source?.config ?? {}) as Record<string, unknown>;
+  if (c.personal_keys !== true) return null;
+  const lifetime = Number(c.personal_keys_lifetime_days);
+  return {
+    jwt_verification_strategy_id: str(c.personal_keys_strategy_id).trim(),
+    audiences: splitAudiences(c.personal_keys_audiences),
+    identity_claim: str(c.personal_keys_identity_claim).trim() || DEFAULT_PERSONAL_KEY_CLAIM,
+    lifetime_days: Number.isInteger(lifetime) ? lifetime : DEFAULT_PERSONAL_KEY_LIFETIME_DAYS,
   };
 }
 

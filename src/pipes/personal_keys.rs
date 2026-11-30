@@ -1,0 +1,722 @@
+//! Personal keys: an IDE Surface that turns them on (see
+//! [`crate::pipes::catalog::PersonalKeysConfig`]) issues a developer who signs
+//! in through its client sign-in a managed API key of their own, at
+//! `POST {route}/v1/personal-key`. The key is kept under the surface's
+//! `api_key_provider` caller authentication and authenticates as the identity
+//! the sign-in token named, so the developer's Member, Teams and project
+//! attribution apply without an operator handing keys out. A developer holds
+//! at most two valid keys on a surface: each new key removes all but the
+//! newest earlier one, so a client that is still using it keeps working. See
+//! `docs/IDE_SURFACES.md#personal-keys`.
+
+use std::sync::Arc;
+
+use axum::Json;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use chrono::{DateTime, Duration, Utc};
+use serde::Serialize;
+use tracing::{error, info, warn};
+
+use crate::api_keys::traits::ApiKeyStore;
+use crate::api_keys::{ApiKeyCreated, ApiKeyMeta, ApiKeyResult, ApiKeyStatus};
+use crate::members::types::normalize_identifier;
+use crate::pipes::catalog::{PERSONAL_KEY_PATH, PersonalKeysConfig};
+use crate::pipes::{PipeConfig, PipeType};
+use crate::source_auth::models::SourceAuthConfig;
+use crate::source_auth::{AuthenticatedIdentity, SourceAuthMiddleware};
+
+/// Whether a surface-relative POST path asks for a personal key.
+pub fn is_personal_key_path(path_suffix: &str) -> bool {
+    path_suffix.trim_end_matches('/') == PERSONAL_KEY_PATH
+}
+
+/// Where a surface's personal keys are kept and travel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyFrontDoor<'a> {
+    /// The `api_key_provider` agent id the keys are kept under.
+    pub agent_id: &'a str,
+    /// The request header a client sends its key in.
+    pub header: &'a str,
+}
+
+/// Where `pipe` keeps the personal keys it issues, or why it cannot take
+/// them: its caller authentication must read a managed API key, kept under the
+/// surface's own id so the key opens no other surface, from a request header.
+pub fn key_front_door(pipe: &PipeConfig) -> Result<KeyFrontDoor<'_>, &'static str> {
+    let Some(source_auth @ SourceAuthConfig::ApiKeyProvider(provider)) = pipe.source_auth.as_ref() else {
+        return Err("its caller authentication must be managed API keys (api_key_provider)");
+    };
+    if provider.agent_id != pipe.id {
+        return Err("its managed API keys must be kept under this IDE Surface's own id");
+    }
+    let header = source_auth
+        .credential_header_name()
+        .ok_or("its managed API keys must be read from a request header")?;
+    Ok(KeyFrontDoor {
+        agent_id: &provider.agent_id,
+        header,
+    })
+}
+
+/// The developer a verified sign-in token names in `claim`, normalised as
+/// Member identifiers are, or `None` when the claim is absent or blank.
+pub fn signed_in_identity(
+    claims: &serde_json::Value,
+    claim: &str,
+) -> Option<String> {
+    claims
+        .get(claim)
+        .and_then(|value| value.as_str())
+        .map(normalize_identifier)
+        .filter(|identity| !identity.is_empty())
+}
+
+fn still_valid(
+    key: &ApiKeyMeta,
+    now: DateTime<Utc>,
+) -> bool {
+    key.status == ApiKeyStatus::Active
+        && key
+            .expires_at
+            .is_none_or(|expiry| expiry > now)
+}
+
+/// The ids of `identity`'s personal keys among `keys` to remove before
+/// issuing it another: every one but the newest that is still valid.
+pub fn superseded_keys(
+    keys: &[ApiKeyMeta],
+    identity: &str,
+    now: DateTime<Utc>,
+) -> Vec<String> {
+    let mut own: Vec<&ApiKeyMeta> = keys
+        .iter()
+        .filter(|key| key.is_personal_key() && key.client_id == identity)
+        .collect();
+    own.sort_by_key(|key| std::cmp::Reverse(key.created_at));
+    let kept = own
+        .iter()
+        .find(|key| still_valid(key, now))
+        .map(|key| key.key_id.as_str());
+    own.into_iter()
+        .filter(|key| Some(key.key_id.as_str()) != kept)
+        .map(|key| key.key_id.clone())
+        .collect()
+}
+
+/// Issue `identity` a personal key under `agent_id` that stays valid for
+/// `lifetime_days`, first removing the keys it supersedes. Returns the key and
+/// how many keys it superseded.
+pub async fn issue(
+    store: &dyn ApiKeyStore,
+    agent_id: &str,
+    identity: &str,
+    lifetime_days: u32,
+    now: DateTime<Utc>,
+) -> ApiKeyResult<(ApiKeyCreated, usize)> {
+    let existing = store.list(agent_id).await?;
+    let superseded = superseded_keys(&existing, identity, now);
+    for key_id in &superseded {
+        store
+            .delete(agent_id, key_id)
+            .await?;
+    }
+    let created = store
+        .create_personal_key(agent_id, identity, now + Duration::days(i64::from(lifetime_days)))
+        .await?;
+    Ok((created, superseded.len()))
+}
+
+/// The answer to a developer who signed in: their key, shown once.
+#[derive(Debug, Serialize)]
+pub struct IssuedPersonalKey {
+    pub key: String,
+    pub key_id: String,
+    /// The request header the key travels in.
+    pub header: String,
+    /// The identity the key authenticates as.
+    pub identity: String,
+    pub expires_at: Option<DateTime<Utc>>,
+    /// The names of the developer's Teams, which a request may name as its
+    /// project, when the surface attributes usage to projects.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub projects: Vec<String>,
+}
+
+/// Why a personal key was not issued.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// The surface issues no personal keys.
+    NotOffered,
+    /// The sign-in token is missing or does not verify.
+    SignInFailed,
+    /// The sign-in verified, but names no developer or one whose Member is
+    /// disabled.
+    SignInRefused(&'static str),
+    /// The surface cannot issue keys now.
+    Unavailable,
+}
+
+impl IntoResponse for Refusal {
+    fn into_response(self) -> Response {
+        let (status, error_type, code, message) = match self {
+            Refusal::NotOffered => (
+                StatusCode::NOT_FOUND,
+                "invalid_request_error",
+                "not_found",
+                "This surface does not issue personal keys",
+            ),
+            Refusal::SignInFailed => (
+                StatusCode::UNAUTHORIZED,
+                "authentication_error",
+                "sign_in_failed",
+                "Sign in again: the sign-in token was missing or not accepted",
+            ),
+            Refusal::SignInRefused(message) => (StatusCode::FORBIDDEN, "permission_error", "sign_in_refused", message),
+            Refusal::Unavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "api_error",
+                "personal_keys_unavailable",
+                "Personal keys are unavailable",
+            ),
+        };
+        (
+            status,
+            Json(serde_json::json!({
+                "error": { "message": message, "type": error_type, "code": code }
+            })),
+        )
+            .into_response()
+    }
+}
+
+fn issuing_config(pipe: &PipeConfig) -> Option<&PersonalKeysConfig> {
+    match &pipe.pipe_type {
+        PipeType::IDECatalog { config } if pipe.status.is_enabled() => config.personal_keys(),
+        _ => None,
+    }
+}
+
+fn attributes_projects(pipe: &PipeConfig) -> bool {
+    matches!(&pipe.pipe_type, PipeType::IDECatalog { config } if config.project_attribution().is_some())
+}
+
+/// Answer `POST {route}/v1/personal-key` on `pipe`: verify the sign-in token
+/// the request carries and issue its developer a personal key.
+pub async fn serve(
+    pipe: Option<PipeConfig>,
+    middleware: Option<&SourceAuthMiddleware>,
+    store: Option<Arc<dyn ApiKeyStore>>,
+    headers: &HeaderMap,
+) -> Response {
+    match issue_for(pipe, middleware, store, headers).await {
+        Ok(issued) => {
+            let mut response = (StatusCode::OK, Json(issued)).into_response();
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            response
+        }
+        Err(refusal) => refusal.into_response(),
+    }
+}
+
+async fn issue_for(
+    pipe: Option<PipeConfig>,
+    middleware: Option<&SourceAuthMiddleware>,
+    store: Option<Arc<dyn ApiKeyStore>>,
+    headers: &HeaderMap,
+) -> Result<IssuedPersonalKey, Refusal> {
+    let pipe = pipe.ok_or(Refusal::NotOffered)?;
+    let config = issuing_config(&pipe).ok_or(Refusal::NotOffered)?;
+    let front_door = key_front_door(&pipe).map_err(|reason| {
+        error!(pipe_id = %pipe.id, reason, "IDE Surface turns personal keys on but cannot take them");
+        Refusal::Unavailable
+    })?;
+    let (Some(middleware), Some(store)) = (middleware, store) else {
+        error!(pipe_id = %pipe.id, "Personal keys requested but caller authentication or the API key store is unavailable");
+        return Err(Refusal::Unavailable);
+    };
+
+    let sign_in = SourceAuthConfig::JwtBearer(config.sign_in.clone());
+    let claims = match middleware
+        .authenticate(&sign_in, headers, &pipe.name, pipe.tenant_id.as_deref(), None)
+        .await
+    {
+        Ok(AuthenticatedIdentity::JwtBearer { claims, .. }) => claims,
+        Ok(_) => return Err(Refusal::SignInFailed),
+        Err(e) => {
+            warn!(target: "security_audit", event = "personal_key_refused", pipe_id = %pipe.id, reason = %e, "Personal key sign-in failed");
+            return Err(Refusal::SignInFailed);
+        }
+    };
+    let Some(identity) = signed_in_identity(&claims, &config.identity_claim) else {
+        warn!(
+            target: "security_audit",
+            event = "personal_key_refused",
+            pipe_id = %pipe.id,
+            claim = %config.identity_claim,
+            "Personal key sign-in names no developer"
+        );
+        return Err(Refusal::SignInRefused("The sign-in does not name you in the claim this surface reads"));
+    };
+
+    let member = match crate::members::store::global_member_store() {
+        Some(members) => {
+            members
+                .find_for_gate(&identity)
+                .await
+        }
+        None => None,
+    };
+    if member
+        .as_ref()
+        .is_some_and(|member| !member.status.is_enabled())
+    {
+        warn!(target: "security_audit", event = "personal_key_refused", pipe_id = %pipe.id, identity = %identity, "Personal key refused to a disabled member");
+        return Err(Refusal::SignInRefused("Your access to this surface is disabled"));
+    }
+
+    if let Err(e) = crate::config::enforce_add("secrets.apikeys").await {
+        error!(pipe_id = %pipe.id, reason = %e.message(), "Personal key refused: the API key limit is reached");
+        return Err(Refusal::Unavailable);
+    }
+    let (created, superseded) = issue(store.as_ref(), front_door.agent_id, &identity, config.lifetime_days, Utc::now())
+        .await
+        .map_err(|e| {
+            error!(pipe_id = %pipe.id, error = %e, "Personal key could not be issued");
+            Refusal::Unavailable
+        })?;
+    info!(
+        target: "security_audit",
+        event = "personal_key_issued",
+        pipe_id = %pipe.id,
+        key_id = %created.key_id,
+        identity = %identity,
+        superseded,
+        "Personal key issued"
+    );
+
+    let projects = match (member, crate::teams::store::global_team_store()) {
+        (Some(member), Some(teams)) if attributes_projects(&pipe) => teams
+            .teams_for_member(&member.id)
+            .await
+            .into_iter()
+            .map(|team| team.name)
+            .collect(),
+        _ => Vec::new(),
+    };
+    Ok(IssuedPersonalKey {
+        key: created.secret,
+        key_id: created.key_id,
+        header: front_door.header.to_string(),
+        identity,
+        expires_at: created.expires_at,
+        projects,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api_keys::{ApiKeyIssuer, ApiKeyValidator, FsApiKeyStore, PERSONAL_KEY_METHOD};
+    use crate::jwt_bearer::models::JwtBearerAuthConfig;
+    use crate::pipes::catalog::IdeCatalogConfig;
+    use crate::source_auth::models::{ApiKeyProviderAuthConfig, CredentialExtraction};
+
+    fn meta(
+        key_id: &str,
+        client_id: &str,
+        method: &str,
+        created_minutes_ago: i64,
+        status: ApiKeyStatus,
+        expires_in_minutes: i64,
+    ) -> ApiKeyMeta {
+        let now = Utc::now();
+        ApiKeyMeta {
+            key_id: key_id.to_string(),
+            agent_id: "ide".to_string(),
+            client_id: client_id.to_string(),
+            status,
+            created_at: now - Duration::minutes(created_minutes_ago),
+            expires_at: Some(now + Duration::minutes(expires_in_minutes)),
+            revoked_at: None,
+            last_used_at: None,
+            labels: Default::default(),
+            issuer: ApiKeyIssuer::new(client_id, method),
+            rotated_from: None,
+            needs_rotation: false,
+        }
+    }
+
+    fn personal(
+        key_id: &str,
+        created_minutes_ago: i64,
+    ) -> ApiKeyMeta {
+        meta(key_id, "dana@example.com", PERSONAL_KEY_METHOD, created_minutes_ago, ApiKeyStatus::Active, 600)
+    }
+
+    fn ide_pipe(source_auth: Option<SourceAuthConfig>) -> PipeConfig {
+        let mut pipe = PipeConfig::new(
+            "claude-code".to_string(),
+            "Claude Code".to_string(),
+            PipeType::IDECatalog {
+                config: IdeCatalogConfig::default(),
+            },
+        );
+        pipe.route = Some("/llm/claude-code".to_string());
+        pipe.source_auth = source_auth;
+        pipe
+    }
+
+    fn managed_keys(
+        agent_id: &str,
+        extraction: CredentialExtraction,
+    ) -> Option<SourceAuthConfig> {
+        Some(SourceAuthConfig::ApiKeyProvider(ApiKeyProviderAuthConfig {
+            extraction,
+            agent_id: agent_id.to_string(),
+        }))
+    }
+
+    fn in_header(field: &str) -> CredentialExtraction {
+        CredentialExtraction::HttpHeader { field: field.to_string() }
+    }
+
+    #[test]
+    fn recognises_only_the_personal_key_path() {
+        assert!(is_personal_key_path("/v1/personal-key"));
+        assert!(is_personal_key_path("/v1/personal-key/"));
+        for suffix in ["/v1/personal-keys", "/v1/messages", "/personal-key", "/v1/personal-key/x"] {
+            assert!(!is_personal_key_path(suffix), "{suffix}");
+        }
+    }
+
+    #[test]
+    fn the_identity_is_the_claim_normalised() {
+        let claims = serde_json::json!({ "email": "  Dana@Example.COM ", "oid": 7, "blank": " " });
+        assert_eq!(signed_in_identity(&claims, "email"), Some("dana@example.com".to_string()));
+        assert_eq!(signed_in_identity(&claims, "oid"), None, "a claim that is not text names no one");
+        assert_eq!(signed_in_identity(&claims, "blank"), None);
+        assert_eq!(signed_in_identity(&claims, "preferred_username"), None);
+    }
+
+    #[test]
+    fn keeps_only_the_newest_valid_key_of_the_same_developer() {
+        let keys = vec![
+            personal("oldest", 30),
+            personal("newest", 10),
+            personal("middle", 20),
+            meta("revoked-newer", "dana@example.com", PERSONAL_KEY_METHOD, 5, ApiKeyStatus::Revoked, 600),
+            meta("expired-newer", "dana@example.com", PERSONAL_KEY_METHOD, 4, ApiKeyStatus::Active, -1),
+            meta("someone-else", "erin@example.com", PERSONAL_KEY_METHOD, 50, ApiKeyStatus::Active, 600),
+            meta("operator-key", "dana@example.com", "api", 50, ApiKeyStatus::Active, 600),
+        ];
+        let mut superseded = superseded_keys(&keys, "dana@example.com", Utc::now());
+        superseded.sort();
+        assert_eq!(superseded, vec!["expired-newer", "middle", "oldest", "revoked-newer"]);
+    }
+
+    #[test]
+    fn supersedes_nothing_for_a_first_key() {
+        assert!(superseded_keys(&[], "dana@example.com", Utc::now()).is_empty());
+        let keys = vec![meta("expired", "dana@example.com", PERSONAL_KEY_METHOD, 9, ApiKeyStatus::Active, -1)];
+        assert_eq!(superseded_keys(&keys, "dana@example.com", Utc::now()), vec!["expired"]);
+    }
+
+    #[test]
+    fn the_front_door_must_be_this_surfaces_managed_keys_in_a_header() {
+        let pipe = ide_pipe(managed_keys("claude-code", in_header("X-Agent-Stream-Key")));
+        assert_eq!(
+            key_front_door(&pipe),
+            Ok(KeyFrontDoor {
+                agent_id: "claude-code",
+                header: "X-Agent-Stream-Key"
+            })
+        );
+
+        let elsewhere = ide_pipe(managed_keys("another-surface", in_header("X-Agent-Stream-Key")));
+        assert!(
+            key_front_door(&elsewhere)
+                .unwrap_err()
+                .contains("own id")
+        );
+        let not_in_a_header = ide_pipe(managed_keys("claude-code", CredentialExtraction::McpMeta));
+        assert!(
+            key_front_door(&not_in_a_header)
+                .unwrap_err()
+                .contains("header")
+        );
+        let jwt = ide_pipe(Some(SourceAuthConfig::JwtBearer(JwtBearerAuthConfig::default())));
+        assert!(
+            key_front_door(&jwt)
+                .unwrap_err()
+                .contains("api_key_provider")
+        );
+        assert!(key_front_door(&ide_pipe(None)).is_err());
+    }
+
+    async fn key_store() -> (tempfile::TempDir, Arc<FsApiKeyStore>) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsApiKeyStore::new(dir.path().to_str().unwrap())
+            .await
+            .unwrap();
+        (dir, Arc::new(store))
+    }
+
+    #[tokio::test]
+    async fn an_issued_key_authenticates_as_its_developer_until_it_expires() {
+        let (_dir, store) = key_store().await;
+        let now = Utc::now();
+        let (created, superseded) = issue(store.as_ref(), "claude-code", "dana@example.com", 30, now)
+            .await
+            .unwrap();
+        assert_eq!(superseded, 0);
+        assert_eq!(created.expires_at, Some(now + Duration::days(30)));
+
+        let meta = store
+            .validate("claude-code", &created.secret)
+            .await
+            .unwrap()
+            .expect("the new key authenticates");
+        assert!(meta.is_personal_key());
+        assert_eq!(meta.caller_name(), "dana@example.com");
+        assert!(
+            store
+                .validate("another-surface", &created.secret)
+                .await
+                .unwrap()
+                .is_none(),
+            "a personal key opens only the surface it was issued for"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_developer_holds_at_most_two_valid_keys() {
+        let (_dir, store) = key_store().await;
+        let now = Utc::now();
+        let mut issued = Vec::new();
+        for minutes in 0..3 {
+            let (created, _) =
+                issue(store.as_ref(), "claude-code", "dana@example.com", 30, now + Duration::minutes(minutes))
+                    .await
+                    .unwrap();
+            issued.push(created);
+        }
+        let (other, _) = issue(store.as_ref(), "claude-code", "erin@example.com", 30, now)
+            .await
+            .unwrap();
+
+        assert!(
+            store
+                .validate("claude-code", &issued[0].secret)
+                .await
+                .unwrap()
+                .is_none(),
+            "the oldest key is gone"
+        );
+        for kept in [&issued[1], &issued[2], &other] {
+            assert!(
+                store
+                    .validate("claude-code", &kept.secret)
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        let dana_keys = store
+            .list("claude-code")
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|key| key.client_id == "dana@example.com")
+            .count();
+        assert_eq!(dana_keys, 2);
+    }
+
+    fn surface_issuing_keys(strategy_id: &str) -> PipeConfig {
+        let mut pipe = ide_pipe(managed_keys("claude-code", in_header("X-Agent-Stream-Key")));
+        pipe.pipe_type = PipeType::IDECatalog {
+            config: IdeCatalogConfig {
+                personal_keys: Some(Box::new(PersonalKeysConfig {
+                    enabled: true,
+                    sign_in: JwtBearerAuthConfig {
+                        jwt_verification_strategy_id: strategy_id.to_string(),
+                        audiences: vec!["api://agent-stream".to_string()],
+                        ..Default::default()
+                    },
+                    identity_claim: "email".to_string(),
+                    lifetime_days: 30,
+                })),
+                ..Default::default()
+            },
+        };
+        pipe
+    }
+
+    async fn sign_in_middleware() -> (tempfile::TempDir, SourceAuthMiddleware, String) {
+        use crate::jwt_bearer::models::{JwksSource, JwtVerificationStrategy};
+        use crate::jwt_bearer::{FileSystemJwtVerificationStrategyStore, JwksClient, JwtVerificationStrategyStorage};
+
+        let dir = tempfile::tempdir().unwrap();
+        let strategies = FileSystemJwtVerificationStrategyStore::new(dir.path().join("strategies"))
+            .await
+            .unwrap();
+        let strategy = strategies
+            .create(JwtVerificationStrategy {
+                id: String::new(),
+                name: "Entra".to_string(),
+                expected_issuer: "https://issuer.example.com".to_string(),
+                jwks_source: JwksSource::Static {
+                    jwks: vec![crate::jwt_bearer::test_utils::ed25519_jwk("sign-in-key")],
+                },
+                tenant_id: None,
+                created_at: Utc::now(),
+                updated_at: Utc::now(),
+            })
+            .await
+            .unwrap();
+        let middleware = SourceAuthMiddleware::new(
+            Arc::new(strategies),
+            Arc::new(JwksClient::new(reqwest::Client::new())),
+            None,
+            Arc::new(dashmap::DashMap::new()),
+            None,
+            None,
+        );
+        (dir, middleware, strategy.id)
+    }
+
+    fn signed_in(claims: serde_json::Value) -> HeaderMap {
+        let token = crate::jwt_bearer::test_utils::sign_ed25519(&claims, "sign-in-key");
+        let mut headers = HeaderMap::new();
+        headers.insert(header::AUTHORIZATION, HeaderValue::from_str(&format!("Bearer {token}")).unwrap());
+        headers
+    }
+
+    fn sign_in_claims(email: Option<&str>) -> serde_json::Value {
+        let now = Utc::now().timestamp();
+        let mut claims = serde_json::json!({
+            "iss": "https://issuer.example.com",
+            "aud": "api://agent-stream",
+            "sub": "subject-1",
+            "iat": now,
+            "exp": now + 600,
+        });
+        if let Some(email) = email {
+            claims["email"] = serde_json::json!(email);
+        }
+        claims
+    }
+
+    async fn body_of(response: Response) -> (StatusCode, serde_json::Value) {
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_developer_who_signs_in_receives_a_key_in_the_surfaces_header() {
+        let (_strategies, middleware, strategy_id) = sign_in_middleware().await;
+        let (_keys, store) = key_store().await;
+        let response = serve(
+            Some(surface_issuing_keys(&strategy_id)),
+            Some(&middleware),
+            Some(store.clone()),
+            &signed_in(sign_in_claims(Some("Dana@Example.com"))),
+        )
+        .await;
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .unwrap(),
+            "no-store"
+        );
+        let (status, body) = body_of(response).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["identity"], "dana@example.com");
+        assert_eq!(body["header"], "X-Agent-Stream-Key");
+        assert!(body.get("projects").is_none(), "no projects without project attribution");
+        let key = body["key"].as_str().unwrap();
+        let meta = store
+            .validate("claude-code", key)
+            .await
+            .unwrap()
+            .expect("the key authenticates");
+        assert_eq!(meta.caller_name(), "dana@example.com");
+        assert_eq!(body["key_id"], meta.key_id.as_str());
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_that_does_not_verify_or_names_no_one_gets_no_key() {
+        let (_strategies, middleware, strategy_id) = sign_in_middleware().await;
+        let (_keys, store) = key_store().await;
+        let surface = surface_issuing_keys(&strategy_id);
+
+        let mut wrong_audience = sign_in_claims(Some("dana@example.com"));
+        wrong_audience["aud"] = serde_json::json!("api://someone-else");
+        let cases = [
+            (HeaderMap::new(), StatusCode::UNAUTHORIZED, "sign_in_failed"),
+            (signed_in(wrong_audience), StatusCode::UNAUTHORIZED, "sign_in_failed"),
+            (signed_in(sign_in_claims(None)), StatusCode::FORBIDDEN, "sign_in_refused"),
+        ];
+        for (headers, expected_status, expected_code) in cases {
+            let (status, body) =
+                body_of(serve(Some(surface.clone()), Some(&middleware), Some(store.clone()), &headers).await).await;
+            assert_eq!(status, expected_status);
+            assert_eq!(body["error"]["code"], expected_code);
+        }
+        assert!(
+            store
+                .list("claude-code")
+                .await
+                .unwrap()
+                .is_empty(),
+            "no key was issued"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_surface_that_issues_no_keys_answers_not_found() {
+        let (_strategies, middleware, strategy_id) = sign_in_middleware().await;
+        let (_keys, store) = key_store().await;
+        let headers = signed_in(sign_in_claims(Some("dana@example.com")));
+
+        let mut switched_off = surface_issuing_keys(&strategy_id);
+        if let PipeType::IDECatalog { config } = &mut switched_off.pipe_type {
+            config
+                .personal_keys
+                .as_mut()
+                .unwrap()
+                .enabled = false;
+        }
+        let mut disabled = surface_issuing_keys(&strategy_id);
+        disabled.status = crate::entity_status::EntityStatus::Disabled;
+
+        for pipe in [None, Some(ide_pipe(None)), Some(switched_off), Some(disabled)] {
+            let (status, body) = body_of(serve(pipe, Some(&middleware), Some(store.clone()), &headers).await).await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+            assert_eq!(body["error"]["code"], "not_found");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_surface_that_cannot_keep_keys_is_unavailable() {
+        let (_strategies, middleware, strategy_id) = sign_in_middleware().await;
+        let (_keys, store) = key_store().await;
+        let headers = signed_in(sign_in_claims(Some("dana@example.com")));
+
+        let mut elsewhere = surface_issuing_keys(&strategy_id);
+        elsewhere.source_auth = managed_keys("another-surface", in_header("X-Agent-Stream-Key"));
+        let (status, _) = body_of(serve(Some(elsewhere), Some(&middleware), Some(store.clone()), &headers).await).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+        let (status, body) =
+            body_of(serve(Some(surface_issuing_keys(&strategy_id)), Some(&middleware), None, &headers).await).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["error"]["code"], "personal_keys_unavailable");
+    }
+}

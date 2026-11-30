@@ -7,6 +7,7 @@ import {
   readIdeDispatch,
   readIdeMembers,
   readIdeOpaPolicy,
+  readIdePersonalKeys,
   readIdeRateLimit,
   readIdeSource,
   readIdeSourceAuth,
@@ -54,6 +55,7 @@ export function composeIdePayload(args: ComposeIdePayloadArgs): Record<string, u
   const src = readIdeSource(nodes);
   const clientAuth = readIdeClientAuth(nodes);
   const dispatch = readIdeDispatch(nodes);
+  const personalKeys = readIdePersonalKeys(nodes);
   const opa = readIdeOpaPolicy(nodes);
   const rl = readIdeRateLimit(nodes);
   const sourceAuth = readIdeSourceAuth(nodes, id);
@@ -105,6 +107,17 @@ export function composeIdePayload(args: ComposeIdePayloadArgs): Record<string, u
           : undefined,
         project_attribution: dispatch.project_attribution
           ? { enabled: true, required: dispatch.project_required || undefined }
+          : undefined,
+        personal_keys: personalKeys
+          ? {
+              enabled: true,
+              sign_in: {
+                jwt_verification_strategy_id: personalKeys.jwt_verification_strategy_id,
+                audiences: personalKeys.audiences,
+              },
+              identity_claim: personalKeys.identity_claim,
+              lifetime_days: personalKeys.lifetime_days,
+            }
           : undefined,
       },
     },

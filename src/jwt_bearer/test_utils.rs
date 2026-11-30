@@ -69,3 +69,37 @@ pub fn rsa_jwks_body(
         e = e,
     )
 }
+
+/// Ed25519 test signing key (PKCS#8), the private half of [`ED25519_JWK_X`].
+pub const ED25519_PRIVATE_PEM: &str = "-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIPiOVQaSEcxl/NogGyUAX88ouBy1bWJFMp4gi0pcCgcY
+-----END PRIVATE KEY-----";
+
+/// Base64url-encoded Ed25519 public key (the JWK `x` component).
+pub const ED25519_JWK_X: &str = "xMjCoPwAtNcNFrwDLMlggNGrTdN0LAd_kxjJGWg8jZU";
+
+/// The public JWK of the Ed25519 test key, under `kid`.
+pub fn ed25519_jwk(kid: &str) -> crate::jwt_bearer::jwks::Jwk {
+    crate::jwt_bearer::jwks::Jwk {
+        kty: "OKP".to_string(),
+        key_use: Some("sig".to_string()),
+        kid: Some(kid.to_string()),
+        alg: Some("EdDSA".to_string()),
+        n: None,
+        e: None,
+        crv: Some("Ed25519".to_string()),
+        x: Some(ED25519_JWK_X.to_string()),
+        y: None,
+    }
+}
+
+/// A token carrying `claims`, signed with the Ed25519 test key under `kid`.
+pub fn sign_ed25519(
+    claims: &serde_json::Value,
+    kid: &str,
+) -> String {
+    let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::EdDSA);
+    header.kid = Some(kid.to_string());
+    let key = jsonwebtoken::EncodingKey::from_ed_pem(ED25519_PRIVATE_PEM.as_bytes()).expect("Ed25519 test key");
+    jsonwebtoken::encode(&header, claims, &key).expect("signed test token")
+}

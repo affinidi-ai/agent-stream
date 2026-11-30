@@ -223,7 +223,15 @@ pub async fn create_key(
     }
 
     match store
-        .create_with_material_and_expiry(&agent_id, key_id, secret, &request.client_id, labels, "api", expires_at)
+        .create_with_material_and_expiry(
+            &agent_id,
+            key_id,
+            secret,
+            &request.client_id,
+            labels,
+            crate::api_keys::ApiKeyIssuer::new("api", crate::api_keys::API_KEY_METHOD),
+            expires_at,
+        )
         .await
     {
         Ok(created) => (StatusCode::CREATED, Json(created)).into_response(),
@@ -379,7 +387,7 @@ mod tests {
             _secret: String,
             _client_id: &str,
             _labels: Option<HashMap<String, String>>,
-            _actor: &str,
+            _issuer: crate::api_keys::ApiKeyIssuer,
             _expires_at: Option<chrono::DateTime<chrono::Utc>>,
         ) -> ApiKeyResult<ApiKeyCreated> {
             self.creates
@@ -664,7 +672,7 @@ mod tests {
                     "atgs_secret".into(),
                     "client-a",
                     None,
-                    "test",
+                    crate::api_keys::ApiKeyIssuer::new("test", crate::api_keys::API_KEY_METHOD),
                     None,
                 )
                 .await

@@ -222,6 +222,23 @@ disabled until pass-through is on and is saved only with it, as
 project attribution is on) save as `project_attribution: { enabled: true, required? }`,
 left out while off.
 
+### IDE Access Point personal keys
+
+The Access Point panel (`IdeSourcePanel` in `elements/ide/panels.tsx`) holds **Personal
+keys** (`ide-source-personal-keys-toggle`) below the OAuth metadata picker, stored on the
+`ide-source` node as `personal_keys`. While it is on, the panel shows the sign-in token's
+JWT verification strategy (`ide-source-personal-keys-strategy`, node field
+`personal_keys_strategy_id`), its accepted audiences as comma- or space-separated text
+(`ide-source-personal-keys-audiences`, `personal_keys_audiences`), the claim that names the
+developer (`ide-source-personal-keys-claim`, `personal_keys_identity_claim`, default
+`email`) and the days a key stays valid (`ide-source-personal-keys-lifetime`,
+`personal_keys_lifetime_days`, default 30, at most 90). `nodesFromIde` seeds them from
+`pipe_type.config.personal_keys`, and `readIdePersonalKeys` saves them in
+`composeIdePayload` as `personal_keys: { enabled: true, sign_in: {
+jwt_verification_strategy_id, audiences }, identity_claim, lifetime_days }`, left out while
+off. `ideSourceDefinition.validate` blocks the save while personal keys are on without
+published OAuth metadata, a strategy, an audience, a claim, or a lifetime from 1 to 90 days.
+
 ### Caller Context
 
 **Caller Context** (`pipe-caller-auth` and `ide-caller-auth`) is the source-authentication

@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use std::collections::HashMap;
 
 use super::generator::DefaultKeyGenerator;
+use super::models::{API_KEY_METHOD, ApiKeyIssuer, PERSONAL_KEY_METHOD};
 use super::{ApiKeyCreated, ApiKeyMeta, ApiKeyResult};
 
 /// Storage backend trait for API keys
@@ -32,11 +33,20 @@ pub trait ApiKeyStore: Send + Sync {
         expires_at: Option<chrono::DateTime<chrono::Utc>>,
     ) -> ApiKeyResult<ApiKeyCreated> {
         let (key_id, secret) = DefaultKeyGenerator::generate();
-        self.create_with_material_and_expiry(agent_id, key_id, secret, client_id, labels, actor, expires_at)
-            .await
+        self.create_with_material_and_expiry(
+            agent_id,
+            key_id,
+            secret,
+            client_id,
+            labels,
+            ApiKeyIssuer::new(actor, API_KEY_METHOD),
+            expires_at,
+        )
+        .await
     }
 
     /// Persist pre-generated key material after the handler authorizes its ID.
+    #[allow(clippy::too_many_arguments)]
     async fn create_with_material_and_expiry(
         &self,
         agent_id: &str,
@@ -44,9 +54,30 @@ pub trait ApiKeyStore: Send + Sync {
         secret: String,
         client_id: &str,
         labels: Option<HashMap<String, String>>,
-        actor: &str,
+        issuer: ApiKeyIssuer,
         expires_at: Option<chrono::DateTime<chrono::Utc>>,
     ) -> ApiKeyResult<ApiKeyCreated>;
+
+    /// Issue a personal key to the developer whose sign-in verified
+    /// `identity`; it authenticates as that identity until `expires_at`.
+    async fn create_personal_key(
+        &self,
+        agent_id: &str,
+        identity: &str,
+        expires_at: chrono::DateTime<chrono::Utc>,
+    ) -> ApiKeyResult<ApiKeyCreated> {
+        let (key_id, secret) = DefaultKeyGenerator::generate();
+        self.create_with_material_and_expiry(
+            agent_id,
+            key_id,
+            secret,
+            identity,
+            None,
+            ApiKeyIssuer::new(identity, PERSONAL_KEY_METHOD),
+            Some(expires_at),
+        )
+        .await
+    }
 
     /// Create a new API key that never expires (convenience wrapper).
     async fn create(

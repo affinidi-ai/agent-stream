@@ -110,7 +110,8 @@ A Surface opts in with `team_attribution` (`TeamAttributionConfig` in
 Caller identity sources ([`src/teams/caller_identity.rs`](../src/teams/caller_identity.rs)):
 `header` (`name`), `jwt_claim` (`claim`), `body_json_path` (`path`, an RFC 6901 JSON
 Pointer), `mtls` (`binding`: `email_san` or `subject_cn` of the verified client
-certificate), and `api_key` (the validated API key's name). A header or body path is set by the caller, so it is
+certificate), and `api_key` (the validated API key's name: its key id, or the developer a
+[personal key](IDE_SURFACES.md#personal-keys) was issued to). A header or body path is set by the caller, so it is
 spoofable unless a trusted proxy sets it, and is never used to auto-provision.
 
 `team_attribution` is set on the base Surface and is not Variant-overridable.

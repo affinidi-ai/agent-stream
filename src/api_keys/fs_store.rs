@@ -426,7 +426,7 @@ impl ApiKeyStore for FsApiKeyStore {
         secret: String,
         client_id: &str,
         labels: Option<HashMap<String, String>>,
-        actor: &str,
+        issuer: ApiKeyIssuer,
         expires_at: Option<DateTime<Utc>>,
     ) -> ApiKeyResult<ApiKeyCreated> {
         // Validate inputs
@@ -453,10 +453,7 @@ impl ApiKeyStore for FsApiKeyStore {
             revoked_at: None,
             last_used_at: None,
             labels: labels.unwrap_or_default(),
-            issuer: ApiKeyIssuer {
-                actor: actor.to_string(),
-                method: "api".to_string(),
-            },
+            issuer,
             rotated_from: None,
         };
 
@@ -466,7 +463,8 @@ impl ApiKeyStore for FsApiKeyStore {
             agent_id = %agent_id,
             key_id = %key_id,
             client_id = %client_id,
-            actor = %actor,
+            actor = %record.issuer.actor,
+            method = %record.issuer.method,
             "Created API key"
         );
 

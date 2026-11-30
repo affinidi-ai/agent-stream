@@ -37,6 +37,8 @@ pub struct SurfaceWorld {
     pub management_tokens: HashMap<String, String>,
     /// Each named caller's JWT, minted once so a caller keeps one identity.
     pub caller_jwts: HashMap<String, String>,
+    /// The header and value of the personal key the developer last received.
+    pub personal_key: Option<(String, String)>,
     pub terms_enabled: bool,
     pub affinidi_cache_seeded: bool,
     pub affinidi_well_available: bool,
@@ -90,6 +92,7 @@ impl SurfaceWorld {
             human_clients: HashMap::new(),
             management_tokens: HashMap::new(),
             caller_jwts: HashMap::new(),
+            personal_key: None,
             terms_enabled: false,
             affinidi_cache_seeded: false,
             affinidi_well_available: true,

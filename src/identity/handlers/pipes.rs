@@ -386,6 +386,23 @@ fn refuse_unguarded_credential_forwarding(pipe: &PipeConfig) -> Result<(), AppEr
     }
 }
 
+/// Refuse an IDE Surface that issues personal keys its caller authentication
+/// cannot take (see [`crate::pipes::personal_keys::key_front_door`]).
+fn refuse_unusable_personal_keys(pipe: &PipeConfig) -> Result<(), AppError> {
+    let PipeType::IDECatalog { config } = &pipe.pipe_type else {
+        return Ok(());
+    };
+    if config
+        .personal_keys()
+        .is_none()
+    {
+        return Ok(());
+    }
+    crate::pipes::personal_keys::key_front_door(pipe)
+        .map(|_| ())
+        .map_err(|reason| AppError::InvalidInput(format!("This IDE Surface cannot issue personal keys: {reason}")))
+}
+
 /// Refuse caller authentication that admits no caller, on the base and on
 /// every variant: a JWT bearer check with no accepted audience refuses every
 /// token.
@@ -436,6 +453,7 @@ pub async fn create_pipe(
 
     refuse_ide_vp_evidence(&pipe)?;
     refuse_unguarded_credential_forwarding(&pipe)?;
+    refuse_unusable_personal_keys(&pipe)?;
 
     // Validate an IDE Surface catalog (structural + member referential checks).
     if let PipeType::IDECatalog { config } = &pipe.pipe_type {
@@ -610,6 +628,7 @@ pub async fn update_pipe(
 
     refuse_ide_vp_evidence(&pipe)?;
     refuse_unguarded_credential_forwarding(&pipe)?;
+    refuse_unusable_personal_keys(&pipe)?;
 
     // Validate an IDE Surface catalog (structural + member referential checks).
     if let PipeType::IDECatalog { config } = &pipe.pipe_type {
@@ -1608,16 +1627,9 @@ pub async fn preview_ide_bootstrap(
         .route
         .clone()
         .unwrap_or_default();
-    let bootstrap = match config.client_auth.clone() {
-        Some(auth) => {
-            // Resolve any referenced OAuth Identifier profile so the preview
-            // shows exactly what the live bootstrap publishes.
-            let auth = crate::pipes::catalog::resolve_client_auth(auth).await;
-            let upstreams = crate::pipes::catalog::resolve_upstreams(config.synthesized_upstreams()).await;
-            Some(crate::pipes::catalog::IdeBootstrapResponse::for_client_and_upstreams(auth, upstreams))
-        }
-        None => None,
-    };
+    let bootstrap = config
+        .published_bootstrap()
+        .await;
     Ok(Json(IdeBootstrapPreview {
         published: bootstrap.is_some(),
         well_known_path: format!("{}/.well-known/agent-stream", route),
@@ -2412,6 +2424,7 @@ mod ide_catalog_validation_tests {
             client_auth: None,
             anthropic_passthrough: None,
             project_attribution: None,
+            personal_keys: None,
         }
     }
 
@@ -2586,6 +2599,47 @@ mod ide_catalog_validation_tests {
         let (_, plain) = ide_surface(Vec::new());
         assert!(refuse_unguarded_credential_forwarding(&plain).is_ok(), "nothing to check without forwarding");
         assert!(refuse_unguarded_credential_forwarding(&llm_pipe("member")).is_ok());
+    }
+
+    #[test]
+    fn personal_keys_need_this_surfaces_managed_keys_in_a_header() {
+        let surface = |enabled: bool, source_auth: Option<serde_json::Value>| {
+            let (_, mut ide) = ide_surface(Vec::new());
+            if let PipeType::IDECatalog { config } = &mut ide.pipe_type {
+                config.personal_keys = Some(Box::new(crate::pipes::catalog::PersonalKeysConfig {
+                    enabled,
+                    sign_in: crate::jwt_bearer::models::JwtBearerAuthConfig {
+                        jwt_verification_strategy_id: "entra".to_string(),
+                        audiences: vec!["api://agent-stream".to_string()],
+                        ..Default::default()
+                    },
+                    identity_claim: "email".to_string(),
+                    lifetime_days: 30,
+                }));
+            }
+            ide.source_auth = source_auth.map(|auth| serde_json::from_value(auth).expect("a source auth config"));
+            ide
+        };
+        let (_, ide) = ide_surface(Vec::new());
+        let managed_keys = |agent_id: &str| {
+            serde_json::json!({
+                "type": "api_key_provider",
+                "extraction": { "source": "http_header", "field": "X-Agent-Stream-Key" },
+                "agent_id": agent_id
+            })
+        };
+        let refused = |pipe: &PipeConfig, needle: &str| {
+            assert!(
+                matches!(refuse_unusable_personal_keys(pipe), Err(AppError::InvalidInput(message)) if message.contains(needle)),
+                "{needle}"
+            );
+        };
+
+        refused(&surface(true, None), "api_key_provider");
+        refused(&surface(true, Some(managed_keys("another-surface"))), "own id");
+        assert!(refuse_unusable_personal_keys(&surface(true, Some(managed_keys(&ide.id)))).is_ok());
+        assert!(refuse_unusable_personal_keys(&surface(false, None)).is_ok(), "nothing to check while off");
+        assert!(refuse_unusable_personal_keys(&llm_pipe("member")).is_ok());
     }
 
     fn owned_llm_pipe(
@@ -2806,6 +2860,7 @@ mod ide_catalog_validation_tests {
                     client_auth: None,
                     anthropic_passthrough: None,
                     project_attribution: None,
+                    personal_keys: None,
                 },
             },
         );

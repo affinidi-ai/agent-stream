@@ -13,6 +13,7 @@ import {
   IdeResponsePanel,
   IdeSourcePanel,
 } from './panels';
+import { MAX_PERSONAL_KEY_LIFETIME_DAYS, splitAudiences } from './ideNodesFromConfig';
 
 /**
  * IDE builder nodes. An IDE surface aggregates other LLM Surfaces into a
@@ -133,10 +134,72 @@ export const ideSourceDefinition: NodeDefinition = {
         ];
       }
     }
-    return [];
+    return personalKeysIssues(c, tenant.length > 0 || client.length > 0 || scopes.length > 0);
   },
   ConfigPanel: IdeSourcePanel,
 };
+
+/**
+ * What stops the Access Point issuing personal keys: they need published
+ * client sign-in, a JWT strategy and accepted audience for the sign-in token,
+ * the claim that names the developer, and a lifetime the backend accepts.
+ */
+function personalKeysIssues(
+  c: Record<string, any> | undefined,
+  inlineSignIn: boolean
+): Array<{ field: string; message: string }> {
+  if (c?.personal_keys !== true) return [];
+  const published =
+    inlineSignIn ||
+    (typeof c.client_auth_oauth_identifier_id === 'string' &&
+      c.client_auth_oauth_identifier_id.trim().length > 0);
+  if (!published) {
+    return [
+      {
+        field: 'client_auth_oauth_identifier_id',
+        message: 'Publish OAuth metadata so developers can sign in for a personal key',
+      },
+    ];
+  }
+  const strategy =
+    typeof c.personal_keys_strategy_id === 'string' ? c.personal_keys_strategy_id.trim() : '';
+  if (!strategy) {
+    return [
+      {
+        field: 'personal_keys_strategy_id',
+        message: 'Choose the JWT verification strategy that checks the sign-in token',
+      },
+    ];
+  }
+  if (splitAudiences(c.personal_keys_audiences).length === 0) {
+    return [
+      {
+        field: 'personal_keys_audiences',
+        message: 'Enter at least one accepted audience for the sign-in token',
+      },
+    ];
+  }
+  const claim =
+    typeof c.personal_keys_identity_claim === 'string' ? c.personal_keys_identity_claim.trim() : '';
+  if (!claim) {
+    return [
+      {
+        field: 'personal_keys_identity_claim',
+        message: 'Enter the sign-in token claim that names the developer',
+      },
+    ];
+  }
+  const lifetime = Number(c.personal_keys_lifetime_days);
+  if (!Number.isInteger(lifetime) || lifetime < 1 || lifetime > MAX_PERSONAL_KEY_LIFETIME_DAYS) {
+    return [
+      {
+        field: 'personal_keys_lifetime_days',
+        message: `A personal key must stay valid for 1 to ${MAX_PERSONAL_KEY_LIFETIME_DAYS} days`,
+      },
+    ];
+  }
+  return [];
+}
 
 export const ideCatalogDefinition: NodeDefinition = {
   type: 'ide-catalog',

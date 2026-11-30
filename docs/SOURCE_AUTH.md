@@ -19,7 +19,7 @@ Each method is a `SourceAuthConfig` variant
 | --- | --- | --- |
 | JWT bearer | `jwt_bearer` | An inbound bearer token against a JWT verification strategy |
 | API key | `api_key` | A key extracted from the request against a secret in the secrets store (the secret holds the valid keys, comma-separated) |
-| API key provider | `api_key_provider` | A key extracted from the request against the managed API keys issued for an `agent_id` |
+| API key provider | `api_key_provider` | A key extracted from the request against the managed API keys issued for an `agent_id`. The caller is named by the key id, or, for a [personal key](IDE_SURFACES.md#personal-keys), by the developer it was issued to |
 | mTLS | `mtls` | A TLS client certificate |
 
 One `SourceAuthMiddleware` is built at startup and serves every Surface.
