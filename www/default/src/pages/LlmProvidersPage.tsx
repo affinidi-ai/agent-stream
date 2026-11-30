@@ -8,12 +8,7 @@ import { Badge } from '../components/shared/Badge';
 import type { LlmProviderSummary } from './EditLlmProviderPage/types';
 import ProviderTable from './LlmProvidersPage/ProviderTable';
 import CustomCatalogTab from './LlmProvidersPage/CustomCatalogTab';
-import {
-  REFRESH_CONFIRM,
-  apiErrorText,
-  refreshMessage,
-  type RefreshResponse,
-} from './LlmProvidersPage/refreshMessage';
+import { ROLLBACK_CONFIRM, apiErrorText } from './LlmProvidersPage/refreshMessage';
 
 const PAGE = 'llm-providers';
 
@@ -36,10 +31,8 @@ const LlmProvidersPage: React.FC = () => {
   const [builtInFiltered, setBuiltInFiltered] = useState(0);
   const [customFiltered, setCustomFiltered] = useState(0);
 
-  const [refreshing, setRefreshing] = useState(false);
   const [rollingBack, setRollingBack] = useState(false);
   const [canRollback, setCanRollback] = useState(false);
-  const [refreshAvailable, setRefreshAvailable] = useState(false);
   const [refreshMsg, setRefreshMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
@@ -68,12 +61,10 @@ const LlmProvidersPage: React.FC = () => {
 
   const loadRefreshStatus = useCallback(async () => {
     try {
-      const res = await apiClient.get<{ available: boolean }>('/llm-providers/refresh');
-      setRefreshAvailable(res.data.available === true);
+      const res = await apiClient.get<{ rollback_available: boolean }>('/llm-providers/refresh');
+      setCanRollback(res.data.rollback_available === true);
     } catch {
-      // If availability can't be determined, hide the action rather than risk a
-      // guaranteed-to-fail click.
-      setRefreshAvailable(false);
+      setCanRollback(false);
     }
   }, []);
 
@@ -108,30 +99,12 @@ const LlmProvidersPage: React.FC = () => {
   const onBuiltInCount = useCallback((filtered: number) => setBuiltInFiltered(filtered), []);
   const onCustomCount = useCallback((filtered: number) => setCustomFiltered(filtered), []);
 
-  const handleRefresh = async () => {
-    if (!window.confirm(REFRESH_CONFIRM)) {
+  const handleRollback = async () => {
+    if (!window.confirm(ROLLBACK_CONFIRM)) {
       return;
     }
-    setRefreshing(true);
-    setRefreshMsg(null);
-    try {
-      const res = await apiClient.post<RefreshResponse>('/llm-providers/refresh');
-      setRefreshMsg({ type: 'success', text: refreshMessage(res.data) });
-      if (res.data.outcome === 'unchanged') return;
-      setCanRollback(true);
-      await loadProviders();
-    } catch (e) {
-      setRefreshMsg({
-        type: 'error',
-        text: e instanceof Error ? apiErrorText(e.message) : 'Refresh failed',
-      });
-    } finally {
-      setRefreshing(false);
-    }
-  };
-
-  const handleRollback = async () => {
     setRollingBack(true);
+    setRefreshMsg(null);
     try {
       const res = await apiClient.post<{ providers: number }>('/llm-providers/refresh/rollback');
       setRefreshMsg({
@@ -192,18 +165,18 @@ const LlmProvidersPage: React.FC = () => {
                   ariaLabel={`${builtInFiltered}${filterActive ? ` of ${providers.length}` : ''} built-in providers`}
                 />
               </h6>
-              {refreshAvailable && (
+              {canRollback && (
                 <AppButton
-                  variant="outline-primary"
+                  variant="outline-secondary"
                   size="sm"
-                  onClick={handleRefresh}
-                  loading={refreshing}
-                  loadingLabel="Refreshing…"
-                  iconStart={<i className="fas fa-rotate me-1" aria-hidden="true" />}
-                  data-testid="llm-refresh-builtin"
-                  title="Download the latest published built-in model catalog and reload"
+                  onClick={handleRollback}
+                  loading={rollingBack}
+                  loadingLabel="Restoring…"
+                  iconStart={<i className="fas fa-rotate-left me-1" aria-hidden="true" />}
+                  data-testid="llm-refresh-rollback"
+                  title="Restore the built-in model list from before the last update"
                 >
-                  Refresh Builtin Models
+                  Restore previous model list
                 </AppButton>
               )}
             </div>
@@ -219,25 +192,12 @@ const LlmProvidersPage: React.FC = () => {
                     ></i>
                     {refreshMsg.text}
                   </span>
-                  <span className="d-flex align-items-center gap-2">
-                    {canRollback && (
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-outline-secondary"
-                        onClick={handleRollback}
-                        disabled={rollingBack}
-                        data-testid="llm-refresh-rollback"
-                      >
-                        {rollingBack ? 'Restoring…' : 'Undo (restore previous)'}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="btn-close"
-                      aria-label="Dismiss"
-                      onClick={() => setRefreshMsg(null)}
-                    ></button>
-                  </span>
+                  <button
+                    type="button"
+                    className="btn-close"
+                    aria-label="Dismiss"
+                    onClick={() => setRefreshMsg(null)}
+                  ></button>
                 </div>
               )}
 

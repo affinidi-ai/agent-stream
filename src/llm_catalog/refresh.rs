@@ -1,4 +1,4 @@
-//! "Refresh Builtin Models": install a published built-in catalog.
+//! Install a published built-in catalog.
 //!
 //! `llm_catalog.refresh_url` names a small manifest. It carries a publication
 //! sequence that never goes backwards, a `version_id` used once, and the URL,

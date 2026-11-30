@@ -76,7 +76,15 @@ changes:
       description: >-
         POST /api/v1/llm-providers now refuses an enum_value a built-in provider already uses in any
         case, so two providers whose ids differ only in case can no longer be created.
-  removed: []
+  removed:
+    - timestamp: '2026-11-30T12:00:00.000Z'
+      title: Remove Refresh Builtin Models from the Models page
+      description: >-
+        A newer model list is now installed only from the Update model list button on its
+        notification, so every install starts from a check that found a newer publication. The Models
+        page keeps rollback as a Restore previous model list button on the Built In tab, shown while a
+        backup exists and confirmed before it runs. GET /api/v1/llm-providers/refresh now also answers
+        rollback_available.
   security:
     - timestamp: '2026-11-19T05:41:50.000Z'
       title: Stop a refreshed catalog from redirecting provider API keys

@@ -168,12 +168,15 @@ space (100.64/10) or the benchmarking range (198.18/15), fails every request unt
 
 A refresh installs a catalog only when a user asks for it. A daily
 [update check](#update-check) tells the holders of `llm_catalog.edit` when a
-newer publication is waiting; it never installs one.
+newer publication is waiting; it never installs one. In the dashboard, the
+**Update model list** button on that notification is the only way to run a
+refresh; the **Models** page has no refresh button.
 
 - `llm_catalog.refresh_url` in `agent-stream.json` names a published catalog
   manifest. Absent or blank, the action is unavailable and
-  `GET /api/v1/llm-providers/refresh` reports so, letting the dashboard hide
-  the button.
+  `GET /api/v1/llm-providers/refresh` answers `available: false`. The same
+  call answers `rollback_available`, which is `true` while `llm.json.bak`
+  exists.
 - The URL is validated at startup (`LlmCatalogConfig::validate` in
   [`src/config/network.rs`](../src/config/network.rs)): it must be absolute,
   carry no credentials, use https and point at a public host. A plain http or
@@ -347,7 +350,9 @@ newer publication is waiting; it never installs one.
   `ETag`, so the next refresh downloads and installs the accepted publication
   again instead of reporting `unchanged`. It does so whether or not
   `refresh_url` is set. If the record cannot be read or updated, the rollback
-  fails and the catalog stays as it was.
+  fails and the catalog stays as it was. The **Models** page shows
+  **Restore previous model list** on its Built In tab while
+  `rollback_available` is `true`, and asks for confirmation first.
 - `POST /api/v1/llm-providers/refresh/reset` with
   `{"publication_sequence": N}` recovers an appliance that a wrong or hostile
   publication pinned to a high sequence. N must be positive and lower than
@@ -427,7 +432,7 @@ and the dashboard shows the **Models** page only to holders of
 | `PUT`, `DELETE /api/v1/llm-providers/{enum_value}` | Change or remove one | `llm_catalog.edit` |
 | `GET /api/v1/llm-providers/custom` | The raw custom document and its parsed providers | `llm_catalog.edit` |
 | `PUT /api/v1/llm-providers/custom` | Replace the custom document | `llm_catalog.edit` |
-| `GET /api/v1/llm-providers/refresh` | Whether refresh is configured | `llm_catalog.edit` |
+| `GET /api/v1/llm-providers/refresh` | Whether refresh is configured and a backup can be restored | `llm_catalog.edit` |
 | `POST /api/v1/llm-providers/refresh` | Refresh from `refresh_url` | `llm_catalog.edit` |
 | `POST /api/v1/llm-providers/refresh/rollback` | Restore the backup | `llm_catalog.edit` |
 | `POST /api/v1/llm-providers/refresh/reset` | Lower the accepted publication sequence | `llm_catalog.edit` |

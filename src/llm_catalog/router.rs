@@ -14,8 +14,8 @@ use crate::rbac::Feature;
 
 /// Create the LLM provider catalog API router.
 ///
-/// `refresh_url` is the published catalog manifest for the "Refresh Builtin
-/// Models" flow (`llm_catalog.refresh_url` in agent-stream.json); `None`
+/// `refresh_url` is the published catalog manifest the refresh installs
+/// (`llm_catalog.refresh_url` in agent-stream.json); `None`
 /// disables that action. `allow_insecure_source` (`llm_catalog.allow_insecure_source`)
 /// lets the downloads reach a plain http or private-network mirror. With
 /// `notifications`, a refresh that accepts a publication marks its update

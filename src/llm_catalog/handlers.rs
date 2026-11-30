@@ -24,8 +24,8 @@ use crate::integrations::FileSystemNotificationStore;
 #[derive(Clone)]
 pub struct LlmCatalogState {
     pub catalog: Arc<LlmProviderCatalog>,
-    /// Refresh from the manifest at `llm_catalog.refresh_url` for the "Refresh
-    /// Builtin Models" flow. `None` disables the refresh action.
+    /// Refresh from the manifest at `llm_catalog.refresh_url`, run from a
+    /// model list update notification. `None` disables the refresh action.
     pub(crate) refresher: Option<Arc<CatalogRefresher>>,
     pub(crate) users: Arc<PasskeyStorage>,
     /// Where model list update notifications are marked read once a refresh
@@ -209,11 +209,18 @@ pub async fn put_custom(
 
 /// GET /api/v1/llm-providers/refresh
 ///
-/// Report whether the "Refresh Builtin Models" action is configured (a non-empty
-/// `llm_catalog.refresh_url`), so the dashboard only shows the button when a
-/// click can succeed.
+/// Report whether a refresh is configured (a non-empty `llm_catalog.refresh_url`)
+/// and whether `llm.json.bak` exists, so the dashboard shows the rollback
+/// action only when a click can succeed.
 pub async fn refresh_status(State(state): State<LlmCatalogState>) -> impl IntoResponse {
-    (StatusCode::OK, Json(serde_json::json!({ "available": state.refresher.is_some() }))).into_response()
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "available": state.refresher.is_some(),
+            "rollback_available": state.catalog.has_backup(),
+        })),
+    )
+        .into_response()
 }
 
 /// POST /api/v1/llm-providers/refresh

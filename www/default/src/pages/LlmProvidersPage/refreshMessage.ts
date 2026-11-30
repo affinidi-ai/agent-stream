@@ -21,6 +21,11 @@ export const REFRESH_CONFIRM =
   'Keep your own models and prices on the Custom tab. ' +
   'You can roll back to the previous list from the Models page.';
 
+export const ROLLBACK_CONFIRM =
+  'Restore the previous built-in model list?\n\n' +
+  'Models, endpoints and prices of built-in providers go back to what they were before the last update. ' +
+  'Custom models are not changed.';
+
 export const apiErrorText = (message: string): string => {
   const dash = message.indexOf(' - ');
   const tail = dash >= 0 ? message.slice(dash + 3) : message;

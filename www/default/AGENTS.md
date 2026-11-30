@@ -332,9 +332,12 @@ and its sidebar entry need `llm_catalog.edit`.
 An `llm_catalog_update` notification, read or unread, shows **Update model list**
 (`notification-update-model-list-button`) in its modal to holders of `llm_catalog.edit`. It
 confirms with `REFRESH_CONFIRM`, calls `POST /llm-providers/refresh`, shows `refreshMessage`
-and marks the notification read. The confirm text, result message and error parsing
-(`apiErrorText`) live in `src/pages/LlmProvidersPage/refreshMessage.ts`, shared with the
-Models page.
+and marks the notification read. This button is the only way to install a model list; the
+Models page has no refresh button. The Models page's Built In tab shows **Restore previous
+model list** (`llm-refresh-rollback`) while `GET /llm-providers/refresh` answers
+`rollback_available: true`; it confirms with `ROLLBACK_CONFIRM`, then calls
+`POST /llm-providers/refresh/rollback`. The confirm texts, result message and error parsing
+(`apiErrorText`) live in `src/pages/LlmProvidersPage/refreshMessage.ts`.
 
 ## Monitoring pages
 
