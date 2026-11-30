@@ -83,7 +83,7 @@ pub fn provider_call_span(
         .map(str::to_string)
         .or_else(super::request_context::trace_id)
     {
-        span.record("trace_id", trace_id);
+        span.record("trace_id", tracing::field::display(trace_id));
     }
     span
 }
