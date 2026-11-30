@@ -14,4 +14,4 @@ changes:
   breaking:
     - timestamp: '2026-11-27T15:01:33.000Z'
       title: Refuse SAML sign-in when no role is mapped and default_role is unset
-      description: 'With `auth_mode = "saml"`, a person whose role attribute has no `role_mapping` entry, or who sends no role attribute, used to sign in as `user`. They now get a `403` page and no session, and the log records the reason `saml_role_unmapped`. The primary administrator and the first user are never refused. To keep the earlier behaviour add `"default_role": "user"` to saml.json before taking this release.'
+      description: 'With `auth_mode = "saml"`, a person whose role attribute has no `role_mapping` entry, or who sends no role attribute, used to sign in as `user`. They now get a `403` page and no session, and the log records the reason `saml_role_unmapped`. A returning user is also set to `user` and has their dashboard sessions ended, so no earlier role stays usable. The primary administrator and the first user are never refused. To keep the earlier behaviour add `"default_role": "user"` to saml.json before taking this release.'

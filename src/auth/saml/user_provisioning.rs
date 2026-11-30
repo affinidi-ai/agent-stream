@@ -35,7 +35,8 @@ pub struct RoleUnmapped {
 /// the asserted username the SAML user ID is used instead, and only when that
 /// is held too is the sign-in refused with [`UsernameTaken`]. A user with no
 /// mapped role and no `default_role` is refused with [`RoleUnmapped`], except
-/// the primary administrator and the very first user.
+/// the primary administrator and the very first user; an existing user so
+/// refused is set to `user` first.
 pub async fn provision_user_from_saml(
     storage: &PasskeyStorage,
     attributes: &SamlAttributes,
@@ -54,9 +55,7 @@ pub async fn provision_user_from_saml(
         .or_else(|| get("NameID"))
         .context("User ID not found in SAML attributes")?;
 
-    let username = get(&mapping.username)
-        .or_else(|| get(&mapping.email))
-        .context("Username not found in SAML attributes")?;
+    let asserted_username = get(&mapping.username).or_else(|| get(&mapping.email));
 
     let email = get(&mapping.email).map(str::to_string);
     let first_name = get(&mapping.first_name).map(str::to_string);
@@ -80,6 +79,15 @@ pub async fn provision_user_from_saml(
         if user.status != UserStatus::Approved {
             return Err(anyhow::Error::new(UserNotApproved));
         }
+        if !user.is_primary && role.is_none() {
+            user.role = UserRole::User;
+            user.updated_at = chrono::Utc::now();
+            storage
+                .save_user(&user)
+                .await?;
+            return Err(role_unmapped(&user.user_id, Some(user.user_id.clone())));
+        }
+        let username = asserted_username.context("Username not found in SAML attributes")?;
         let username = if user.username == username {
             username.to_string()
         } else {
@@ -96,7 +104,7 @@ pub async fn provision_user_from_saml(
         user.role = if user.is_primary {
             UserRole::Administrator
         } else {
-            role.ok_or_else(|| role_unmapped(&user.user_id, Some(user.user_id.clone())))?
+            role.unwrap_or_default()
         };
         user.updated_at = chrono::Utc::now();
         user.last_logged_in = Some(chrono::Utc::now());
@@ -104,6 +112,7 @@ pub async fn provision_user_from_saml(
         user
     } else {
         // Create new user (Just-In-Time provisioning)
+        let username = asserted_username.context("Username not found in SAML attributes")?;
         let username = resolve_username(storage, username, user_id_attr, None).await?;
         info!("Creating new SAML user: {}", username);
 
@@ -714,18 +723,115 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_returning_user_who_loses_every_mapped_role_is_refused_and_keeps_the_stored_role() {
-        let temp = tempfile::tempdir().unwrap();
-        let storage = storage(&temp).await;
-        let config = config_mapping(&[("ops", "poweruser")]);
-        provision_user_from_saml(&storage, &attributes("primary"), &config, "")
+    async fn promoted_bob(
+        storage: &PasskeyStorage,
+        config: &SamlConfig,
+    ) -> UserData {
+        provision_user_from_saml(storage, &attributes("primary"), config, "")
             .await
             .unwrap();
-        let bob = provision_user_from_saml(&storage, &attributes_with_role("bob", "ops"), &config, "")
+        let bob = provision_user_from_saml(storage, &attributes_with_role("bob", "ops"), config, "")
             .await
             .unwrap();
         assert_eq!(bob.role, UserRole::PowerUser);
+        bob
+    }
+
+    fn assert_refused_as_unmapped(
+        refused: &anyhow::Error,
+        user_id: &str,
+    ) {
+        let unmapped = refused
+            .downcast_ref::<RoleUnmapped>()
+            .unwrap_or_else(|| panic!("{refused:?}"));
+        assert_eq!(
+            unmapped
+                .existing_user_id
+                .as_deref(),
+            Some(user_id)
+        );
+    }
+
+    async fn stored_role(
+        storage: &PasskeyStorage,
+        saml_id: &str,
+    ) -> UserRole {
+        storage
+            .load_user_by_saml_id(saml_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .role
+    }
+
+    #[tokio::test]
+    async fn a_returning_user_who_loses_every_mapped_role_is_refused_and_set_to_user() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = storage(&temp).await;
+        let config = config_mapping(&[("ops", "poweruser")]);
+        let bob = promoted_bob(&storage, &config).await;
+
+        let refused = provision_user_from_saml(&storage, &attributes_with_role("bob", "other"), &config, "")
+            .await
+            .unwrap_err();
+
+        assert_refused_as_unmapped(&refused, &bob.user_id);
+        assert_eq!(stored_role(&storage, "bob").await, UserRole::User);
+    }
+
+    #[tokio::test]
+    async fn an_unmapped_returning_user_is_refused_even_when_their_username_is_now_held() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = storage(&temp).await;
+        let config = config_mapping(&[("ops", "poweruser")]);
+        let bob = promoted_bob(&storage, &config).await;
+        let mut taken = attributes_named("bob", "primary");
+        taken.values = attributes_with_role("bob", "other").values;
+
+        let refused = provision_user_from_saml(&storage, &taken, &config, "")
+            .await
+            .unwrap_err();
+
+        assert_refused_as_unmapped(&refused, &bob.user_id);
+        assert_eq!(stored_role(&storage, "bob").await, UserRole::User);
+    }
+
+    #[tokio::test]
+    async fn an_unmapped_returning_user_with_no_username_is_refused_as_unmapped() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = storage(&temp).await;
+        let config = config_mapping(&[("ops", "poweruser")]);
+        let bob = promoted_bob(&storage, &config).await;
+        let mut nameless = attributes_with_role("bob", "other");
+        nameless
+            .identity
+            .remove("username");
+
+        let refused = provision_user_from_saml(&storage, &nameless, &config, "")
+            .await
+            .unwrap_err();
+
+        assert_refused_as_unmapped(&refused, &bob.user_id);
+        assert_eq!(stored_role(&storage, "bob").await, UserRole::User);
+    }
+
+    #[tokio::test]
+    async fn a_disabled_user_with_no_mapped_role_is_refused_as_not_approved_and_keeps_their_role() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = storage(&temp).await;
+        let config = config_mapping(&[("ops", "poweruser")]);
+        let bob = promoted_bob(&storage, &config).await;
+        storage
+            .update_user(
+                &bob.user_id,
+                None,
+                Some(UserStatus::Disabled),
+                crate::auth::storage::ProfileChanges::default(),
+                false,
+                &crate::config::LimitsConfig::default(),
+            )
+            .await
+            .unwrap();
 
         let refused = provision_user_from_saml(&storage, &attributes_with_role("bob", "other"), &config, "")
             .await
@@ -733,16 +839,11 @@ mod tests {
 
         assert!(
             refused
-                .downcast_ref::<RoleUnmapped>()
+                .downcast_ref::<UserNotApproved>()
                 .is_some(),
             "{refused:?}"
         );
-        let stored = storage
-            .load_user_by_saml_id("bob")
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(stored.role, UserRole::PowerUser);
+        assert_eq!(stored_role(&storage, "bob").await, UserRole::PowerUser);
     }
 
     #[tokio::test]
