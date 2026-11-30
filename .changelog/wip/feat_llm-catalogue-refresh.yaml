@@ -16,6 +16,17 @@ changes:
         llm_catalog_refresh.json by hand. Every version_id already seen stays refused, so the reset
         cannot install an earlier publication again. Every attempt, refused or not, is logged as a
         security_audit event llm_catalog_sequence_reset with the caller.
+    - timestamp: '2026-11-30T09:00:00.000Z'
+      title: ⭐ Notify model catalog editors when a newer model list is published
+      description: >-
+        When llm_catalog.refresh_url is set, the Active instance checks the manifest a few minutes
+        after startup and then daily, with a random delay, without downloading the catalog. While a
+        newer valid publication is waiting, every approved user whose role holds llm_catalog.edit gets
+        one notification for it, including users who gain the permission or delete theirs later. The
+        notification's Update model list button confirms, then runs the existing refresh; an accepted
+        publication marks older update notifications read for everyone. Checks are counted in
+        agent_stream_llm_catalog_check_total by result, and agent_stream_llm_catalog_available_sequence
+        reports the newest sequence on the source.
   changed:
     - timestamp: '2026-11-19T05:41:50.000Z'
       title: Refresh only models, endpoints and prices of built-in providers

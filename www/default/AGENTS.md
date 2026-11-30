@@ -329,6 +329,13 @@ blocked only, never) and saves exactly the values the backend writes (`true`, `"
 `upstream_pricing` round-trips through the form unedited. The Models page (`/llm-providers`)
 and its sidebar entry need `llm_catalog.edit`.
 
+An `llm_catalog_update` notification, read or unread, shows **Update model list**
+(`notification-update-model-list-button`) in its modal to holders of `llm_catalog.edit`. It
+confirms with `REFRESH_CONFIRM`, calls `POST /llm-providers/refresh`, shows `refreshMessage`
+and marks the notification read. The confirm text, result message and error parsing
+(`apiErrorText`) live in `src/pages/LlmProvidersPage/refreshMessage.ts`, shared with the
+Models page.
+
 ## Monitoring pages
 
 - **Governance Records** (`src/pages/GovernanceRecordsPage/`, route `/governance`, sidebar

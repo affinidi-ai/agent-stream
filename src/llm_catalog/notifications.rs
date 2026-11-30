@@ -92,7 +92,6 @@ async fn catalog_editors(
 /// Give a notification for `pending` to every holder of `llm_catalog.edit`
 /// who has none for its sequence, read or unread. A deleted one counts as
 /// none, so it is created again. Returns how many were created.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn ensure_update_notifications(
     store: &dyn NotificationStore,
     users: &PasskeyStorage,
@@ -145,19 +144,19 @@ pub(crate) async fn mark_update_notifications_read(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::auth::storage::UserData;
     use crate::auth::types::UserRole;
     use crate::integrations::FileSystemNotificationStore;
 
-    struct Fixture {
-        users: PasskeyStorage,
-        store: FileSystemNotificationStore,
-        _temp: tempfile::TempDir,
+    pub(in crate::llm_catalog) struct Fixture {
+        pub users: PasskeyStorage,
+        pub store: FileSystemNotificationStore,
+        pub _temp: tempfile::TempDir,
     }
 
-    async fn fixture() -> Fixture {
+    pub(in crate::llm_catalog) async fn fixture() -> Fixture {
         let temp = tempfile::tempdir().unwrap();
         let path = |name: &str| {
             temp.path()
@@ -174,7 +173,7 @@ mod tests {
         Fixture { users, store, _temp: temp }
     }
 
-    async fn add_user(
+    pub(in crate::llm_catalog) async fn add_user(
         users: &PasskeyStorage,
         user_id: &str,
         role: UserRole,

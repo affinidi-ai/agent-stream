@@ -1,4 +1,15 @@
-import { refreshMessage } from '../refreshMessage';
+import { apiErrorText, refreshMessage } from '../refreshMessage';
+
+describe('apiErrorText', () => {
+  it('takes the error field from a JSON body after the status', () => {
+    expect(apiErrorText('Request failed 409 - {"error":"Refused."}')).toBe('Refused.');
+  });
+
+  it('keeps a body that is not JSON', () => {
+    expect(apiErrorText('Request failed 502 - Bad Gateway')).toBe('Bad Gateway');
+    expect(apiErrorText('Network Error')).toBe('Network Error');
+  });
+});
 
 describe('refreshMessage', () => {
   it('reports an installed publication with its provider counts', () => {

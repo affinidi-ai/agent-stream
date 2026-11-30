@@ -3721,6 +3721,17 @@ pub async fn run_axum_proxy(
                     .llm_catalog
                     .as_ref()
                     .is_some_and(|c| c.allow_insecure_source);
+                if let Some(ref notif_store) = notification_store
+                    && crate::llm_catalog::spawn_update_check(
+                        catalog.clone(),
+                        catalog_refresh_url.clone(),
+                        allow_insecure_source,
+                        notif_store.clone(),
+                        &vault_rbac_guard,
+                    )
+                {
+                    info!("✓ Model list update check started");
+                }
                 router = router.merge(crate::llm_catalog::router::create_llm_providers_router(
                     catalog.clone(),
                     catalog_refresh_url,

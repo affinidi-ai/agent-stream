@@ -261,7 +261,6 @@ impl CatalogRefresher {
     /// refresh would accept that is newer than the accepted one. Never
     /// downloads the catalog or changes `llm.json`. Waits for a running
     /// refresh.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) async fn check_for_update(
         &self,
         catalog: &LlmProviderCatalog,

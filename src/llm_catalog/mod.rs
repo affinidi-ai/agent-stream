@@ -12,8 +12,10 @@ mod notifications;
 mod refresh;
 pub mod router;
 pub mod store;
+mod update_check;
 
 pub use store::{LlmProviderCatalog, retain_enabled_models};
+pub use update_check::spawn_update_check;
 
 use std::sync::{Arc, OnceLock};
 

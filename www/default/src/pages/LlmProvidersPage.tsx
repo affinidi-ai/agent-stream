@@ -8,24 +8,17 @@ import { Badge } from '../components/shared/Badge';
 import type { LlmProviderSummary } from './EditLlmProviderPage/types';
 import ProviderTable from './LlmProvidersPage/ProviderTable';
 import CustomCatalogTab from './LlmProvidersPage/CustomCatalogTab';
-import { refreshMessage, type RefreshResponse } from './LlmProvidersPage/refreshMessage';
+import {
+  REFRESH_CONFIRM,
+  apiErrorText,
+  refreshMessage,
+  type RefreshResponse,
+} from './LlmProvidersPage/refreshMessage';
 
 const PAGE = 'llm-providers';
 
 type TabKey = 'built-in' | 'custom' | 'json';
 const VALID_TABS: TabKey[] = ['built-in', 'custom', 'json'];
-
-const extractError = (message: string): string => {
-  const dash = message.indexOf(' - ');
-  const tail = dash >= 0 ? message.slice(dash + 3) : message;
-  try {
-    const parsed = JSON.parse(tail);
-    if (parsed && typeof parsed.error === 'string') return parsed.error;
-  } catch {
-    /* not JSON — fall through */
-  }
-  return tail || message;
-};
 
 const LlmProvidersPage: React.FC = () => {
   const navigate = useNavigate();
@@ -116,14 +109,7 @@ const LlmProvidersPage: React.FC = () => {
   const onCustomCount = useCallback((filtered: number) => setCustomFiltered(filtered), []);
 
   const handleRefresh = async () => {
-    if (
-      !window.confirm(
-        'Refresh the built-in models from the published catalog?\n\n' +
-          'Models, endpoints and prices of built-in providers are replaced, including changes you made to them. ' +
-          'Base URLs and API key settings stay as they are. New providers are added disabled. ' +
-          'Keep your own models and prices on the Custom tab.'
-      )
-    ) {
+    if (!window.confirm(REFRESH_CONFIRM)) {
       return;
     }
     setRefreshing(true);
@@ -137,7 +123,7 @@ const LlmProvidersPage: React.FC = () => {
     } catch (e) {
       setRefreshMsg({
         type: 'error',
-        text: e instanceof Error ? extractError(e.message) : 'Refresh failed',
+        text: e instanceof Error ? apiErrorText(e.message) : 'Refresh failed',
       });
     } finally {
       setRefreshing(false);
@@ -157,7 +143,7 @@ const LlmProvidersPage: React.FC = () => {
     } catch (e) {
       setRefreshMsg({
         type: 'error',
-        text: e instanceof Error ? extractError(e.message) : 'Rollback failed',
+        text: e instanceof Error ? apiErrorText(e.message) : 'Rollback failed',
       });
     } finally {
       setRollingBack(false);

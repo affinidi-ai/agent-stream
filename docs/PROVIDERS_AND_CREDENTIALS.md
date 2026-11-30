@@ -166,7 +166,9 @@ space (100.64/10) or the benchmarking range (198.18/15), fails every request unt
 
 ### Refreshing the built-in catalog
 
-Refresh is on demand only; nothing polls for a new catalog.
+A refresh installs a catalog only when a user asks for it. A daily
+[update check](#update-check) tells the holders of `llm_catalog.edit` when a
+newer publication is waiting; it never installs one.
 
 - `llm_catalog.refresh_url` in `agent-stream.json` names a published catalog
   manifest. Absent or blank, the action is unavailable and
@@ -358,6 +360,53 @@ Refresh is on demand only; nothing polls for a new catalog.
   was accepted, `400` for an N out of range. Every attempt, refused or not,
   is logged as a `security_audit` event `llm_catalog_sequence_reset` with
   the caller ([OBSERVABILITY.md](OBSERVABILITY.md)).
+
+### Update check
+
+When `llm_catalog.refresh_url` is set and the notification store is
+available, a background task
+([`src/llm_catalog/update_check.rs`](../src/llm_catalog/update_check.rs))
+checks the manifest a few minutes after startup, then every 24 hours. Each
+wait adds a random delay of up to an hour (two minutes for the first check),
+so appliances do not reach the source at the same moment. The interval is
+fixed; there is no setting for it. Only the Active instance checks; a
+Standby looks again every five minutes whether it has become Active.
+
+- The check downloads the manifest only, never the catalog, with the same
+  transport rules and manifest checks as a refresh. It sends its own `ETag`
+  as `If-None-Match`, kept apart from the refresh's, so a check never makes a
+  refresh skip its download.
+- A valid publication the refresh would accept that is newer than the
+  accepted one, or the first, is recorded as pending in
+  `llm_catalog_refresh.json`. An older, changed or reused publication is
+  refused and logged at `warn`, as by a refresh. After a rollback the
+  accepted sequence is unchanged, so the publication rolled back from is not
+  reported again.
+- While a publication is pending, each check gives a notification to every
+  approved user whose role holds `llm_catalog.edit` under the RBAC
+  configuration and who has no notification for that sequence, read or
+  unread. A user who gains the permission later, or who deleted the
+  notification, gets one on the next check; a user who has one gets no
+  second. The notification has type `system` and metadata `action`
+  (`llm_catalog_update`), `version` (trimmed, control characters removed, at
+  most 64 characters), `publication_sequence` and `published_at`; no URL or
+  hash from the manifest.
+- The notification's **Update model list** button asks for confirmation,
+  then calls `POST /api/v1/llm-providers/refresh`, which reads the manifest
+  again and installs whatever publication is current. When a refresh answers
+  `updated` or `unchanged`, the pending publication is cleared and every
+  unread update notification at or below the accepted sequence is marked
+  read for every user.
+- A failed check leaves the catalog and the pending publication as they
+  were and is retried on the next check. Each check counts in
+  `agent_stream_llm_catalog_check_total` by `result` (`update_available`,
+  `up_to_date`, `not_modified`, `transport_failure`, `validation_failure`,
+  `rollback_rejection`, `storage_failure`). `update_available` counts every
+  check that finds a pending publication, whether or not it creates a
+  notification. `agent_stream_llm_catalog_available_sequence` is the newest
+  sequence the source served; compare it with
+  `agent_stream_llm_catalog_publication_sequence` to find appliances that
+  are behind.
 
 ### Routes and permissions
 
