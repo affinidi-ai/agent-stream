@@ -85,7 +85,7 @@ pub async fn provision_user_from_saml(
             storage
                 .save_user(&user)
                 .await?;
-            return Err(role_unmapped(&user.user_id, Some(user.user_id.clone())));
+            return Err(role_unmapped(Some(user.user_id.clone())));
         }
         let username = asserted_username.context("Username not found in SAML attributes")?;
         let username = if user.username == username {
@@ -112,15 +112,19 @@ pub async fn provision_user_from_saml(
         user
     } else {
         // Create new user (Just-In-Time provisioning)
-        let username = asserted_username.context("Username not found in SAML attributes")?;
-        let username = resolve_username(storage, username, user_id_attr, None).await?;
-        info!("Creating new SAML user: {}", username);
+        let asserted = asserted_username.context("Username not found in SAML attributes")?;
 
         // Check if this is the first user (should be admin)
         let is_first_user = storage
             .list_users()
             .await?
             .is_empty();
+
+        let final_role = if is_first_user {
+            UserRole::Administrator
+        } else {
+            role.ok_or_else(|| role_unmapped(None))?
+        };
 
         // Enforce the appliance user limit for JIT-provisioned users. The first
         // user always bootstraps admin access regardless of the configured cap.
@@ -132,11 +136,8 @@ pub async fn provision_user_from_saml(
                 .check_can_add("users", user_count)
                 .map_err(anyhow::Error::new)?;
         }
-        let final_role = if is_first_user {
-            UserRole::Administrator
-        } else {
-            role.ok_or_else(|| role_unmapped(user_id_attr, None))?
-        };
+        let username = resolve_username(storage, asserted, user_id_attr, None).await?;
+        info!("Creating new SAML user: {}", username);
         let status = UserStatus::Approved; // SAML users auto-approved (including first user)
 
         let now = chrono::Utc::now();
@@ -238,11 +239,14 @@ fn name_once_granting_a_role(saml_role: &str) -> Option<UserRole> {
     }
 }
 
-fn role_unmapped(
-    user: &str,
-    existing_user_id: Option<String>,
-) -> anyhow::Error {
-    warn!(reason = "saml_role_unmapped", user, "SAML sign-in refused: no value of the role attribute is mapped");
+fn role_unmapped(existing_user_id: Option<String>) -> anyhow::Error {
+    warn!(
+        reason = "saml_role_unmapped",
+        user_id = existing_user_id
+            .as_deref()
+            .unwrap_or("-"),
+        "SAML sign-in refused: no value of the role attribute is mapped"
+    );
     anyhow::Error::new(RoleUnmapped { existing_user_id })
 }
 

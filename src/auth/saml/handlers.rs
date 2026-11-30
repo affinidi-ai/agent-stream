@@ -142,20 +142,7 @@ pub async fn saml_acs(
         Ok(user) => user,
         Err(e) => {
             error!("Failed to provision user from SAML: {}", e);
-            if let Some(user_id) = e
-                .downcast_ref::<RoleUnmapped>()
-                .and_then(|unmapped| {
-                    unmapped
-                        .existing_user_id
-                        .as_deref()
-                })
-            {
-                let ended = saml_state
-                    .session_manager
-                    .remove_sessions_for_user(user_id)
-                    .await;
-                info!(user_id, ended, "Ended the sessions of a user whose SAML sign-in has no mapped role");
-            }
+            end_sessions_of_unmapped_user(&saml_state.session_manager, &e).await;
             return match provisioning_refusal(&e) {
                 Some(response) => Ok(response),
                 None => Err(StatusCode::INTERNAL_SERVER_ERROR.into()),
@@ -339,6 +326,27 @@ pub async fn saml_logout_generic(
     (response_headers, StatusCode::OK).into_response()
 }
 
+/// End the dashboard sessions of an existing user whose sign-in was refused for having no mapped role.
+async fn end_sessions_of_unmapped_user(
+    session_manager: &SessionManager,
+    error: &anyhow::Error,
+) {
+    let Some(user_id) = error
+        .downcast_ref::<RoleUnmapped>()
+        .and_then(|unmapped| {
+            unmapped
+                .existing_user_id
+                .as_deref()
+        })
+    else {
+        return;
+    };
+    let ended = session_manager
+        .remove_sessions_for_user(user_id)
+        .await;
+    info!(user_id, ended, "Ended the sessions of a user whose SAML sign-in has no mapped role");
+}
+
 /// The readable page (403, no session cookie) that answers a sign-in refused
 /// while provisioning, since the browser lands here straight from the IdP. An
 /// unexpected failure has none.
@@ -383,6 +391,56 @@ mod tests {
                     .is_none()
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_refused_returning_user_loses_their_sessions_and_others_keep_theirs() {
+        let sessions = SessionManager::new();
+        let refused = sessions
+            .create_session("bob".into(), "user-b".into())
+            .await;
+        let other = sessions
+            .create_session("carol".into(), "user-c".into())
+            .await;
+
+        end_sessions_of_unmapped_user(
+            &sessions,
+            &anyhow::Error::new(RoleUnmapped {
+                existing_user_id: Some("user-b".into()),
+            }),
+        )
+        .await;
+
+        assert!(
+            sessions
+                .validate_session(&refused)
+                .await
+                .is_none()
+        );
+        assert!(
+            sessions
+                .validate_session(&other)
+                .await
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refusal_with_no_existing_user_or_another_error_ends_no_session() {
+        let sessions = SessionManager::new();
+        let token = sessions
+            .create_session("bob".into(), "user-b".into())
+            .await;
+
+        end_sessions_of_unmapped_user(&sessions, &anyhow::Error::new(RoleUnmapped { existing_user_id: None })).await;
+        end_sessions_of_unmapped_user(&sessions, &anyhow::anyhow!("disk full")).await;
+
+        assert!(
+            sessions
+                .validate_session(&token)
+                .await
+                .is_some()
+        );
     }
 
     #[test]

@@ -422,14 +422,8 @@ impl RbacConfig {
         feature: &str,
     ) -> bool {
         if let Some(required_role_str) = self.permissions.get(feature) {
-            let required_role = match required_role_str
-                .to_lowercase()
-                .as_str()
-            {
-                "administrator" => UserRole::Administrator,
-                "poweruser" => UserRole::PowerUser,
-                "user" => UserRole::User,
-                _ => return false, // Invalid role specified
+            let Some(required_role) = UserRole::from_config_name(required_role_str) else {
+                return false; // Invalid role specified
             };
 
             // Check if user's role meets or exceeds required role

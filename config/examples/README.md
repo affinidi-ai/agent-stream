@@ -30,7 +30,7 @@ directory holding `config.toml`.
 | [`rbac.example.json`](rbac.example.json) | `rbac.json` | The minimum role each management permission requires. Every role it lists matches the built-in default; the permissions it omits keep their defaults, so copying it changes nothing. | Yes |
 | [`limits.example.json`](limits.example.json) | `limits.json` | Ceilings on how many records of each kind may exist. Its values are small (for example 5 LLM Surfaces, 3 Teams, 1 gateway); without the file nothing is limited. | No |
 | [`llm.example.json`](llm.example.json) | `llm.json` | Seed for the Model catalog. Copied once into `storage_paths.llm_configuration` on first start; the stored copy is authoritative afterwards. | Yes |
-| [`saml.example.json`](saml.example.json) | `saml.json` | SAML identity provider. Read only when `auth_mode = "saml"`. | Yes |
+| [`saml.example.json`](saml.example.json) | `saml.json` | SAML identity provider. Read only when `auth_mode = "saml"`. It sets no `default_role`, so a person whose role value is not in `role_mapping` is refused; add `"default_role": "user"` to let every account at the identity provider in as `user`. | Yes |
 | [`oidc.example.json`](oidc.example.json) | `oidc.json` | OpenID provider, client and role mapping. Read only when `auth_mode = "oidc"`. | No |
 | [`prompt-guard.example.json`](prompt-guard.example.json) | `prompt-guard.json` | Built-in Prompt Guard pattern definitions. | Yes |
 | [`rejection_categories.example.json`](rejection_categories.example.json) | `rejection_categories.json` | Rejection-reason taxonomy. Optional: the same content is compiled in and used when the file is absent or invalid. | No |
