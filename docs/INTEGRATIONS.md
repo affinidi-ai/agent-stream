@@ -450,7 +450,12 @@ when changing where this integration sends") when the request changes the integr
 `type`, any of `url`, `webhook_url`, `redis_url`, `smtp_host`, `smtp_port`, `brokers`,
 `host`, `platform` or `region` (inline or by its `<key>_secret_id` reference), adds,
 removes or changes a `Host`, `X-Forwarded-Host` or `Forwarded` header (in `headers` or
-`headers_secret_id`), or turns an encrypted SMTP connection into a plaintext one. This
+`headers_secret_id`), turns an encrypted SMTP connection into a plaintext one, or changes
+the protocol a Kafka stream connects with (its `security_protocol`, or without one the
+`auth_type` rule under _Kafka connection_), a move to TLS included. The same change of a
+Kafka stream that keeps its `sasl_password_secret_id` counts as pairing that secret with a
+new destination, so it needs `secrets.view`, on a save and on a test of the saved
+integration alike. This
 includes the webhook `signing_secret`, since a signature made with it can be replayed to
 the real receiver. A missing field, `null` and `""` all count as unset, so a form that sends
 empty fields it never stored does not change the destination. A credential held by

@@ -161,6 +161,29 @@ fn sasl_password(
     }
 }
 
+/// The protocol `config` connects with, and whether it comes from the legacy
+/// `auth_type` rule described on [`KafkaSettings`].
+fn protocol_of(config: &Value) -> Result<(SecurityProtocol, bool), KafkaSettingsError> {
+    let protocol: Option<SecurityProtocol> =
+        optional(config, "security_protocol", KafkaSettingsError::UnknownSecurityProtocol)?;
+    let legacy_sasl =
+        protocol.is_none() && text(config, "auth_type") == Some("sasl") && text(config, "sasl_username").is_some();
+    let protocol = protocol.unwrap_or(if legacy_sasl {
+        SecurityProtocol::SaslPlaintext
+    } else {
+        SecurityProtocol::Plaintext
+    });
+    Ok((protocol, legacy_sasl))
+}
+
+/// The librdkafka name of the protocol a Kafka stream's `config` connects
+/// with, or `None` when its `security_protocol` is not one Kafka takes.
+pub(crate) fn security_protocol_of(config: &Value) -> Option<&'static str> {
+    protocol_of(config)
+        .ok()
+        .map(|(protocol, _)| protocol.librdkafka_name())
+}
+
 impl<'a> KafkaSettings<'a> {
     fn parse(
         config: &'a Value,
@@ -182,20 +205,13 @@ impl<'a> KafkaSettings<'a> {
         {
             return Err(KafkaSettingsError::TlsVerificationSetting);
         }
-        let protocol: Option<SecurityProtocol> =
-            optional(config, "security_protocol", KafkaSettingsError::UnknownSecurityProtocol)?;
+        let (protocol, legacy_sasl) = protocol_of(config)?;
         let mechanism: Option<SaslMechanism> =
             optional(config, "sasl_mechanism", KafkaSettingsError::UnknownSaslMechanism)?;
         if form == Form::Saved && text(config, "sasl_password").is_some_and(integration_credentials::is_template_only) {
             return Err(KafkaSettingsError::LiteralSaslPassword);
         }
         let username = text(config, "sasl_username");
-        let legacy_sasl = protocol.is_none() && text(config, "auth_type") == Some("sasl") && username.is_some();
-        let protocol = protocol.unwrap_or(if legacy_sasl {
-            SecurityProtocol::SaslPlaintext
-        } else {
-            SecurityProtocol::Plaintext
-        });
         if !protocol.uses_sasl() {
             return Ok(Self { protocol, sasl: None });
         }

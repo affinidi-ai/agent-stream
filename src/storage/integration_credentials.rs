@@ -504,6 +504,27 @@ fn destination_changed(
             .any(|key| setting(entries, &key) != setting(stored_entries, &key))
         || routing_headers(entries) != routing_headers(stored_entries)
         || smtp_encryption_dropped(entries, stored)
+        || kafka_security_changed(entries, stored)
+}
+
+/// True when the stored Kafka stream would connect with another security
+/// protocol, read as a delivery reads it (`security_protocol`, else the legacy
+/// `auth_type`): the protocol decides whether a kept SASL password crosses the
+/// network encrypted, so any change counts, a move to TLS included.
+fn kafka_security_changed(
+    entries: &Map<String, JsonValue>,
+    stored: &Integration,
+) -> bool {
+    use crate::integrations::stream_publishers::kafka_security_protocol;
+    let is_kafka = stored.integration_type == "stream"
+        && stored
+            .configuration
+            .get("platform")
+            .and_then(JsonValue::as_str)
+            .is_none_or(|platform| platform == "kafka");
+    is_kafka
+        && kafka_security_protocol(&JsonValue::Object(entries.clone()))
+            != kafka_security_protocol(&stored.configuration)
 }
 
 /// True when the stored email integration sends over TLS and `entries` would
@@ -1625,6 +1646,43 @@ mod tests {
             &serde_json::json!({ "platform": "redis", "redis_url_secret_id": "cache-url", "topic": "a" }),
             &stream
         ));
+    }
+
+    #[test]
+    fn any_kafka_security_change_sends_the_stored_password_to_a_new_destination() {
+        let kafka = |security: JsonValue| {
+            let mut configuration = serde_json::json!({
+                "platform": "kafka",
+                "brokers": "93.184.216.34:9092",
+                "topic": "events",
+                "sasl_username": "svc",
+                "sasl_password_secret_id": "kafka-password",
+            });
+            if let (Some(configuration), Some(security)) = (configuration.as_object_mut(), security.as_object()) {
+                configuration.extend(security.clone());
+            }
+            configuration
+        };
+        let protocol = |value: &str| kafka(serde_json::json!({ "security_protocol": value }));
+        let saved = stored("stream", protocol("sasl_ssl"));
+
+        assert!(!pairs_secret_with_new_destination("stream", &protocol("sasl_ssl"), Some(&saved)));
+        assert!(same_destination("stream", &protocol("sasl_ssl"), &saved));
+        for changed in
+            [protocol("sasl_plaintext"), protocol("plaintext"), protocol("ssl"), kafka(serde_json::json!({}))]
+        {
+            assert!(pairs_secret_with_new_destination("stream", &changed, Some(&saved)), "{changed}");
+            assert!(!same_destination("stream", &changed, &saved), "{changed}");
+        }
+        let upgraded = stored("stream", protocol("sasl_plaintext"));
+        assert!(pairs_secret_with_new_destination("stream", &protocol("sasl_ssl"), Some(&upgraded)));
+
+        let legacy = |auth_type: &str| kafka(serde_json::json!({ "auth_type": auth_type }));
+        let saved_legacy = stored("stream", legacy("sasl"));
+        assert!(!pairs_secret_with_new_destination("stream", &legacy("sasl"), Some(&saved_legacy)));
+        assert!(pairs_secret_with_new_destination("stream", &legacy("none"), Some(&saved_legacy)));
+        let saved_plaintext = stored("stream", kafka(serde_json::json!({})));
+        assert!(!pairs_secret_with_new_destination("stream", &legacy("none"), Some(&saved_plaintext)));
     }
 
     #[test]

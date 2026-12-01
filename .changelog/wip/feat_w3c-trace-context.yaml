@@ -64,7 +64,9 @@ changes:
         and `sasl_ssl` always verify the brokers' certificates and host names against the
         system CA store; a save that names an unknown protocol or any TLS or certificate
         setting is refused with `400`, naming the setting and its allowed values but never the
-        value sent. Without `security_protocol`, `auth_type` decides as before.
+        value sent. Without `security_protocol`, `auth_type` decides as before. Changing the
+        protocol of a stream that keeps its stored SASL password, to or from TLS, counts as
+        sending that password to a new destination, so it needs `secrets.view`.
     - timestamp: '2026-11-23T20:30:00.000Z'
       title: Authenticate a Kafka stream with SASL SCRAM-SHA-256 or SCRAM-SHA-512
       description: >-
