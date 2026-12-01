@@ -18,11 +18,11 @@ use crate::auth_manager::pat::{PatContext, PatResourceScope};
 use crate::drift::dimension::surface_dimension_key;
 use crate::drift::run::RunHandle;
 use crate::drift::{
-    DimensionVerdict, DriftBaseline, DriftDimension, DriftRun, DriftSeriesResponse, DriftStatus, DriftThresholds,
-    EvalTask, RecordedSession, RunTrigger, all_running_views, cancel_run, drift_eval_runtime, evaluate_dimension,
-    global_drift_baseline_store, global_drift_run_store, global_drift_session_store, global_drift_store,
-    overall_status, register_run, resolve_run_cost_ceiling, run_eval_task, running_run_view, running_runs_for_surface,
-    window_mean,
+    DimensionVerdict, DriftBaseline, DriftDimension, DriftRun, DriftRunStore, DriftSeriesResponse, DriftStatus,
+    DriftThresholds, EvalTask, RecordedSession, RunStatus, RunTrigger, all_running_views, cancel_run,
+    drift_eval_runtime, evaluate_dimension, global_drift_baseline_store, global_drift_run_store,
+    global_drift_session_store, global_drift_store, overall_status, register_run, resolve_run_cost_ceiling,
+    run_eval_task, running_run_view, running_runs_for_surface, window_mean,
 };
 use crate::identity::IdentityApiState;
 use crate::rbac::{Feature, RbacConfig};
@@ -359,12 +359,36 @@ pub struct SurfaceIdQuery {
     pub surface_id: String,
 }
 
-/// Query for the run-history list: an optional surface filter and a cap on the
-/// cross-surface view.
-#[derive(Debug, Deserialize)]
+/// Query for the run-history list: an optional surface filter, a cap on the
+/// cross-surface view, and an optional comma-separated list of run statuses.
+#[derive(Debug, Default, Deserialize)]
 pub struct RunsQuery {
     pub surface_id: Option<String>,
     pub limit: Option<usize>,
+    pub status: Option<String>,
+}
+
+/// The statuses `GET /v1/drift/runs?status=` keeps, or `None` to keep every
+/// status. An unknown status is refused rather than ignored, so a typo cannot
+/// widen the listing to the whole history.
+fn parse_status_filter(raw: Option<&str>) -> ApiResult<Option<Vec<RunStatus>>> {
+    let statuses = raw
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            serde_json::from_value::<RunStatus>(serde_json::Value::String(name.to_string())).map_err(|_| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    "status must be a comma-separated list of pending, running, completed, failed, cancelled or \
+                     stopped"
+                        .to_string(),
+                )
+            })
+        })
+        .collect::<ApiResult<Vec<_>>>()?;
+    Ok((!statuses.is_empty()).then_some(statuses))
 }
 
 /// `GET /v1/drift/baseline?surface_id=` — the surface's pinned baseline, if any.
@@ -677,9 +701,10 @@ async fn cancel_run_in_scope(
     }
 }
 
-/// `GET /v1/drift/runs?surface_id=&limit=` — evaluation run history, newest
-/// first. With `surface_id` it returns that surface's full history; without it,
-/// the most recent `limit` runs (default 25) across **all** surfaces.
+/// `GET /v1/drift/runs?surface_id=&limit=&status=` — evaluation run history,
+/// newest first. With `surface_id` it returns that surface's full history;
+/// without it, the most recent `limit` runs (default 25) across **all**
+/// surfaces. `status` keeps only runs with one of the listed statuses.
 pub async fn list_runs(
     State(state): State<IdentityApiState>,
     Extension(caller_id): Extension<String>,
@@ -693,6 +718,36 @@ pub async fn list_runs(
     require(&caller_id, &storage, &rbac, pat.as_deref(), &Feature::DriftView).await?;
     let store = global_drift_run_store()
         .ok_or((StatusCode::SERVICE_UNAVAILABLE, "Drift run store not configured".to_string()))?;
+    list_runs_in_scope(&q, &store, state.pipe_store.as_deref(), tenant_ctx(&context), res_scope(&scope))
+        .await
+        .map(Json)
+}
+
+/// The runs `GET /v1/drift/runs` answers with for a caller in `context` and
+/// `scope`.
+///
+/// The store holds only finished runs, so a `status` filter naming only
+/// in-flight statuses is answered from the in-flight registry without reading
+/// the stored history.
+async fn list_runs_in_scope(
+    q: &RunsQuery,
+    store: &DriftRunStore,
+    pipe_store: Option<&crate::pipes::FileSystemPipeStore>,
+    context: Option<&PatTenantContext>,
+    scope: Option<&PatResourceScope>,
+) -> ApiResult<Vec<DriftRun>> {
+    let statuses = parse_status_filter(q.status.as_deref())?;
+    let keep = |run: &DriftRun| {
+        statuses
+            .as_ref()
+            .is_none_or(|kept| kept.contains(&run.status))
+    };
+    let read_store = statuses
+        .as_ref()
+        .is_none_or(|kept| {
+            kept.iter()
+                .any(|status| !status.is_in_flight())
+        });
     match q
         .surface_id
         .as_deref()
@@ -701,15 +756,21 @@ pub async fn list_runs(
         // One surface: in-flight (live) first, then its persisted history.
         Some(surface_id) => {
             validate_surface_id(surface_id)?;
-            authorize_surface_scope(surface_id, state.pipe_store.as_deref(), tenant_ctx(&context), res_scope(&scope))
-                .await?;
-            let mut runs = running_runs_for_surface(surface_id);
-            runs.extend(
-                store
-                    .list_for_surface(surface_id)
-                    .await,
-            );
-            Ok(Json(runs))
+            authorize_surface_scope(surface_id, pipe_store, context, scope).await?;
+            let mut runs: Vec<DriftRun> = running_runs_for_surface(surface_id)
+                .into_iter()
+                .filter(keep)
+                .collect();
+            if read_store {
+                runs.extend(
+                    store
+                        .list_for_surface(surface_id)
+                        .await
+                        .into_iter()
+                        .filter(keep),
+                );
+            }
+            Ok(runs)
         }
         // All surfaces: every in-flight run + the most recent `limit`, merged.
         //
@@ -721,13 +782,21 @@ pub async fn list_runs(
                 .limit
                 .unwrap_or(25)
                 .clamp(1, 200);
-            let mut runs = all_running_views();
-            runs.extend(store.list_recent(limit).await);
-            runs = retain_authorized_runs(runs, state.pipe_store.as_deref(), tenant_ctx(&context), res_scope(&scope))
-                .await;
+            let mut runs: Vec<DriftRun> = all_running_views()
+                .into_iter()
+                .filter(keep)
+                .collect();
+            if read_store {
+                runs.extend(
+                    store
+                        .list_recent_where(limit, keep)
+                        .await,
+                );
+            }
+            runs = retain_authorized_runs(runs, pipe_store, context, scope).await;
             runs.sort_by(|a, b| b.ran_at.cmp(&a.ran_at));
             runs.truncate(limit);
-            Ok(Json(runs))
+            Ok(runs)
         }
     }
 }
@@ -1032,16 +1101,24 @@ mod tests {
 
     impl InFlight {
         fn on(surface_id: &str) -> (Self, Arc<RunHandle>) {
+            Self::targeting(surface_id, None, "2026-10-20T00:00:00Z")
+        }
+
+        fn targeting(
+            surface_id: &str,
+            target_surface_id: Option<&str>,
+            started_at: &str,
+        ) -> (Self, Arc<RunHandle>) {
             let run_id = uuid::Uuid::new_v4().to_string();
             let handle = register_run(
                 &run_id,
                 RunHandle {
                     surface_id: surface_id.to_string(),
                     surface_name: surface_id.to_string(),
-                    target_surface_id: None,
+                    target_surface_id: target_surface_id.map(str::to_string),
                     variant: None,
                     trigger: RunTrigger::Manual,
-                    started_at: "2026-10-20T00:00:00Z".to_string(),
+                    started_at: started_at.to_string(),
                     total: AtomicUsize::new(3),
                     progress: AtomicUsize::new(1),
                     cancelled: AtomicBool::new(false),
@@ -1055,6 +1132,171 @@ mod tests {
         fn drop(&mut self) {
             crate::drift::run::deregister_run(&self.0);
         }
+    }
+
+    /// A surface id no other test uses, since the in-flight registry is shared
+    /// by every test in the process.
+    fn fresh_surface() -> String {
+        format!("surface-{}", uuid::Uuid::new_v4())
+    }
+
+    fn stored_run(
+        id: &str,
+        surface_id: &str,
+        status: &str,
+        ran_at: &str,
+    ) -> DriftRun {
+        let mut run = run_on(surface_id);
+        run.id = id.to_string();
+        run.ran_at = ran_at.to_string();
+        run.status = serde_json::from_value(serde_json::json!(status)).expect("run status");
+        run
+    }
+
+    async fn run_store_with(runs: &[DriftRun]) -> (tempfile::TempDir, DriftRunStore) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = DriftRunStore::new(
+            dir.path()
+                .display()
+                .to_string(),
+            crate::drift::retention::DriftRetention {
+                max_per_surface: 100,
+                max_age_days: None,
+            },
+        )
+        .await
+        .expect("run store");
+        for run in runs {
+            store
+                .save(run)
+                .await
+                .expect("save run");
+        }
+        (dir, store)
+    }
+
+    fn runs_query(
+        surface_id: Option<&str>,
+        status: Option<&str>,
+    ) -> RunsQuery {
+        RunsQuery {
+            surface_id: surface_id.map(str::to_string),
+            status: status.map(str::to_string),
+            ..RunsQuery::default()
+        }
+    }
+
+    fn ids(runs: &[DriftRun]) -> Vec<&str> {
+        runs.iter()
+            .map(|run| run.id.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_status_filter_names_known_statuses_only() {
+        assert_eq!(parse_status_filter(None).expect("no filter"), None);
+        assert_eq!(parse_status_filter(Some(" , ")).expect("blank filter"), None);
+        assert_eq!(
+            parse_status_filter(Some("pending, running")).expect("in-flight filter"),
+            Some(vec![RunStatus::Pending, RunStatus::Running])
+        );
+        for refused in ["running,finished", "Running", "running;completed"] {
+            let error = parse_status_filter(Some(refused)).expect_err("an unknown status is refused");
+            assert_eq!(error.0, StatusCode::BAD_REQUEST, "{refused}");
+        }
+    }
+
+    /// The stored record below is marked `running`, which a finished run never
+    /// is: it shows up only if the stored history was read.
+    #[tokio::test]
+    async fn an_in_flight_filter_on_a_surface_does_not_read_the_stored_history() {
+        let surface = fresh_surface();
+        let (live, _handle) = InFlight::on(&surface);
+        let (_dir, store) = run_store_with(&[
+            stored_run("finished", &surface, "completed", "2026-10-01T00:00:00Z"),
+            stored_run("stored-as-running", &surface, "running", "2026-10-02T00:00:00Z"),
+        ])
+        .await;
+
+        let in_flight =
+            list_runs_in_scope(&runs_query(Some(&surface), Some("pending,running")), &store, None, None, None)
+                .await
+                .expect("in-flight runs");
+        assert_eq!(ids(&in_flight), [live.0.as_str()]);
+
+        let everything = list_runs_in_scope(&runs_query(Some(&surface), None), &store, None, None, None)
+            .await
+            .expect("every run");
+        assert_eq!(ids(&everything), [live.0.as_str(), "stored-as-running", "finished"]);
+
+        let finished = list_runs_in_scope(&runs_query(Some(&surface), Some("completed")), &store, None, None, None)
+            .await
+            .expect("finished runs");
+        assert_eq!(ids(&finished), ["finished"]);
+    }
+
+    /// Across surfaces, finished runs newer than a long run in flight push it
+    /// past `limit`. Filtered to runs in flight, it is kept, including a run
+    /// from another surface that only targets the one being checked. It starts
+    /// later than the other tests' runs in flight, which share the registry.
+    #[tokio::test]
+    async fn an_in_flight_filter_across_surfaces_keeps_long_runs_and_experiments() {
+        let source = fresh_surface();
+        let target = fresh_surface();
+        let (experiment, _handle) = InFlight::targeting(&source, Some(&target), "2026-10-21T00:00:00Z");
+        let newer: Vec<DriftRun> = (0..3)
+            .map(|n| stored_run(&format!("newer-{n}"), &target, "completed", "2026-11-01T00:00:00Z"))
+            .collect();
+        let (_dir, store) = run_store_with(&newer).await;
+
+        let mut unfiltered = runs_query(None, None);
+        unfiltered.limit = Some(1);
+        let pushed_out = list_runs_in_scope(&unfiltered, &store, None, None, None)
+            .await
+            .expect("every run");
+        assert!(
+            !ids(&pushed_out).contains(&experiment.0.as_str()),
+            "without the filter, newer finished runs fill the page"
+        );
+
+        let mut filtered = runs_query(None, Some("pending,running"));
+        filtered.limit = Some(1);
+        let in_flight = list_runs_in_scope(&filtered, &store, None, None, None)
+            .await
+            .expect("in-flight runs");
+        assert_eq!(ids(&in_flight), [experiment.0.as_str()]);
+        assert_eq!(
+            in_flight[0]
+                .target_surface_id
+                .as_deref(),
+            Some(target.as_str())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cross_surface_status_filter_applies_before_the_limit() {
+        let surface = fresh_surface();
+        let (_dir, store) = run_store_with(&[
+            stored_run("failed", &surface, "failed", "2026-10-01T00:00:00Z"),
+            stored_run("completed", &surface, "completed", "2026-10-02T00:00:00Z"),
+        ])
+        .await;
+        let mut query = runs_query(None, Some("failed"));
+        query.limit = Some(1);
+
+        let failed = list_runs_in_scope(&query, &store, None, None, None)
+            .await
+            .expect("failed runs");
+        assert_eq!(ids(&failed), ["failed"]);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_status_is_refused_before_anything_is_listed() {
+        let (_dir, store) = run_store_with(&[]).await;
+        let refused = list_runs_in_scope(&runs_query(Some("pipe-1"), Some("done")), &store, None, None, None)
+            .await
+            .expect_err("refused");
+        assert_eq!(refused.0, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
