@@ -198,6 +198,18 @@ lazy_static! {
         counter
     };
 
+    /// Surface events not delivered because `max_in_flight_integration_deliveries`
+    /// deliveries were already running. A rise means a destination is slow or down.
+    pub static ref INTEGRATION_DELIVERIES_DROPPED: IntCounter = {
+        let counter = IntCounter::new(
+            names::INTEGRATION_DELIVERIES_DROPPED_TOTAL,
+            "Surface events not delivered to their integrations because the in-flight delivery limit was reached",
+        )
+        .unwrap();
+        REGISTRY.register(Box::new(counter.clone())).unwrap();
+        counter
+    };
+
     /// Prompt Guard built-in patterns that cannot be used, found when `prompt-guard.json`
     /// loads (labeled by pattern, reason). A non-zero value means rules naming them refuse requests.
     pub static ref PROMPT_GUARD_PATTERN_ERRORS: IntCounterVec = {

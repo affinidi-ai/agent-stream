@@ -438,16 +438,58 @@ pub fn spawn_pipe_executed(
     });
 }
 
+/// The default for `max_in_flight_integration_deliveries` in `config.toml`.
+pub const DEFAULT_IN_FLIGHT_DELIVERIES: usize = 1024;
+
+static DELIVERY_SLOTS: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
+
+/// Let at most `deliveries` Surface event deliveries run at once. Called once
+/// at startup; until then, and in tests, [`DEFAULT_IN_FLIGHT_DELIVERIES`]
+/// applies.
+pub fn limit_in_flight_deliveries(deliveries: usize) {
+    if DELIVERY_SLOTS
+        .set(std::sync::Arc::new(tokio::sync::Semaphore::new(deliveries)))
+        .is_err()
+    {
+        warn!(deliveries, "The in-flight integration delivery limit was already set; keeping the first one");
+    }
+}
+
+fn delivery_slots() -> &'static std::sync::Arc<tokio::sync::Semaphore> {
+    DELIVERY_SLOTS.get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(DEFAULT_IN_FLIGHT_DELIVERIES)))
+}
+
 /// Run `delivery` in a task of its own, inside a snapshot of the current
-/// request's context when there is one.
+/// request's context when there is one, or drop it when every delivery slot is
+/// taken.
 fn deliver_off_request_path(delivery: impl std::future::Future<Output = ()> + Send + 'static) {
+    admit_delivery(delivery_slots(), delivery);
+}
+
+/// Spawn `delivery` holding one of `slots` until it finishes, retries
+/// included. With no slot free it is dropped, with a warning that names no
+/// event content and a count in `agent_stream_integration_deliveries_dropped_total`,
+/// so the request never waits and held events stay bounded.
+fn admit_delivery(
+    slots: &std::sync::Arc<tokio::sync::Semaphore>,
+    delivery: impl std::future::Future<Output = ()> + Send + 'static,
+) -> Option<tokio::task::JoinHandle<()>> {
+    let Ok(slot) = slots
+        .clone()
+        .try_acquire_owned()
+    else {
+        crate::metrics::backends::prometheus::INTEGRATION_DELIVERIES_DROPPED.inc();
+        warn!("Dropped a Surface event delivery: max_in_flight_integration_deliveries deliveries are already running");
+        return None;
+    };
     let request = crate::observability::request_context::current();
-    tokio::spawn(async move {
+    Some(tokio::spawn(async move {
+        let _slot = slot;
         match request {
             Some(request) => crate::observability::request_context::scope(request, delivery).await,
             None => delivery.await,
         }
-    });
+    }))
 }
 
 /// The runtime values of a `pipe.error` event.
@@ -1767,6 +1809,43 @@ mod off_request_path_tests {
             Some("4bf92f3577b34da6a3ce929d0e0e4736"),
             "the delivery runs in the request's context"
         );
+    }
+
+    #[tokio::test]
+    async fn a_delivery_past_the_cap_is_dropped_and_counted() {
+        use crate::metrics::backends::prometheus::INTEGRATION_DELIVERIES_DROPPED;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let held = admit_delivery(&slots, async move {
+            let _ = released.await;
+        })
+        .expect("the first delivery takes the only slot");
+        let dropped_before = INTEGRATION_DELIVERIES_DROPPED.get();
+        let ran = std::sync::Arc::new(AtomicBool::new(false));
+        let ran_in_delivery = ran.clone();
+
+        let past_the_cap = admit_delivery(&slots, async move { ran_in_delivery.store(true, Ordering::SeqCst) });
+
+        assert!(past_the_cap.is_none(), "a delivery past the cap was admitted");
+        assert_eq!(INTEGRATION_DELIVERIES_DROPPED.get(), dropped_before + 1);
+        let _ = release.send(());
+        held.await
+            .expect("the held delivery finishes");
+        assert!(!ran.load(Ordering::SeqCst), "the dropped delivery ran");
+    }
+
+    #[tokio::test]
+    async fn a_finished_delivery_frees_its_slot() {
+        let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+        for delivery in 1..=3 {
+            admit_delivery(&slots, async {})
+                .unwrap_or_else(|| panic!("delivery {delivery} found no free slot"))
+                .await
+                .expect("the delivery finishes");
+        }
+        assert_eq!(slots.available_permits(), 1);
     }
 }
 

@@ -1118,6 +1118,7 @@ fn build_default_bootstrap(
         session_timeout_minutes: 20,
         session_max_lifetime_minutes: crate::auth::session::DEFAULT_SESSION_LIFETIME_MINUTES,
         websocket_broadcast_buffer: 500,
+        max_in_flight_integration_deliveries: crate::integrations::DEFAULT_IN_FLIGHT_DELIVERIES,
         metrics_retention_minutes: 360,
         metrics_cache_ttl_seconds_legacy: 1,
         auth_mode: crate::auth::AuthMode::default(),

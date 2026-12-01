@@ -241,7 +241,7 @@ Metric families ([`metric_names.rs`](../src/metrics/backends/metric_names.rs), `
 | Traffic | `agent_stream_active_connections`, `_bytes_sent_total`, `_bytes_received_total`, `_throughput_bytes_per_sec`, `_connections_per_minute`, `_avg_request_latency_ms`, `_avg_response_latency_ms`, `_unique_identities` |
 | Rules and routing | `agent_stream_rule_validations_accepted_total`, `_rule_validations_rejected_total`, `_variant_routing_decisions_total` |
 | Policy and audit | `agent_stream_policy_decisions_total`, `_policy_evaluation_failures_total`, `_audit_forward_total` |
-| Integrations | `agent_stream_integration_events_total` |
+| Integrations | `agent_stream_integration_events_total`; `agent_stream_integration_deliveries_dropped_total`: Surface events not delivered because `max_in_flight_integration_deliveries` deliveries were already running (see [`INTEGRATIONS.md`](INTEGRATIONS.md#delivery-and-retries)) |
 | LLM | `gen_ai_client_token_usage_input`, `gen_ai_client_token_usage_output`, `gen_ai_server_request_duration_seconds`, `gen_ai_server_request_count_total`, `gen_ai_cost_usd_total`, `gen_ai_server_error_count_total` |
 | Failover and spend | `agent_stream_llm_failover_total`, `_llm_failover_backup_attempts_total`, `_llm_failover_suppressed_total`, `_llm_failover_duration_seconds`, `_budget_skipped_total`, `_stream_usage_estimated_total` |
 | Users | `agent_stream_user_events_total`, `_users_active`, `_user_logins_total`, `_auth_attempts_total`, `_auth_failures_total` |

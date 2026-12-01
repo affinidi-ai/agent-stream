@@ -133,6 +133,16 @@ changes:
         as `EVENT_ID`, at the top level of a webhook or stream delivery and inside the embedded
         record, so every integration, every retry and any later delivery of one row carry the
         same id. Rows written before keep no id: they are answered and delivered without one.
+    - timestamp: '2026-12-01T15:00:00.000Z'
+      title: Cap in-flight Surface event deliveries, dropping and counting the excess
+      description: >-
+        `pipe.executed` and `pipe.error` deliveries run in background tasks, so a slow or
+        failing destination could gather one task per request, each holding its event and the
+        request and response content until its retries ended. At most
+        `max_in_flight_integration_deliveries` (new in `config.toml`, at least 1, default
+        1024) now run at once; an event raised while all of them run is not delivered, logged
+        once as a warning without its content, and counted in the new
+        `agent_stream_integration_deliveries_dropped_total`. The request never waits.
   changed:
     - timestamp: '2026-11-29T12:30:00.000Z'
       title: Export the span around each model call of a Surface request by default

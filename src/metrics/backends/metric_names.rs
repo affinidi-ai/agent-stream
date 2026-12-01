@@ -73,6 +73,9 @@ pub mod prom {
     // Storage
     pub const STORAGE_LOAD_ERRORS_TOTAL: &str = "agent_stream_storage_load_errors_total";
 
+    // Integrations
+    pub const INTEGRATION_DELIVERIES_DROPPED_TOTAL: &str = "agent_stream_integration_deliveries_dropped_total";
+
     // Prompt Guard
     pub const PROMPT_GUARD_PATTERN_ERRORS_TOTAL: &str = "agent_stream_prompt_guard_pattern_errors_total";
     pub const PROMPT_GUARD_UNUSABLE_RULES_TOTAL: &str = "agent_stream_prompt_guard_unusable_rules_total";
