@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use tracing::{debug, info, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::auth::auth_config::SamlConfig;
 use crate::auth::saml::graph_api::GraphApiClient;
@@ -82,9 +82,9 @@ pub async fn provision_user_from_saml(
         if !user.is_primary && role.is_none() {
             user.role = UserRole::User;
             user.updated_at = chrono::Utc::now();
-            storage
-                .save_user(&user)
-                .await?;
+            if let Err(e) = storage.save_user(&user).await {
+                error!(user_id = %user.user_id, error = %e, "Failed to save the role of a SAML user with no mapped role");
+            }
             return Err(role_unmapped(Some(user.user_id.clone())));
         }
         let username = asserted_username.context("Username not found in SAML attributes")?;
@@ -112,8 +112,6 @@ pub async fn provision_user_from_saml(
         user
     } else {
         // Create new user (Just-In-Time provisioning)
-        let asserted = asserted_username.context("Username not found in SAML attributes")?;
-
         // Check if this is the first user (should be admin)
         let is_first_user = storage
             .list_users()
@@ -125,6 +123,7 @@ pub async fn provision_user_from_saml(
         } else {
             role.ok_or_else(|| role_unmapped(None))?
         };
+        let asserted = asserted_username.context("Username not found in SAML attributes")?;
 
         // Enforce the appliance user limit for JIT-provisioned users. The first
         // user always bootstraps admin access regardless of the configured cap.
@@ -817,6 +816,37 @@ mod tests {
 
         assert_refused_as_unmapped(&refused, &bob.user_id);
         assert_eq!(stored_role(&storage, "bob").await, UserRole::User);
+    }
+
+    #[tokio::test]
+    async fn an_unmapped_new_user_with_no_username_is_refused_as_unmapped_and_creates_nobody() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = storage(&temp).await;
+        let config = config_mapping(&[("ops", "poweruser")]);
+        provision_user_from_saml(&storage, &attributes("primary"), &config, "")
+            .await
+            .unwrap();
+        let mut nameless = attributes_with_role("dave", "other");
+        nameless
+            .identity
+            .remove("username");
+
+        let refused = provision_user_from_saml(&storage, &nameless, &config, "")
+            .await
+            .unwrap_err();
+
+        let unmapped = refused
+            .downcast_ref::<RoleUnmapped>()
+            .unwrap_or_else(|| panic!("{refused:?}"));
+        assert_eq!(unmapped.existing_user_id, None);
+        assert_eq!(
+            storage
+                .list_users()
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[tokio::test]

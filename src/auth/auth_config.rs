@@ -236,6 +236,17 @@ impl SamlConfig {
         }
 
         config.validate_roles()?;
+        if let Some(role) = config
+            .default_role
+            .as_deref()
+            .and_then(crate::auth::types::UserRole::from_config_name)
+            && role != crate::auth::types::UserRole::User
+        {
+            tracing::warn!(
+                %role,
+                "saml.json default_role grants this role to every sign-in with no mapped role, whoever the identity provider sends"
+            );
+        }
 
         let unread = unread_saml_keys(&config, content);
         if !unread.is_empty() {
