@@ -535,9 +535,9 @@ permissions default to `administrator`.
 | Route | Permission | Purpose |
 | --- | --- | --- |
 | `GET /v1/policy-definitions` | `policies.view` | List definitions |
-| `POST /v1/policy-definitions` | `policies.edit` | Create |
+| `POST /v1/policy-definitions` | `policies.edit` | Create; answers with the stored definition, with its `created_at`, `version` and `content_hash` |
 | `GET /v1/policy-definitions/{policy_id}` | `policies.view` | Read the current version |
-| `PUT /v1/policy-definitions/{policy_id}` | `policies.edit` | Append a version or change metadata |
+| `PUT /v1/policy-definitions/{policy_id}` | `policies.edit` | Append a version or change metadata; answers with the stored definition, with its new `version` and `content_hash` |
 | `DELETE /v1/policy-definitions/{policy_id}` | `policies.delete` | Delete |
 | `GET /v1/policy-definitions/{policy_id}/versions` | `policies.view` | Version history, newest first, with author, time, hash, and note |
 | `POST /v1/policy-definitions/{policy_id}/simulate` | `policies.view` | Dry run |

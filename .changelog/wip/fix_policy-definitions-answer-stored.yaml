@@ -1,0 +1,15 @@
+branch: fix/policy-definitions-answer-stored
+changes:
+  added: []
+  changed: []
+  fixed:
+    - timestamp: '2026-12-01T00:00:00.000Z'
+      title: Answer a policy create or update with the stored definition
+      description: >-
+        POST and PUT /v1/policy-definitions answered with the request as sent, so a
+        create showed an empty created_at and an update showed the version and
+        content_hash the client sent, not the new ones. Both now answer with the
+        definition as stored, the same document GET returns.
+  removed: []
+  security: []
+  breaking: []
