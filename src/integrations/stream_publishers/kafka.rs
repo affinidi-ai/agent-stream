@@ -512,8 +512,6 @@ mod tests {
         }
     }
 
-    const PASSWORD: &str = "kafka-password-7f3a";
-
     fn scram(password: &str) -> Value {
         json!({
             "brokers": "93.184.216.34:9092",
@@ -730,10 +728,19 @@ mod tests {
     async fn the_kafka_password_is_never_logged_or_returned() {
         use crate::observability::log_capture::capture_logs;
 
-        assert!(!format!("{:?}", built(&scram(PASSWORD))).contains(PASSWORD));
+        let password = format!(
+            "kafka-password-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system time before UNIX_EPOCH")
+                .as_nanos()
+        );
 
-        let nul_password = format!("{PASSWORD}\0");
-        let mut unknown_mechanism = scram(PASSWORD);
+        assert!(!format!("{:?}", built(&scram(&password))).contains(&password));
+
+        let nul_password = format!("{password}\0");
+        let mut unknown_mechanism = scram(&password);
         unknown_mechanism["sasl_mechanism"] = json!("OAUTHBEARER");
         for (config, refusal) in [
             (scram(&nul_password), KafkaSettingsError::UnusableSaslPassword),
