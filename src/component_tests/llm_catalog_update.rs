@@ -231,13 +231,13 @@ async fn a_published_model_list_notifies_catalog_editors_and_installing_it_marks
     let app =
         create_llm_providers_router(catalog.clone(), Some(well.manifest_url()), true, gate, Some(store.clone()), None)
             .layer(axum::middleware::from_fn(
-            |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
-                request
-                    .extensions_mut()
-                    .insert(AuthGuardOk("power".into()));
-                next.run(request).await
-            },
-        ));
+                |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
+                    request
+                        .extensions_mut()
+                        .insert(AuthGuardOk("power".into()));
+                    next.run(request).await
+                },
+            ));
     let response = app
         .oneshot(
             Request::builder()

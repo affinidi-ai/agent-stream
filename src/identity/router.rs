@@ -99,10 +99,7 @@ where
 {
     Router::new()
         .route("/v1/pipes", gate.gate(get(handlers::list_pipes), Feature::PipesView))
-        .route(
-            "/v1/pipes-model-usage",
-            gate.gate(get(crate::pipes::model_usage::get_model_usage), Feature::PipesView),
-        )
+        .route("/v1/pipes-model-usage", gate.gate(get(crate::pipes::model_usage::get_model_usage), Feature::PipesView))
         .route("/v1/pipes/{pipe_id}", gate.gate(get(handlers::get_pipe), Feature::PipesView))
         .route(
             "/v1/pipes/{pipe_id}/variants/{alias}/resolved",

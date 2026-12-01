@@ -336,7 +336,9 @@ fn pipe_references(
         collect_guards(
             &mut found,
             &location,
-            overrides.prompt_guard.as_ref(),
+            overrides
+                .prompt_guard
+                .as_ref(),
             overrides.judge.as_ref(),
             overrides.cache.as_ref(),
         );
@@ -376,7 +378,11 @@ fn collect_catalogue_members(
             .get(member.pipe_id.as_str())
             .and_then(|target| {
                 target
-                    .resolve_variant(member.variant_alias.as_deref())
+                    .resolve_variant(
+                        member
+                            .variant_alias
+                            .as_deref(),
+                    )
                     .ok()
             })
         else {
@@ -406,11 +412,8 @@ fn collect_guards(
             .enumerate()
         {
             let path = format!("/prompt_guard/llm_pii/{index}/model");
-            let reference = location.reference(
-                ModelReferenceKind::PromptGuardPii,
-                &path,
-                Some(&detector.provider_type),
-            );
+            let reference =
+                location.reference(ModelReferenceKind::PromptGuardPii, &path, Some(&detector.provider_type));
             push(found, &detector.model, reference);
         }
         if let Some(model) = guard
@@ -418,7 +421,8 @@ fn collect_guards(
             .as_ref()
             .and_then(|external| external.model.as_deref())
         {
-            let reference = location.reference(ModelReferenceKind::PromptGuardExternal, "/prompt_guard/external/model", None);
+            let reference =
+                location.reference(ModelReferenceKind::PromptGuardExternal, "/prompt_guard/external/model", None);
             push(found, model, reference);
         }
     }
@@ -666,7 +670,10 @@ mod tests {
         );
         assert_eq!(
             references_to(&index, "pii-b"),
-            vec![("p1".to_string(), reference(ModelReferenceKind::PromptGuardPii, "/prompt_guard/llm_pii/1/model", None))]
+            vec![(
+                "p1".to_string(),
+                reference(ModelReferenceKind::PromptGuardPii, "/prompt_guard/llm_pii/1/model", None)
+            )]
         );
         assert_eq!(
             references_to(&index, "guard-model"),
@@ -747,7 +754,12 @@ mod tests {
 
         assert_eq!(index.reference_count(), 1);
         for model in ["judge-mini", "pii-a", "guard-model", "text-embedding-3-small", "llama-fast"] {
-            assert!(index.find_model(model).is_empty(), "{model} must not be referenced");
+            assert!(
+                index
+                    .find_model(model)
+                    .is_empty(),
+                "{model} must not be referenced"
+            );
         }
     }
 
@@ -786,8 +798,16 @@ mod tests {
                 (Some("tenant-b".to_string()), "p-b".to_string()),
             ]
         );
-        assert!(index.find_model("gpt-5").is_empty());
-        assert!(index.find_model("GPT-4O").is_empty());
+        assert!(
+            index
+                .find_model("gpt-5")
+                .is_empty()
+        );
+        assert!(
+            index
+                .find_model("GPT-4O")
+                .is_empty()
+        );
     }
 
     #[test]

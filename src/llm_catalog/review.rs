@@ -468,7 +468,13 @@ pub(crate) mod tests {
         let providers = fetch_published(&manifest, true)
             .await
             .unwrap();
-        assert_eq!(providers, document["providers"].as_array().unwrap().clone());
+        assert_eq!(
+            providers,
+            document["providers"]
+                .as_array()
+                .unwrap()
+                .clone()
+        );
 
         let mut changed = manifest.clone();
         changed.sha256 = "0".repeat(64);

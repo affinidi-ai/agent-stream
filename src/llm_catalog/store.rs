@@ -1447,7 +1447,10 @@ fn validate_model_lifecycles(
                 "model '{value}' of provider '{enum_value}' is deprecated or retired and needs retires_at"
             )));
         }
-        let Some(replacement) = lifecycle.replacement.as_deref() else {
+        let Some(replacement) = lifecycle
+            .replacement
+            .as_deref()
+        else {
             continue;
         };
         let active = replacement != *value
@@ -2680,7 +2683,14 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(retired.status, ModelStatus::Retired);
-        assert_eq!(retired.retires_at, Some("2026-06-01T00:00:00Z".parse().unwrap()));
+        assert_eq!(
+            retired.retires_at,
+            Some(
+                "2026-06-01T00:00:00Z"
+                    .parse()
+                    .unwrap()
+            )
+        );
         assert_eq!(retired.replacement.as_deref(), Some("new"));
         assert!(model_lifecycle(&json!({ "status": "sunset" })).is_err());
         assert!(model_lifecycle(&json!({ "retires_at": "next year" })).is_err());

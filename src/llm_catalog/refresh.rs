@@ -1594,9 +1594,19 @@ mod tests {
 
         let failure = refused(&refresher, &catalog).await;
         assert_eq!(failure.kind, RefreshFailureKind::Validation, "{}", failure.message);
-        assert!(failure.message.contains("retires_at"), "{}", failure.message);
+        assert!(
+            failure
+                .message
+                .contains("retires_at"),
+            "{}",
+            failure.message
+        );
         assert_eq!(models(&catalog), vec!["gpt-4o"]);
-        assert!(!catalog.refresh_state_path().exists());
+        assert!(
+            !catalog
+                .refresh_state_path()
+                .exists()
+        );
 
         deprecated["providers"][0]["models"][0]["retires_at"] = json!("2027-01-01T00:00:00Z");
         source.publish(2, "1.0.4", &deprecated, |_| {});
@@ -1605,7 +1615,9 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(outcome, RefreshOutcome::Updated { .. }), "{outcome:?}");
-        let installed = &catalog.list_providers().unwrap()[0]["models"][0];
+        let installed = &catalog
+            .list_providers()
+            .unwrap()[0]["models"][0];
         assert_eq!(installed["status"], "deprecated");
         assert_eq!(installed["retires_at"], "2027-01-01T00:00:00Z");
     }

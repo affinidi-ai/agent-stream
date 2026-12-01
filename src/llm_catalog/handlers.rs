@@ -14,8 +14,8 @@ use tracing::info;
 
 use super::notifications::mark_update_notifications_read;
 use super::refresh::{
-    CatalogManifest, CatalogRefresher, Publications, RefreshFailure, RefreshFailureKind, RefreshOutcome,
-    publications, reset_sequence, rollback_catalog,
+    CatalogManifest, CatalogRefresher, Publications, RefreshFailure, RefreshFailureKind, RefreshOutcome, publications,
+    reset_sequence, rollback_catalog,
 };
 use super::review::{counted_new_models, fetch_published, new_models, put_off, read_record};
 use super::store::{CatalogError, LlmProviderCatalog};
@@ -263,10 +263,18 @@ pub async fn refresh_status(State(state): State<LlmCatalogState>) -> impl IntoRe
         Default::default()
     });
     let Publications { installed, waiting } = publications(&state.catalog);
-    let waiting = state.refresher.as_ref().and(waiting);
+    let waiting = state
+        .refresher
+        .as_ref()
+        .and(waiting);
     let later = waiting
         .as_ref()
-        .is_some_and(|waiting| record.later_version_id.as_deref() == Some(waiting.version_id.as_str()));
+        .is_some_and(|waiting| {
+            record
+                .later_version_id
+                .as_deref()
+                == Some(waiting.version_id.as_str())
+        });
     (
         StatusCode::OK,
         Json(serde_json::json!({
@@ -668,7 +676,12 @@ mod tests {
         let status = status_of(&state).await;
         assert_eq!(status["update_available"], false);
         assert_eq!(status["waiting"], Value::Null);
-        assert_eq!(later(&state, "agent-stream:2").await.0, StatusCode::CONFLICT);
+        assert_eq!(
+            later(&state, "agent-stream:2")
+                .await
+                .0,
+            StatusCode::CONFLICT
+        );
         assert_eq!(review(&state).await.0, StatusCode::BAD_REQUEST);
     }
 
@@ -720,7 +733,12 @@ mod tests {
         assert_eq!(before["providers"][1]["enum_value"], "mistral");
         assert_eq!(before["providers"][1]["switched_on"], false);
         assert_eq!(before["providers"][1]["models"], json!([{ "value": "m2", "name": "m2 name" }]));
-        assert_eq!(state.catalog.model_enabled("mistral", "m1"), Some(false));
+        assert_eq!(
+            state
+                .catalog
+                .model_enabled("mistral", "m1"),
+            Some(false)
+        );
 
         let mut mistral = state
             .catalog
@@ -739,7 +757,12 @@ mod tests {
             .update_provider("mistral", mistral)
             .await
             .unwrap();
-        assert_eq!(state.catalog.model_enabled("mistral", "m1"), Some(true));
+        assert_eq!(
+            state
+                .catalog
+                .model_enabled("mistral", "m1"),
+            Some(true)
+        );
 
         let (_, after) = review(&state).await;
         assert_eq!(after["new_model_count"], 2);
