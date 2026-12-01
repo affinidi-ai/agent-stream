@@ -186,6 +186,13 @@ changes:
         appliance's own network. A cloud metadata address is refused even when listed. The
         list is read once, so a holder of `integrations.edit` cannot widen it.
   fixed:
+    - timestamp: '2026-12-01T16:30:00.000Z'
+      title: Warn when audit events are dropped because the audit logger is not running
+      description: >-
+        An audit event raised before the audit logger started, or in a process that never
+        started it, was dropped without any log line. The first such event now logs one
+        warning, so a gap in the audit trail is visible; later ones stay quiet to keep the
+        log readable. An event dropped because the writer stopped still logs a warning each.
     - timestamp: '2026-11-29T12:00:00.000Z'
       title: End request spans when the request ends, not when its connection closes
       description: >-

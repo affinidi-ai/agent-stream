@@ -468,13 +468,36 @@ pub fn audit(event: DelegationAuditEvent) {
         guard.push(event);
         return;
     }
-    if let Some(sender) = AUDIT_SENDER.get()
-        && sender.send(event).is_err()
-    {
-        warn!(
-            target: "credential_delegation",
-            "Delegation audit channel closed — event dropped"
-        );
+    send_or_warn(AUDIT_SENDER.get(), &WARNED_WITHOUT_LOGGER, event);
+}
+
+static WARNED_WITHOUT_LOGGER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Send `event` to the audit writer. Without one the event is dropped, with a
+/// warning the first time `warned_without_logger` is still unset, so a path
+/// that audits before startup cannot flood the log; a closed channel warns on
+/// every event.
+fn send_or_warn(
+    sender: Option<&mpsc::UnboundedSender<DelegationAuditEvent>>,
+    warned_without_logger: &std::sync::atomic::AtomicBool,
+    event: DelegationAuditEvent,
+) {
+    match sender {
+        None => {
+            if !warned_without_logger.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                warn!(
+                    target: "credential_delegation",
+                    "Delegation audit logger is not initialised — audit events are dropped"
+                );
+            }
+        }
+        Some(sender) if sender.send(event).is_err() => {
+            warn!(
+                target: "credential_delegation",
+                "Delegation audit channel closed — event dropped"
+            );
+        }
+        Some(_) => {}
     }
 }
 
@@ -1263,6 +1286,25 @@ mod tests {
     fn an_audit_row_without_a_time_is_left_out_and_the_rows_around_it_are_answered() {
         assert_the_rows_around_an_unreadable_row_are_answered(
             r#"{"event_id":"5b7e1c3a-2d4f-4e6a-8b9c-0d1e2f3a4b5c","event":"token_injected","via_fabric":false}"#,
+        );
+    }
+
+    #[tokio::test]
+    async fn an_event_dropped_without_a_logger_is_warned_about_once() {
+        let warned = std::sync::atomic::AtomicBool::new(false);
+
+        let (logs, ()) = crate::observability::log_capture::capture_logs(async {
+            for _ in 0..2 {
+                send_or_warn(None, &warned, audit_event(DelegationAuditAction::TokenInjected, None, None, None, None));
+            }
+        })
+        .await;
+
+        assert_eq!(
+            logs.matches("audit logger is not initialised")
+                .count(),
+            1,
+            "{logs}"
         );
     }
 

@@ -508,7 +508,10 @@ records. Both answer every row with `occurred_at` and never `timestamp`, and bot
 `timestamp`, is left out of the page, its total and its category counts; the page then
 carries `unreadable_rows`, the number of such rows (absent when there are none), the read
 logs one warning with that count and never the row, and the dashboard's audit views show it.
-A row a text `filter` skips is never parsed, so it is not counted. Each record written is also forwarded to Governance Audit
+A row a text `filter` skips is never parsed, so it is not counted. An event raised while the
+audit logger is not running, such as before startup has created it, is not written: the first
+such event logs one warning, and every event dropped because the writer stopped logs one.
+Each record written is also forwarded to Governance Audit
 integrations (see [`INTEGRATIONS.md`](INTEGRATIONS.md#governance-audit-forwarding)).
 
 ## Usage telemetry
