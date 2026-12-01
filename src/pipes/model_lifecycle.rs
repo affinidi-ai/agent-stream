@@ -685,7 +685,13 @@ mod tests {
             message,
             "Model 'gpt-old' was retired on 2027-01-15 and can no longer be used. Choose another model for the Surface at /llm/p1?model_ref=%2Fpipe_type%2Fprovider%2Fmodel."
         );
-        assert_eq!(reference.lifecycle.replacement.as_deref(), Some("gpt-new"));
+        assert_eq!(
+            reference
+                .lifecycle
+                .replacement
+                .as_deref(),
+            Some("gpt-new")
+        );
         assert!(!message.contains("gpt-new"));
     }
 }

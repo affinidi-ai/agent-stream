@@ -679,7 +679,11 @@ mod tests {
             notification.message,
             "Surface Support bot uses model gpt-old, which retires on 2027-01-31. Choose another model for the Surface before then."
         );
-        assert!(!notification.message.contains("gpt-new"));
+        assert!(
+            !notification
+                .message
+                .contains("gpt-new")
+        );
         assert_eq!(notification.metadata["replacement"], "gpt-new");
     }
 
