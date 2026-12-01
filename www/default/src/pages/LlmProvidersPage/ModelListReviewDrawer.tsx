@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Offcanvas } from 'react-bootstrap';
 import { Link } from 'react-router-dom';
 import { AppButton } from '../../components/shared/AppButton';
@@ -32,22 +32,48 @@ const publishedText = (iso: string): string =>
 const modelCount = (providers: ReviewProvider[]): number =>
   providers.reduce((total, provider) => total + provider.models.length, 0);
 
-const ProviderGroup: React.FC<{ provider: ReviewProvider }> = ({ provider }) => (
-  <div className="llm-update-group" data-testid={`llm-update-provider-row-${provider.enum_value}`}>
-    <div className="llm-update-group-header">
-      <span>{provider.name}</span>
-      <span className="badge rounded-pill text-bg-primary">+{provider.models.length}</span>
+/** Chips shown per provider before "and N more". */
+export const CHIP_LIMIT = 12;
+/** Removed models listed before "Show all". */
+export const REMOVED_LIMIT = 5;
+
+const ProviderGroup: React.FC<{ provider: ReviewProvider }> = ({ provider }) => {
+  const [showAll, setShowAll] = useState(false);
+  const hidden = provider.models.length - CHIP_LIMIT;
+  const models = showAll || hidden <= 0 ? provider.models : provider.models.slice(0, CHIP_LIMIT);
+  return (
+    <div
+      className="llm-update-group"
+      data-testid={`llm-update-provider-row-${provider.enum_value}`}
+    >
+      <div className="llm-update-group-header">
+        <span>{provider.name}</span>
+        <span className="badge rounded-pill text-bg-primary">+{provider.models.length}</span>
+      </div>
+      <ul className="llm-update-chips" aria-label={`${provider.name} new models`}>
+        {models.map(model => (
+          <li key={model.value} className="llm-update-chip" title={model.name}>
+            {model.value}
+            <span className="llm-update-chip-tag">New</span>
+          </li>
+        ))}
+        {hidden > 0 && (
+          <li>
+            <button
+              type="button"
+              className="llm-update-chip-more"
+              aria-expanded={showAll}
+              onClick={() => setShowAll(value => !value)}
+              data-testid={`llm-update-provider-toggle-${provider.enum_value}`}
+            >
+              {showAll ? 'Show fewer' : `and ${hidden} more`}
+            </button>
+          </li>
+        )}
+      </ul>
     </div>
-    <ul className="llm-update-chips" aria-label={`${provider.name} new models`}>
-      {provider.models.map(model => (
-        <li key={model.value} className="llm-update-chip" title={model.name}>
-          {model.value}
-          <span className="llm-update-chip-tag">New</span>
-        </li>
-      ))}
-    </ul>
-  </div>
-);
+  );
+};
 
 const SummaryTile: React.FC<{ value: number; label: string; testId: string }> = ({
   value,
@@ -62,43 +88,74 @@ const SummaryTile: React.FC<{ value: number; label: string; testId: string }> = 
   </div>
 );
 
-const RemovedSection: React.FC<{ removed: RemovedModel[] }> = ({ removed }) => (
-  <section data-testid="llm-update-removed">
-    <h6 className="text-uppercase small fw-bold text-muted">Being removed</h6>
-    <ul className="list-group">
-      {removed.map(model => (
-        <li
-          key={`${model.provider}/${model.value}`}
-          className="list-group-item"
-          data-testid={`llm-update-removed-row-${model.provider}-${model.value}`}
-        >
-          <div className="d-flex justify-content-between align-items-center gap-2">
-            <span>
-              <code>{model.value}</code>{' '}
-              <small className="text-muted">· {model.provider_name}</small>
-            </span>
-            <span className="badge text-bg-warning">
-              {model.status === 'retired' ? 'Retired' : 'Deprecated'}
-            </span>
-          </div>
-          <small className="text-muted">It {removalPhrase(model)}.</small>
-        </li>
-      ))}
-    </ul>
-    <p className="small text-muted mt-2 mb-0">
-      Requests to a model fail from its removal date. Surfaces keep the model until someone changes
-      it.
-    </p>
-  </section>
-);
+const earliestRemoval = (removed: RemovedModel[]): string | undefined =>
+  removed
+    .map(model => model.retires_at)
+    .filter((date): date is string => Boolean(date))
+    .sort()[0];
 
-const configUrlFor = (affected: AffectedPipe[], pipeId: string, model: string): string => {
+const RemovedSection: React.FC<{ removed: RemovedModel[] }> = ({ removed }) => {
+  const [showAll, setShowAll] = useState(false);
+  const earliest = earliestRemoval(removed);
+  const shown = showAll ? removed : removed.slice(0, REMOVED_LIMIT);
+  return (
+    <section data-testid="llm-update-removed">
+      <h6 className="text-uppercase small fw-bold text-muted">Being removed</h6>
+      {removed.length > 1 && (
+        <p className="small fw-semibold mb-2" data-testid="llm-update-removed-summary">
+          {removed.length} models are being removed.
+          {earliest ? ` The earliest is ${removalDateText(earliest)}.` : ''}
+        </p>
+      )}
+      <ul className="list-group">
+        {shown.map(model => (
+          <li
+            key={`${model.provider}/${model.value}`}
+            className="list-group-item"
+            data-testid={`llm-update-removed-row-${model.provider}-${model.value}`}
+          >
+            <div className="d-flex justify-content-between align-items-center gap-2">
+              <span>
+                <code>{model.value}</code>{' '}
+                <small className="text-muted">· {model.provider_name}</small>
+              </span>
+              <span className="badge text-bg-warning">
+                {model.status === 'retired' ? 'Retired' : 'Deprecated'}
+              </span>
+            </div>
+            <small className="text-muted">It {removalPhrase(model)}.</small>
+          </li>
+        ))}
+      </ul>
+      {removed.length > REMOVED_LIMIT && (
+        <button
+          type="button"
+          className="btn btn-link btn-sm p-0 mt-1"
+          aria-expanded={showAll}
+          onClick={() => setShowAll(value => !value)}
+          data-testid="llm-update-removed-toggle"
+        >
+          {showAll ? 'Show fewer' : `Show all ${removed.length}`}
+        </button>
+      )}
+      <p className="small text-muted mt-2 mb-0">
+        Requests to a model fail from its removal date. Surfaces keep the model until someone
+        changes it.
+      </p>
+    </section>
+  );
+};
+
+/** The Surface canvas, on the variant that uses the model, without opening its config. */
+const canvasUrlFor = (affected: AffectedPipe[], pipeId: string, model: string): string => {
   const reference = affected
     .find(pipe => pipe.pipe_id === pipeId)
     ?.references.find(r => r.model === model);
-  return reference && isDashboardPath(reference.config_url)
-    ? reference.config_url
-    : `/llm/${encodeURIComponent(pipeId)}`;
+  if (!reference || !isDashboardPath(reference.config_url)) {
+    return `/llm/${encodeURIComponent(pipeId)}`;
+  }
+  const separator = reference.config_url.includes('?') ? '&' : '?';
+  return `${reference.config_url}${separator}view=canvas`;
 };
 
 const AffectedSection: React.FC<{ affected: AffectedPipe[]; onOpen: () => void }> = ({
@@ -141,7 +198,7 @@ const AffectedSection: React.FC<{ affected: AffectedPipe[]; onOpen: () => void }
               >
                 <strong>{pipe.name}</strong>
                 <Link
-                  to={configUrlFor(affected, pipe.id, group.model)}
+                  to={canvasUrlFor(affected, pipe.id, group.model)}
                   className="btn btn-link btn-sm p-0"
                   onClick={onOpen}
                   data-testid={`llm-update-affected-open-${pipe.id}`}

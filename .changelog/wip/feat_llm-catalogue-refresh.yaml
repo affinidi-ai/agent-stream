@@ -46,7 +46,8 @@ changes:
         opens a review drawer built from GET /api/v1/llm-providers/refresh/review: new models per
         switched-on provider, folded new models for providers that are off, new providers, which
         arrive disabled, the installed models the list newly marks deprecated or retired, and the
-        Surfaces of every tenant that use them, each with a link to its configuration. The route
+        Surfaces of every tenant that use them, each with a link that opens its canvas, on the
+        Variant that uses the model, with the LLM node marked. The route
         answers these as removed_models and affected_pipes. The drawer states what installing
         replaces and offers Not now and Install;
         an install error stays in the drawer. After an install, What changed reopens the review.

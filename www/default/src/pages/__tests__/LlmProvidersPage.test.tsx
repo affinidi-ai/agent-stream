@@ -194,8 +194,47 @@ describe('LlmProvidersPage', () => {
     expect(screen.getByTestId('llm-update-affected-row-s1')).toHaveTextContent('Support triage');
     expect(screen.getByTestId('llm-update-affected-open-s1')).toHaveAttribute(
       'href',
-      '/llm/s1?model_ref=%2Fpipe_type%2Fprovider%2Fmodel'
+      '/llm/s1?model_ref=%2Fpipe_type%2Fprovider%2Fmodel&view=canvas'
     );
+  });
+
+  it('shows the first models of a long list and the rest on request', async () => {
+    const many = Array.from({ length: 15 }, (_, i) => ({ value: `m${i}`, name: `M${i}` }));
+    const removed = Array.from({ length: 7 }, (_, i) => ({
+      ...REVIEW.removed_models[0],
+      value: `old${i}`,
+      name: `old${i}`,
+      retires_at: `2027-0${i + 1}-15T00:00:00Z`,
+    }));
+    mockGet.mockImplementation((url: string) =>
+      url === REVIEW_PATH
+        ? Promise.resolve({
+            data: {
+              ...REVIEW,
+              providers: [{ ...REVIEW.providers[0], models: many }],
+              removed_models: removed,
+            },
+          })
+        : serveResponse(url)
+    );
+    renderPage();
+    await openDrawer();
+
+    const chips = () =>
+      within(screen.getByRole('list', { name: 'OpenAI new models' })).getAllByRole('listitem');
+    expect(chips()).toHaveLength(13);
+    const toggle = screen.getByTestId('llm-update-provider-toggle-openai');
+    expect(toggle).toHaveTextContent('and 3 more');
+    fireEvent.click(toggle);
+    expect(chips()).toHaveLength(16);
+    expect(toggle).toHaveTextContent('Show fewer');
+
+    expect(screen.getByTestId('llm-update-removed-summary')).toHaveTextContent(
+      '7 models are being removed. The earliest is 15 Jan 2027.'
+    );
+    expect(screen.queryByTestId('llm-update-removed-row-openai-old5')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('llm-update-removed-toggle'));
+    expect(screen.getByTestId('llm-update-removed-row-openai-old6')).toBeInTheDocument();
   });
 
   it('says no Surface is affected when none uses a model being removed', async () => {

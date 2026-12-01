@@ -346,11 +346,19 @@ right, `min(720px, 100vw)` wide) built from `GET /llm-providers/refresh/review`:
   the provider and `+N`, then each model id as a light-blue monospace chip with a bold "NEW"
   tag, styled in `ModelListReviewDrawer.css`), new models of
   switched-off providers folded in `llm-update-not-used`, and new providers, which arrive
-  disabled. There is no Switch on and no Later.
-- **Being removed** (`llm-update-removed`, rows `llm-update-removed-row-<provider>-<model>`)
-  and **Affected Surfaces** (`llm-update-affected`), grouped by model
+  disabled. There is no Switch on and no Later. A group shows its first `CHIP_LIMIT` (12)
+  chips, then **and N more** (`llm-update-provider-toggle-<enum>`), which expands to the full
+  list and back to **Show fewer**.
+- **Being removed** (`llm-update-removed`, rows `llm-update-removed-row-<provider>-<model>`).
+  With several models it leads with "N models are being removed. The earliest is {date}."
+  (`llm-update-removed-summary`) and lists the first `REMOVED_LIMIT` (5), with **Show all N**
+  (`llm-update-removed-toggle`) for the rest.
+- **Affected Surfaces** (`llm-update-affected`), grouped by model
   (`llm-update-affected-group-<model>`), each Surface with **Open**
-  (`llm-update-affected-open-<id>`) to its `config_url`, or `llm-update-affected-none`.
+  (`llm-update-affected-open-<id>`) to its `config_url` plus `view=canvas`, or
+  `llm-update-affected-none`. `view=canvas` makes the Surface page switch to the variant in
+  `model_ref` and stay on the canvas, where the LLM node's lifecycle ring and notice show,
+  instead of opening the LLM config editor.
 - The footer shows `INSTALL_NOTE`, **Not now** (`llm-update-not-now-button`) and **Install
   model list {version}** (`llm-refresh-update`), which calls `POST /llm-providers/refresh`
   without a confirm dialog. An install error stays in the drawer (`llm-install-error`); on

@@ -48,6 +48,24 @@
   text-transform: uppercase;
 }
 
+.llm-update-chip-more {
+  border: 0;
+  background: transparent;
+  padding: 0.12rem 0.45rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--bs-primary, #4a90e2);
+  cursor: pointer;
+}
+
+.llm-update-chip-more:hover {
+  text-decoration: underline;
+}
+
+body.dark-theme .llm-update-chip-more {
+  color: #93c5fd;
+}
+
 body.dark-theme .llm-update-group {
   border-color: rgba(255, 255, 255, 0.12);
 }

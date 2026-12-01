@@ -611,6 +611,8 @@ const EditPipePage: React.FC = () => {
   }, [pipeBuilder, templates]);
 
   const modelRef = searchParams.get('model_ref');
+  // `view=canvas` switches to the referenced variant but stays on the canvas.
+  const modelRefOnCanvas = searchParams.get('view') === 'canvas';
   const activeVariantIndex = React.useMemo(() => {
     const index = snapshots.variants.findIndex(v => v.id === snapshots.activeVariantId);
     return index >= 0 ? index : null;
@@ -634,7 +636,7 @@ const EditPipePage: React.FC = () => {
   }, [modelLifecycleModels]);
 
   const openModelRef = React.useCallback(
-    (path: string) => {
+    (path: string, onCanvas: boolean) => {
       const target = modelRefTarget(path);
       if (!target) return;
       const variantId =
@@ -644,12 +646,15 @@ const EditPipePage: React.FC = () => {
       if (!variantId) return;
       if (variantId !== (snapshots.activeVariantId ?? BASE_VARIANT_ID)) {
         handleSwitchVariant(variantId);
+      } else if (onCanvas) {
+        return;
       } else if (
         target.nodeId !== '__surface__' &&
         !pipeBuilder.builder.state.nodes.some(n => n.id === target.nodeId)
       ) {
         return;
       }
+      if (onCanvas) return;
       openEditor(target.nodeId);
     },
     [
@@ -666,8 +671,15 @@ const EditPipePage: React.FC = () => {
     if (!modelRef || loading || configLoading || handledModelRefRef.current === modelRef) return;
     if (pipeBuilder.builder.state.nodes.length === 0) return;
     handledModelRefRef.current = modelRef;
-    openModelRef(modelRef);
-  }, [modelRef, loading, configLoading, openModelRef, pipeBuilder.builder.state.nodes.length]);
+    openModelRef(modelRef, modelRefOnCanvas);
+  }, [
+    modelRef,
+    modelRefOnCanvas,
+    loading,
+    configLoading,
+    openModelRef,
+    pipeBuilder.builder.state.nodes.length,
+  ]);
 
   // Open / close the variants catalog panel (a synthetic left-cluster
   // view; the pipe builder has no canvas node for variants).
