@@ -597,14 +597,18 @@ mod tests {
                 })
                 .collect();
             stages.sort();
-            assert_eq!(stages, vec!["deprecated", "retired", "retiring_30_days", "retiring_7_days"], "{user_id}");
+            assert_eq!(
+                stages,
+                vec!["deprecated", "retired", "retiring_30_days", "retiring_7_days"],
+                "the owner and each administrator get every stage once"
+            );
         }
         for user_id in ["other", "pending-admin"] {
             assert!(
                 sent_to(&f.store, user_id)
                     .await
                     .is_empty(),
-                "{user_id}"
+                "a user who neither owns the Surface nor is an approved administrator gets no notice"
             );
         }
     }
