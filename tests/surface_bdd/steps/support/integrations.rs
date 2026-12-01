@@ -48,6 +48,49 @@ pub(crate) async fn saved_integration(
         .cloned()
 }
 
+/// Send the saved integration named `name` back through `client` with
+/// `change` applied to its configuration, as an edit form would.
+pub(crate) async fn edit_integration(
+    world: &SurfaceWorld,
+    client: &AdminClient,
+    name: &str,
+    change: impl FnOnce(&mut Value),
+) -> RecordedResponse {
+    let saved = saved_integration(world, name)
+        .await
+        .unwrap_or_else(|| panic!("expected integration {name:?} to be saved"));
+    let mut configuration = saved["configuration"].clone();
+    change(&mut configuration);
+    let id = saved["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected integration {name:?} to have an id: {saved}"));
+    client
+        .put_admin_json(
+            &format!("/v1/integrations/{id}"),
+            json!({
+                "name": saved["name"],
+                "description": saved["description"],
+                "type": saved["type"],
+                "configuration": configuration,
+                "content": saved["content"],
+                "status": saved["status"]
+            }),
+        )
+        .await
+}
+
+/// A SASL password for one scenario, never the same twice.
+pub(crate) fn scenario_password() -> String {
+    format!(
+        "kafka-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system time before UNIX_EPOCH")
+            .as_nanos()
+    )
+}
+
 /// The response to the scenario's integration change.
 pub(crate) fn integration_change(world: &SurfaceWorld) -> &RecordedResponse {
     world
