@@ -5,7 +5,7 @@ import LLMProviderSelector, {
 } from '../../../components/shared/LLMProviderSelector';
 import { Secret } from '../../../components/shared/SecretSelector';
 import { DeciderLlm } from '../../../components/shared/deciderModel';
-import { isModelEnabled } from '../../../utils/modelVisibility';
+import { isModelSelectable } from '../../../utils/modelVisibility';
 import { useLlmTargetCatalog } from './useLlmTargetCatalog';
 
 interface DeciderLlmEditorProps {
@@ -95,7 +95,7 @@ const DeciderLlmEditorView: React.FC<{
         updated.endpoint_url = `${baseUrl}${versionPrefix}${chatEndpoint.path}`;
       }
       if (provider?.models?.[0]) {
-        const firstEnabled = provider.models.find(isModelEnabled) ?? provider.models[0];
+        const firstEnabled = provider.models.find(isModelSelectable) ?? provider.models[0];
         updated.model = firstEnabled.value;
         updated.capabilities = firstEnabled.capabilities || {};
       }

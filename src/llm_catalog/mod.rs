@@ -8,6 +8,7 @@
 //! runtime and is never overwritten by the seed once present.
 
 pub mod handlers;
+mod lifecycle_notices;
 mod notifications;
 mod refresh;
 mod review;
@@ -15,6 +16,7 @@ pub mod router;
 pub mod store;
 mod update_check;
 
+pub use lifecycle_notices::spawn_lifecycle_notices;
 pub use store::{LlmProviderCatalog, retain_enabled_models};
 #[cfg(test)]
 pub(crate) use update_check::UpdateCheckTask;

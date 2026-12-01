@@ -14,8 +14,7 @@ export type RefreshResponse =
       publication_sequence: number;
     };
 
-export const REFRESH_CONFIRM =
-  'Install the published model list?\n\n' +
+export const INSTALL_NOTE =
   'Models, endpoints and prices of built-in providers are replaced, including changes you made to them. ' +
   'Base URLs and API key settings stay as they are. New providers are added disabled. ' +
   'Keep your own models and prices on the Custom tab.';

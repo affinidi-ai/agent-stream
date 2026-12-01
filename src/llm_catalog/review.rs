@@ -2,7 +2,8 @@
 //!
 //! The review lists, per provider, the models the waiting publication adds
 //! and whether the provider is switched on. Only models of switched-on
-//! providers are counted: a refresh adds the others disabled.
+//! providers are counted: a refresh adds the others disabled. It also lists
+//! the installed models the publication newly marks deprecated or retired.
 //!
 //! `llm_catalog_review.json`, next to `llm.json`, records when the last update
 //! check succeeded and the `version_id` of the publication an administrator
@@ -15,11 +16,12 @@ use std::sync::Mutex;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::refresh::{CatalogManifest, RefreshFailure, RefreshFailureKind, download_catalog};
 use super::store::{
-    CatalogError, LlmProviderCatalog, ModelStatus, awaits_approval, model_lifecycle, write_file_atomically,
+    CatalogError, LlmProviderCatalog, ModelLifecycle, ModelStatus, awaits_approval, model_lifecycle,
+    write_file_atomically,
 };
 
 const RECORD_FILE: &str = "llm_catalog_review.json";
@@ -142,9 +144,7 @@ pub(crate) fn new_models(
         .iter()
         .filter_map(|provider| {
             let enum_value = text(provider, "enum_value")?;
-            let stored = stored.iter().find(|stored| {
-                text(stored, "enum_value").is_some_and(|stored| stored.eq_ignore_ascii_case(enum_value))
-            });
+            let stored = find_provider(stored, enum_value);
             let known = stored
                 .map(model_values)
                 .unwrap_or_default();
@@ -177,6 +177,118 @@ pub(crate) fn new_models(
             })
         })
         .collect()
+}
+
+/// An installed model the waiting publication newly marks deprecated or retired.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct RemovedModel {
+    /// Id of the stored provider.
+    pub provider: String,
+    pub provider_name: String,
+    pub value: String,
+    pub name: String,
+    #[serde(flatten)]
+    pub lifecycle: ModelLifecycle,
+}
+
+fn find_provider<'a>(
+    stored: &'a [Value],
+    enum_value: &str,
+) -> Option<&'a Value> {
+    stored
+        .iter()
+        .find(|stored| text(stored, "enum_value").is_some_and(|stored| stored.eq_ignore_ascii_case(enum_value)))
+}
+
+fn find_model<'a>(
+    provider: &'a Value,
+    value: &str,
+) -> Option<&'a Value> {
+    provider
+        .get("models")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|model| text(model, "value") == Some(value))
+}
+
+/// The models a `stored` provider holds that the `published` one marks
+/// deprecated or retired with a lifecycle the stored entry does not already
+/// carry, earliest retirement first. Models the appliance does not hold are
+/// left out: a refresh never offers them.
+pub(crate) fn removed_models(
+    stored: &[Value],
+    published: &[Value],
+) -> Vec<RemovedModel> {
+    let mut removed: Vec<RemovedModel> = published
+        .iter()
+        .filter_map(|provider| Some((provider, find_provider(stored, text(provider, "enum_value")?)?)))
+        .flat_map(|(provider, stored_provider)| {
+            provider
+                .get("models")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(move |model| {
+                    let value = text(model, "value")?;
+                    let lifecycle = model_lifecycle(model).ok()?;
+                    let stored_model = find_model(stored_provider, value)?;
+                    let unchanged = model_lifecycle(stored_model).is_ok_and(|stored| stored == lifecycle);
+                    if lifecycle.status == ModelStatus::Active || unchanged {
+                        return None;
+                    }
+                    let provider = text(stored_provider, "enum_value")?;
+                    Some(RemovedModel {
+                        provider: provider.to_string(),
+                        provider_name: text(stored_provider, "name")
+                            .unwrap_or(provider)
+                            .to_string(),
+                        value: value.to_string(),
+                        name: text(stored_model, "name")
+                            .unwrap_or(value)
+                            .to_string(),
+                        lifecycle,
+                    })
+                })
+        })
+        .collect();
+    removed.sort_by(|a, b| {
+        let key = |m: &RemovedModel| {
+            (
+                m.lifecycle
+                    .retires_at
+                    .is_none(),
+                m.lifecycle.retires_at,
+            )
+        };
+        key(a)
+            .cmp(&key(b))
+            .then_with(|| a.provider.cmp(&b.provider))
+            .then_with(|| a.value.cmp(&b.value))
+    });
+    removed
+}
+
+/// Provider documents carrying only the published lifecycle of each `removed`
+/// model, to find the Surfaces that use them.
+pub(crate) fn lifecycle_providers(removed: &[RemovedModel]) -> Vec<Value> {
+    let mut providers: Vec<Value> = Vec::new();
+    for model in removed {
+        let mut entry = serde_json::to_value(&model.lifecycle).unwrap_or_else(|_| json!({}));
+        entry["value"] = json!(model.value);
+        match providers
+            .iter_mut()
+            .find(|provider| text(provider, "enum_value") == Some(model.provider.as_str()))
+        {
+            Some(provider) => {
+                if let Some(models) = provider["models"].as_array_mut() {
+                    models.push(entry);
+                }
+            }
+            None => providers.push(json!({ "enum_value": model.provider, "models": [entry] })),
+        }
+    }
+    providers
 }
 
 pub(crate) fn counted_new_models(providers: &[ProviderNewModels]) -> usize {
@@ -456,6 +568,93 @@ pub(crate) mod tests {
         published["models"][1]["status"] = json!("deprecated");
         published["models"][2]["status"] = json!("retired");
         assert!(new_models(&stored, &[published]).is_empty());
+    }
+
+    #[test]
+    fn an_installed_model_newly_deprecated_or_retired_is_removed() {
+        let mut stored_openai = provider("openai", &["gpt-4o", "o4-mini", "o3", "gpt-old"], json!({}));
+        stored_openai["models"][3]["status"] = json!("deprecated");
+        stored_openai["models"][3]["retires_at"] = json!("2027-01-15T00:00:00Z");
+        let stored = vec![stored_openai, provider("anthropic", &["claude-3"], json!({ "enabled": false }))];
+
+        let mut published_openai = provider("OpenAI", &["gpt-4o", "o4-mini", "o3", "gpt-old", "gpt-new"], json!({}));
+        published_openai["models"][1]["status"] = json!("deprecated");
+        published_openai["models"][1]["retires_at"] = json!("2027-03-31T00:00:00Z");
+        published_openai["models"][1]["replacement"] = json!("gpt-4o");
+        published_openai["models"][2]["status"] = json!("retired");
+        published_openai["models"][2]["retires_at"] = json!("2027-02-28T00:00:00Z");
+        published_openai["models"][3]["status"] = json!("deprecated");
+        published_openai["models"][3]["retires_at"] = json!("2027-01-15T00:00:00Z");
+        published_openai["models"][4]["status"] = json!("deprecated");
+        published_openai["models"][4]["retires_at"] = json!("2027-01-01T00:00:00Z");
+        let mut published_anthropic = provider("anthropic", &["claude-3"], json!({}));
+        published_anthropic["models"][0]["status"] = json!("deprecated");
+        published_anthropic["models"][0]["retires_at"] = json!("2027-06-30T00:00:00Z");
+        let published = vec![published_openai, published_anthropic, provider("newco", &["x1"], json!({}))];
+
+        let removed = removed_models(&stored, &published);
+
+        let summary: Vec<(&str, &str, &str, ModelStatus)> = removed
+            .iter()
+            .map(|m| (m.provider.as_str(), m.provider_name.as_str(), m.value.as_str(), m.lifecycle.status))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("openai", "OPENAI", "o3", ModelStatus::Retired),
+                ("openai", "OPENAI", "o4-mini", ModelStatus::Deprecated),
+                ("anthropic", "ANTHROPIC", "claude-3", ModelStatus::Deprecated),
+            ]
+        );
+        assert_eq!(removed[1].name, "o4-mini name");
+        assert_eq!(
+            removed[1]
+                .lifecycle
+                .replacement
+                .as_deref(),
+            Some("gpt-4o")
+        );
+        let body = serde_json::to_value(&removed[1]).unwrap();
+        assert_eq!(body["status"], "deprecated");
+        assert_eq!(body["retires_at"], "2027-03-31T00:00:00Z");
+    }
+
+    #[test]
+    fn a_publication_without_lifecycle_changes_removes_nothing() {
+        let stored = vec![provider("openai", &["gpt-4o", "o4-mini"], json!({}))];
+        let mut published = provider("openai", &["gpt-4o", "o4-mini"], json!({}));
+        published["models"][1]["status"] = json!("active");
+
+        assert!(removed_models(&stored, &[published]).is_empty());
+        assert!(removed_models(&stored, &stored).is_empty());
+        assert!(removed_models(&[], &stored).is_empty());
+    }
+
+    #[test]
+    fn lifecycle_providers_group_the_removed_models_by_provider() {
+        let stored =
+            vec![provider("openai", &["o3", "o4-mini"], json!({})), provider("anthropic", &["claude-3"], json!({}))];
+        let mut published = stored.clone();
+        for (provider, model) in [(0, 0), (0, 1), (1, 0)] {
+            published[provider]["models"][model]["status"] = json!("deprecated");
+            published[provider]["models"][model]["retires_at"] = json!("2027-01-15T00:00:00Z");
+        }
+
+        let providers = lifecycle_providers(&removed_models(&stored, &published));
+
+        assert_eq!(providers.len(), 2);
+        assert_eq!(providers[0]["enum_value"], "anthropic");
+        assert_eq!(providers[0]["models"][0]["value"], "claude-3");
+        assert_eq!(providers[1]["enum_value"], "openai");
+        let values: Vec<&str> = providers[1]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["value"].as_str())
+            .collect();
+        assert_eq!(values, vec!["o3", "o4-mini"]);
+        assert_eq!(providers[1]["models"][1]["status"], "deprecated");
+        assert!(lifecycle_providers(&[]).is_empty());
     }
 
     #[tokio::test]

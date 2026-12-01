@@ -20,6 +20,8 @@ pub enum NotificationAction {
     UserApproval,
     /// A newer built-in model catalog publication is waiting to be installed
     LlmCatalogUpdate,
+    /// A Surface uses a catalog model that is deprecated or retired
+    ModelLifecycle,
 }
 
 /// Represents the status of a notification

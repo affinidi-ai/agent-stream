@@ -28,6 +28,7 @@ pub mod metering;
 pub mod metrics;
 pub mod metrics_store;
 pub mod modality;
+pub mod model_lifecycle;
 pub mod model_usage;
 pub mod parsers;
 pub mod pipe_variants;

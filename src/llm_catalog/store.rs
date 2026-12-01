@@ -457,6 +457,15 @@ impl LlmProviderCatalog {
             .unwrap_or_else(|| PathBuf::from("llm_catalog_refresh.json"))
     }
 
+    /// Path of the record of model lifecycle notices already sent
+    /// (`model_lifecycle_notices.json`), kept next to `llm.json`.
+    pub(crate) fn lifecycle_notices_path(&self) -> PathBuf {
+        self.path
+            .parent()
+            .map(|p| p.join("model_lifecycle_notices.json"))
+            .unwrap_or_else(|| PathBuf::from("model_lifecycle_notices.json"))
+    }
+
     /// Whether `llm.json.bak` exists, which means a refresh replaced the
     /// built-in catalog and no rollback restored it since.
     pub(crate) fn has_backup(&self) -> bool {

@@ -16,7 +16,7 @@ use crate::auth_manager::pat::PatResourceScope;
 use crate::identity::state::IdentityApiState;
 use crate::pipes::catalog::IdeCatalogConfig;
 use crate::pipes::config::CacheConfig;
-use crate::pipes::judge_jury::{JudgeConfig, LLMTarget};
+use crate::pipes::judge_jury::{DeciderStrategy, JudgeConfig, JuryConfig, LLMTarget, MirrorMode};
 use crate::pipes::prompt_guard::PromptGuardConfig;
 use crate::pipes::types::llm::LLMProvider;
 use crate::pipes::{FileSystemPipeStore, PipeConfig, PipeType};
@@ -35,6 +35,12 @@ pub enum ModelReferenceKind {
     PromptGuardExternal,
     Judge,
     CacheEmbedder,
+    Juror,
+    DeciderRouter,
+    DeciderCandidate,
+    DeciderMerger,
+    FailoverTarget,
+    LoadBalancingTarget,
 }
 
 /// One model reference inside one Surface config.
@@ -237,7 +243,7 @@ pub async fn get_model_usage(
     }))
 }
 
-fn visible_pipes(
+pub(crate) fn visible_pipes(
     pipes: Vec<PipeConfig>,
     context: Option<&PatTenantContext>,
     scope: Option<&PatResourceScope>,
@@ -300,7 +306,15 @@ fn pipe_references(
         variant: None,
     };
     collect_pipe_type(&mut found, &base, &pipe.pipe_type, by_id);
-    collect_guards(&mut found, &base, pipe.prompt_guard.as_ref(), pipe.judge.as_ref(), pipe.cache.as_ref());
+    collect_guards(
+        &mut found,
+        &base,
+        pipe.prompt_guard.as_ref(),
+        pipe.judge.as_ref(),
+        pipe.jury.as_ref(),
+        pipe.cache.as_ref(),
+    );
+    collect_dispatch_targets(&mut found, &base, pipe);
 
     for (index, rule) in pipe
         .routing_rules
@@ -340,10 +354,61 @@ fn pipe_references(
                 .prompt_guard
                 .as_ref(),
             overrides.judge.as_ref(),
+            overrides.jury.as_ref(),
             overrides.cache.as_ref(),
         );
     }
     found
+}
+
+fn collect_dispatch_targets(
+    found: &mut Found,
+    location: &Location,
+    pipe: &PipeConfig,
+) {
+    if let Some(decider) = pipe
+        .decider
+        .as_ref()
+        .filter(|decider| decider.enabled)
+    {
+        if decider.strategy == DeciderStrategy::Route
+            && let Some(router) = &decider.llm
+        {
+            push_target(found, location, ModelReferenceKind::DeciderRouter, "/decider/llm/model", router);
+        }
+        for (index, candidate) in decider
+            .candidates
+            .iter()
+            .enumerate()
+        {
+            let path = format!("/decider/candidates/{index}/llm/model");
+            push_target(found, location, ModelReferenceKind::DeciderCandidate, &path, &candidate.llm);
+        }
+        if decider.strategy == DeciderStrategy::Mirror
+            && decider.mirror.mode == MirrorMode::Merge
+            && let Some(merger) = &decider.mirror.merger
+        {
+            push_target(found, location, ModelReferenceKind::DeciderMerger, "/decider/mirror/merger/model", merger);
+        }
+    }
+    for (index, target) in pipe
+        .failover
+        .iter()
+        .flat_map(|failover| failover.targets.iter())
+        .enumerate()
+    {
+        let path = format!("/failover/targets/{index}/llm/model");
+        push_target(found, location, ModelReferenceKind::FailoverTarget, &path, &target.llm);
+    }
+    for (index, target) in pipe
+        .load_balancing
+        .iter()
+        .flat_map(|lb| lb.targets.iter())
+        .enumerate()
+    {
+        let path = format!("/load_balancing/targets/{index}/llm/model");
+        push_target(found, location, ModelReferenceKind::LoadBalancingTarget, &path, &target.llm);
+    }
 }
 
 fn collect_pipe_type(
@@ -403,6 +468,7 @@ fn collect_guards(
     location: &Location,
     prompt_guard: Option<&PromptGuardConfig>,
     judge: Option<&JudgeConfig>,
+    jury: Option<&JuryConfig>,
     cache: Option<&CacheConfig>,
 ) {
     if let Some(guard) = prompt_guard {
@@ -428,6 +494,16 @@ fn collect_guards(
     }
     if let Some(judge) = judge {
         push_target(found, location, ModelReferenceKind::Judge, "/judge/llm/model", &judge.llm);
+    }
+    for (index, juror) in jury
+        .filter(|jury| jury.enabled)
+        .iter()
+        .flat_map(|jury| jury.jurors.iter())
+        .enumerate()
+        .filter(|(_, juror)| juror.enabled)
+    {
+        let path = format!("/jury/jurors/{index}/llm/model");
+        push_target(found, location, ModelReferenceKind::Juror, &path, &juror.llm);
     }
     if let Some(embedder) = cache.and_then(|cache| cache.embedder.as_ref()) {
         let reference = location.reference(ModelReferenceKind::CacheEmbedder, "/cache/embedder/model", None);
@@ -710,6 +786,211 @@ mod tests {
         );
     }
 
+    fn juror(
+        enabled: bool,
+        model: &str,
+    ) -> Value {
+        json!({ "enabled": enabled, "name": model, "system_prompt": "", "llm": target(model) })
+    }
+
+    fn paths_to(
+        index: &ModelUsageIndex,
+        model: &str,
+    ) -> Vec<String> {
+        references_to(index, model)
+            .into_iter()
+            .map(|(_, r)| r.path)
+            .collect()
+    }
+
+    #[test]
+    fn test_scan_enabled_jurors_of_enabled_jury() {
+        let mut pipe = llm_pipe("p1", None, "gpt-4o");
+        pipe.jury = Some(from(json!({
+            "enabled": true,
+            "jurors": [juror(false, "juror-off"), juror(true, "juror-on")],
+        })));
+
+        let index = scan(&[pipe]);
+
+        assert_eq!(
+            references_to(&index, "juror-on"),
+            vec![("p1".to_string(), reference(ModelReferenceKind::Juror, "/jury/jurors/1/llm/model", Some("openai")))]
+        );
+        assert!(references_to(&index, "juror-off").is_empty());
+    }
+
+    #[test]
+    fn test_scan_disabled_jury_lists_no_jurors() {
+        let mut pipe = llm_pipe("p1", None, "gpt-4o");
+        pipe.jury = Some(from(json!({ "enabled": false, "jurors": [juror(true, "juror-on")] })));
+
+        assert!(references_to(&scan(&[pipe]), "juror-on").is_empty());
+    }
+
+    #[test]
+    fn test_scan_variant_jury_override_records_variant_alias() {
+        let mut pipe = llm_pipe("p1", None, "gpt-4o");
+        pipe.variants = from(json!([{
+            "id": "v1",
+            "alias": "strict",
+            "name": "Strict",
+            "overrides": { "jury": { "enabled": true, "jurors": [juror(true, "juror-strict")] } },
+        }]));
+
+        assert_eq!(
+            references_to(&scan(&[pipe]), "juror-strict"),
+            vec![(
+                "p1".to_string(),
+                ModelReference {
+                    variant: Some("strict".to_string()),
+                    ..reference(
+                        ModelReferenceKind::Juror,
+                        "/variants/0/overrides/jury/jurors/0/llm/model",
+                        Some("openai")
+                    )
+                }
+            )]
+        );
+    }
+
+    #[test]
+    fn test_scan_route_decider_router_and_candidates_without_merger() {
+        let mut pipe = llm_pipe("p1", None, "gpt-4o");
+        pipe.decider = Some(from(json!({
+            "enabled": true,
+            "strategy": "route",
+            "llm": target("router-mini"),
+            "candidates": [
+                { "id": "a", "name": "A", "llm": target("cand-a") },
+                { "id": "b", "name": "B", "llm": target("cand-b") },
+            ],
+            "mirror": { "mode": "merge", "merger": target("merger-x") },
+        })));
+
+        let index = scan(&[pipe]);
+
+        assert_eq!(
+            references_to(&index, "router-mini"),
+            vec![(
+                "p1".to_string(),
+                reference(ModelReferenceKind::DeciderRouter, "/decider/llm/model", Some("openai"))
+            )]
+        );
+        assert_eq!(
+            references_to(&index, "cand-b"),
+            vec![(
+                "p1".to_string(),
+                reference(ModelReferenceKind::DeciderCandidate, "/decider/candidates/1/llm/model", Some("openai"))
+            )]
+        );
+        assert_eq!(paths_to(&index, "cand-a"), vec!["/decider/candidates/0/llm/model".to_string()]);
+        assert!(references_to(&index, "merger-x").is_empty());
+    }
+
+    #[test]
+    fn test_scan_mirror_decider_merger_without_router() {
+        let mut pipe = llm_pipe("p1", None, "gpt-4o");
+        pipe.decider = Some(from(json!({
+            "enabled": true,
+            "strategy": "mirror",
+            "llm": target("router-mini"),
+            "candidates": [{ "id": "a", "name": "A", "llm": target("cand-a") }],
+            "mirror": { "mode": "merge", "merger": target("merger-x") },
+        })));
+
+        let index = scan(&[pipe]);
+
+        assert_eq!(
+            references_to(&index, "merger-x"),
+            vec![(
+                "p1".to_string(),
+                reference(ModelReferenceKind::DeciderMerger, "/decider/mirror/merger/model", Some("openai"))
+            )]
+        );
+        assert!(references_to(&index, "router-mini").is_empty());
+    }
+
+    #[test]
+    fn test_scan_mirror_collect_and_disabled_decider_list_no_merger_or_candidates() {
+        let mut collect = llm_pipe("collect", None, "gpt-4o");
+        collect.decider = Some(from(json!({
+            "enabled": true,
+            "strategy": "mirror",
+            "candidates": [{ "id": "a", "name": "A", "llm": target("cand-a") }],
+            "mirror": { "mode": "collect", "merger": target("merger-x") },
+        })));
+        let mut disabled = llm_pipe("disabled", None, "gpt-4o");
+        disabled.decider = Some(from(json!({
+            "enabled": false,
+            "llm": target("router-off"),
+            "candidates": [{ "id": "a", "name": "A", "llm": target("cand-off") }],
+        })));
+
+        let index = scan(&[collect, disabled]);
+
+        assert!(references_to(&index, "merger-x").is_empty());
+        assert!(references_to(&index, "router-off").is_empty());
+        assert!(references_to(&index, "cand-off").is_empty());
+        assert_eq!(paths_to(&index, "cand-a"), vec!["/decider/candidates/0/llm/model".to_string()]);
+    }
+
+    #[test]
+    fn test_scan_failover_and_load_balancing_targets_even_when_off() {
+        let mut pipe = llm_pipe("p1", None, "gpt-4o");
+        pipe.failover = Some(from(json!({
+            "enabled": false,
+            "targets": [{ "llm": target("fo-a") }, { "llm": target("fo-b") }],
+        })));
+        pipe.load_balancing = Some(from(json!({ "enabled": false, "targets": [{ "llm": target("lb-a") }] })));
+
+        let index = scan(&[pipe]);
+
+        assert_eq!(
+            references_to(&index, "fo-b"),
+            vec![(
+                "p1".to_string(),
+                reference(ModelReferenceKind::FailoverTarget, "/failover/targets/1/llm/model", Some("openai"))
+            )]
+        );
+        assert_eq!(paths_to(&index, "fo-a"), vec!["/failover/targets/0/llm/model".to_string()]);
+        assert_eq!(
+            references_to(&index, "lb-a"),
+            vec![(
+                "p1".to_string(),
+                reference(
+                    ModelReferenceKind::LoadBalancingTarget,
+                    "/load_balancing/targets/0/llm/model",
+                    Some("openai")
+                )
+            )]
+        );
+    }
+
+    #[test]
+    fn test_reference_kind_serializes_snake_case() {
+        let kinds = [
+            ModelReferenceKind::Juror,
+            ModelReferenceKind::DeciderRouter,
+            ModelReferenceKind::DeciderCandidate,
+            ModelReferenceKind::DeciderMerger,
+            ModelReferenceKind::FailoverTarget,
+            ModelReferenceKind::LoadBalancingTarget,
+        ];
+
+        assert_eq!(
+            serde_json::to_value(kinds).ok(),
+            Some(json!([
+                "juror",
+                "decider_router",
+                "decider_candidate",
+                "decider_merger",
+                "failover_target",
+                "load_balancing_target"
+            ]))
+        );
+    }
+
     #[test]
     fn test_scan_variant_overrides_record_variant_alias() {
         let mut pipe = llm_pipe("p1", None, "gpt-4o");
@@ -753,7 +1034,19 @@ mod tests {
         let index = scan(&[llm_pipe("p1", None, "gpt-4o")]);
 
         assert_eq!(index.reference_count(), 1);
-        for model in ["judge-mini", "pii-a", "guard-model", "text-embedding-3-small", "llama-fast"] {
+        for model in [
+            "judge-mini",
+            "pii-a",
+            "guard-model",
+            "text-embedding-3-small",
+            "llama-fast",
+            "juror-on",
+            "router-mini",
+            "cand-a",
+            "merger-x",
+            "fo-a",
+            "lb-a",
+        ] {
             assert!(
                 index
                     .find_model(model)

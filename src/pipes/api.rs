@@ -280,6 +280,9 @@ pub(crate) async fn prepare_pipe_execution(
             return Err((status, e.to_string()));
         }
     };
+    if let Err(retired) = crate::pipes::model_lifecycle::check_request_models(&pipe_config) {
+        return Err((StatusCode::GONE, crate::pipes::model_lifecycle::retired_model_message(&retired)));
+    }
 
     // Fetch the executor from the shared global cache so rate-limit and
     // circuit-breaker state persist across sandbox requests (and stay in sync

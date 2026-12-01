@@ -5,6 +5,7 @@ import { formatDateTime } from '../utils/stringUtils';
 import { DeleteButton } from '../components/shared/DeleteButton';
 import { type DeleteOutcome, rejectSuccessMessage } from '../utils/userDelete';
 import { usePermissions } from '../context/PermissionsContext';
+import { isModelLifecycleNotification, lifecycleNoticeLink } from '../utils/modelLifecycle';
 
 interface Notification {
   id: string;
@@ -18,6 +19,9 @@ interface Notification {
     version?: string;
     publication_sequence?: number;
     published_at?: string;
+    pipe_id?: string;
+    model?: string;
+    config_url?: string;
   };
   status: 'new' | 'read' | 'deleted';
   created_at: string;
@@ -347,6 +351,22 @@ const NotificationsPage: React.FC = () => {
                           data-testid="notification-models-page-link"
                         >
                           Go to Models page
+                        </Link>
+                      </div>
+                    )}
+
+                  {isModelLifecycleNotification(selectedNotification) &&
+                    lifecycleNoticeLink(selectedNotification.metadata) && (
+                      <div className="d-flex align-items-center justify-content-between border rounded p-3 mb-3 bg-light">
+                        <span className="text-muted">
+                          Open the configuration that uses {selectedNotification.metadata?.model} to
+                          switch it to another model.
+                        </span>
+                        <Link
+                          to={lifecycleNoticeLink(selectedNotification.metadata) ?? '/pipes'}
+                          data-testid="notification-model-lifecycle-link"
+                        >
+                          Open configuration
                         </Link>
                       </div>
                     )}

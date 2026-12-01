@@ -182,6 +182,87 @@ deletes a model to retire it; only its status changes. A refresh keeps a stored
 model the download omits when that model is enabled, or is `deprecated` or
 `retired`. `GET /api/v1/llm-providers` returns the fields as stored.
 
+Dashboard model pickers label a deprecated model "deprecated, retires on
+{date}" (the UTC date of `retires_at`). A retired model is not offered for a new
+selection; a configuration that already uses it keeps showing it, labelled
+"retired".
+
+`GET /v1/pipes-model-lifecycle` lists the Surfaces that use a deprecated or
+retired model, built from the [model usage](#model-usage) scan. Each entry has the
+Surface's `tenant_id`, `pipe_id` and `pipe_name` and only the affected
+`references`: each usage reference plus `model`, the lifecycle fields and a
+`config_url`. A reference with a provider type matches that provider's model; one
+without matches the model value only when every provider that marks it
+deprecated or retired agrees on its lifecycle. `config_url` opens the LLM Surface
+editor at the reference (`/llm/{id}?model_ref=<JSON Pointer>`), or the IDE Surface
+editor (`/ide/{id}`) for a Catalogue member. It needs `pipes.view` and returns only
+the Surfaces the caller may list.
+
+The dashboard shows a warning strip above the LLM Surfaces list and **Needs
+attention** on each affected row, a dashed amber ring on each affected builder
+node, a popover above the LLM node that opens its panel, and a warning in the
+LLM panel. It never suggests or switches to a replacement model; the builder
+picks one and saves the Surface. Agent Stream never changes a model by itself.
+
+#### Lifecycle notices
+
+The Active instance gives staged notices a few minutes after startup, then every
+24 hours, and after each catalog refresh that installs a publication. A notice
+covers one Surface and one model it uses. It names the Surface, the model and the
+retirement date, asks for another model without suggesting one, and links to the
+configuration holding the model (`config_url`). It is sent at four stages, from
+`retires_at`:
+
+| Stage | When |
+| --- | --- |
+| `deprecated` | The model is `deprecated` and retires in more than 30 days. |
+| `retiring_30_days` | 30 days or fewer before `retires_at`. |
+| `retiring_7_days` | 7 days or fewer before `retires_at`. |
+| `retired` | From `retires_at` on, or once the status is `retired`. |
+
+A run sends only the stage a Surface and model are in now, so a model first seen
+5 days before retirement gets `retiring_7_days`, not the earlier stages. Each
+stage is sent once per Surface and model: the stages sent are recorded in
+`model_lifecycle_notices.json` next to `llm.json`. While that record cannot be
+read, no notice is sent. Recipients are the users who may manage the Surface:
+its owner and every administrator, approved and not deleted. A Surface that uses
+no deprecated or retired model gives no notice. The notification's `metadata`
+holds `action: model_lifecycle`, `pipe_id`, `model`, `stage`, `retires_at`,
+`replacement` (the catalog's, for integrations; the message does not name it)
+and `config_url`; the Notifications page links to `config_url`.
+
+Each stage also fires `model.deprecated`, `model.retiring` (both 30 and 7 days
+before) or `model.retired` to the integrations the Surface maps to that event,
+such as a webhook, once under the same record. Only Surfaces that map these
+events receive them; the dashboard notice reaches every affected Surface. See
+[`INTEGRATIONS.md`](INTEGRATIONS.md#llm-surface-events).
+
+#### Warnings and retirement
+
+Saving a Surface that uses a deprecated or retired model succeeds, and the
+dashboard shows a warning naming each model and its retirement date. A request to a
+Surface that can dispatch to a deprecated model is served, and the Surface's log
+gets a warning once a day per model.
+
+From `retires_at` on (or once the status is `retired`), a request to a Surface
+that can dispatch to that model is refused with `410 Gone`, code
+`model_retired`. The message names the model and the `config_url` to change it,
+and asks for another model without suggesting one. The `replacement` field still
+carries the catalog's replacement for API callers:
+
+```json
+{ "error": { "message": "Model 'gpt-old' was retired on 2027-01-15 and can no longer be used. Choose another model for the Surface at /llm/p1?model_ref=...",
+  "type": "invalid_request_error", "code": "model_retired",
+  "model": "gpt-old", "replacement": "gpt-new", "config_url": "/llm/p1?model_ref=..." } }
+```
+
+The check covers the resolved Surface: the primary model, an enabled Judge,
+jurors, Decider, Prompt Guard and cache embedder models, and failover and
+load-balancing targets even when switched off, since per-request routing can
+still select them. A Variant is checked when a request selects it, and a routing
+rule's inline target once it is chosen. The Sandbox refuses such a request the
+same way.
+
 ### Model usage
 
 `GET /v1/pipes-model-usage` lists the Surfaces that use each model, grouped by
@@ -189,9 +270,16 @@ tenant (`tenant_id`, `null` for appliance-wide) and then by model. It scans the
 stored Surfaces on every call; nothing is indexed. `?model=<value>` (exact match,
 1 to 512 characters) returns one model's Surfaces. Each reference names its
 `kind` (`provider`, `ide_catalog_member`, `routing_target`, `prompt_guard_pii`,
-`prompt_guard_external`, `judge` or `cache_embedder`), a JSON Pointer `path` into
-the stored Surface, and the Variant `variant` when an override sets the model.
-Deleted Surfaces are skipped. It needs `pipes.view` and returns only the Surfaces
+`prompt_guard_external`, `judge`, `cache_embedder`, `juror`, `decider_router`,
+`decider_candidate`, `decider_merger`, `failover_target` or
+`load_balancing_target`), a JSON Pointer `path` into the stored Surface, and the
+Variant `variant` when an override sets the model. Jury, Decider, failover and
+load-balancing targets follow the Surface-save model check: a juror counts when it
+and the Jury are enabled; the Decider counts when enabled, its router only with
+the `route` strategy and its merger only when mirror mode merges; failover and
+load-balancing targets count even when their block is off. A disabled Judge and a
+disabled Variant are listed too, so a Surface that turns them back on is still
+found. Deleted Surfaces are skipped. It needs `pipes.view` and returns only the Surfaces
 the caller may list. After each refresh that installs a publication, the
 appliance runs the same scan in the background and logs the number of tenants and
 references.
@@ -201,8 +289,9 @@ references.
 A refresh installs a catalog only when a user asks for it. A daily
 [update check](#update-check) tells the holders of `llm_catalog.edit` when a
 newer publication is waiting; it never installs one. That notification links
-to the **Models** page. In the dashboard, the update banner's **Install** button
-on the Models page's Built In tab is the only way to run a refresh.
+to the **Models** page. In the dashboard, the **Install** button of the review
+drawer, opened from **Update available** on the Models page's Built In tab, is
+the only way to run a refresh.
 
 - `llm_catalog.refresh_url` in `agent-stream.json` names a published catalog
   manifest. Absent or blank, the action is unavailable and
@@ -433,26 +522,31 @@ Standby looks again every five minutes whether it has become Active.
   also answers `installed_version` (`null` while rolled back), `last_checked_at`,
   `waiting` (`version`, `version_id`, `published_at` of the pending publication)
   and `later`.
-- The notification links to the **Models** page. Its update banner, shown to
-  holders of `llm_catalog.edit` while `update_available` is `true` and `later`
-  is `false`, counts the new models of switched-on providers. A provider is
-  switched on when it is not `enabled: false` and is not awaiting approval
-  (`added_by_refresh`). New models are optional: nothing changes on a Surface.
+- The notification links to the **Models** page. Its **Update available**
+  button, shown to holders of `llm_catalog.edit` while `update_available` is
+  `true`, counts the new models of switched-on providers and opens the review
+  drawer. A provider is switched on when it is not `enabled: false` and is not
+  awaiting approval (`added_by_refresh`). New models are optional: nothing
+  changes on a Surface.
 - `GET /api/v1/llm-providers/refresh/review` downloads the pending catalog with
   the same transport, size and SHA-256 checks as a refresh, once per
   publication, without changing `llm.json`. It answers `version`, `version_id`,
-  `new_model_count` and `providers[]` (`enum_value`, `name`, `installed`,
-  `switched_on`, `models[]`). A model is new when the installed provider has no
-  model with the same `value`; a new model marked `deprecated` or `retired` is
-  not counted. It answers `404` when nothing is pending, `400` without
-  `refresh_url` and `502` when the source fails. The dashboard switches a
-  provider on by saving it with `enabled: true` on the provider and its models.
-- `POST /api/v1/llm-providers/refresh/later` with `{"version_id"}` hides the
-  banner until a publication with another `version_id` is pending. It stores
-  `later_version_id` in `llm_catalog_review.json`, so it applies to every
-  administrator of the appliance, and logs the caller. It answers `409` unless
-  that `version_id` is the pending one.
-- The banner's **Install** button asks for confirmation, then calls
+  `new_model_count`, `providers[]` (`enum_value`, `name`, `installed`,
+  `switched_on`, `models[]`), `removed_models[]` and `affected_pipes[]`. A model
+  is new when the installed provider has no model with the same `value`; a new
+  model marked `deprecated` or `retired` is not counted. `removed_models[]`
+  (`provider`, `provider_name`, `value`, `name` and the model's lifecycle
+  fields) lists the installed models the publication marks `deprecated` or
+  `retired` with a lifecycle the installed entry does not already have,
+  earliest `retires_at` first. `affected_pipes[]`, in the shape of
+  `GET /v1/pipes-model-lifecycle`, lists every Surface of every tenant that uses
+  one of them. It answers `404` when nothing is pending, `400` without
+  `refresh_url` and `502` when the source fails.
+- `POST /api/v1/llm-providers/refresh/later` with `{"version_id"}` stores
+  `later_version_id` in `llm_catalog_review.json` and logs the caller; the
+  status route reports it as `later`. It answers `409` unless that `version_id`
+  is the pending one. The dashboard does not call it.
+- The drawer's **Install** button calls
   `POST /api/v1/llm-providers/refresh`, which reads the manifest
   again and installs whatever publication is current. When a refresh answers
   `updated` or `unchanged`, the pending publication is cleared and every
@@ -489,8 +583,8 @@ and the dashboard shows the **Models** page only to holders of
 | `GET /api/v1/llm-providers/custom` | The raw custom document and its parsed providers | `llm_catalog.edit` |
 | `PUT /api/v1/llm-providers/custom` | Replace the custom document | `llm_catalog.edit` |
 | `GET /api/v1/llm-providers/refresh` | Whether refresh is configured, the installed and pending publications, and whether a backup can be restored | `llm_catalog.edit` |
-| `GET /api/v1/llm-providers/refresh/review` | New models in the pending publication | `llm_catalog.edit` |
-| `POST /api/v1/llm-providers/refresh/later` | Hide the update banner until the next publication | `llm_catalog.edit` |
+| `GET /api/v1/llm-providers/refresh/review` | New and newly deprecated models in the pending publication, and the Surfaces using the deprecated ones | `llm_catalog.edit` |
+| `POST /api/v1/llm-providers/refresh/later` | Record that the pending publication was put off | `llm_catalog.edit` |
 | `POST /api/v1/llm-providers/refresh` | Refresh from `refresh_url` | `llm_catalog.edit` |
 | `POST /api/v1/llm-providers/refresh/rollback` | Restore the backup | `llm_catalog.edit` |
 | `POST /api/v1/llm-providers/refresh/reset` | Lower the accepted publication sequence | `llm_catalog.edit` |

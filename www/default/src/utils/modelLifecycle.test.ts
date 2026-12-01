@@ -1,0 +1,295 @@
+import {
+  groupByRemovedModel,
+  isDashboardPath,
+  isModelLifecycleNotification,
+  lifecycleBadgeText,
+  lifecycleNoticeLink,
+  lifecycleSummary,
+  modelRefTarget,
+  nodeLifecycleBadges,
+  nodeLifecycleModels,
+  removalAttentionText,
+  removalDateText,
+  removalPanelText,
+  removalPhrase,
+  removalStripText,
+  saveLifecycleWarning,
+  type LifecycleReference,
+} from './modelLifecycle';
+
+const ref = (path: string, extra: Partial<LifecycleReference> = {}): LifecycleReference => ({
+  model: 'gpt-old',
+  kind: 'provider',
+  path,
+  status: 'deprecated',
+  retires_at: '2027-01-15T00:00:00Z',
+  replacement: 'gpt-new',
+  config_url: `/llm/p1?model_ref=${encodeURIComponent(path)}`,
+  ...extra,
+});
+
+describe('modelLifecycle', () => {
+  describe('saveLifecycleWarning', () => {
+    const pipes = [
+      {
+        tenant_id: null,
+        pipe_id: 'p1',
+        pipe_name: 'Support',
+        references: [ref('/pipe_type/provider/model'), ref('/judge/llm/model')],
+      },
+    ];
+
+    it('names each deprecated model of the saved Surface once', () => {
+      expect(saveLifecycleWarning(pipes, 'p1')).toBe(
+        'This Surface uses a deprecated model: gpt-old (deprecated, retires on 2027-01-15). Requests fail from the retirement date.'
+      );
+    });
+
+    it('is null for a Surface without deprecated models', () => {
+      expect(saveLifecycleWarning(pipes, 'other')).toBeNull();
+      expect(saveLifecycleWarning([], 'p1')).toBeNull();
+    });
+  });
+
+  describe('lifecycle notifications', () => {
+    it('recognises only system model lifecycle notices', () => {
+      expect(
+        isModelLifecycleNotification({
+          notification_type: 'system',
+          metadata: { action: 'model_lifecycle' },
+        })
+      ).toBe(true);
+      expect(
+        isModelLifecycleNotification({
+          notification_type: 'general',
+          metadata: { action: 'model_lifecycle' },
+        })
+      ).toBe(false);
+      expect(
+        isModelLifecycleNotification({
+          notification_type: 'system',
+          metadata: { action: 'llm_catalog_update' },
+        })
+      ).toBe(false);
+    });
+
+    it('links only to a dashboard path', () => {
+      expect(lifecycleNoticeLink({ config_url: '/llm/p1?model_ref=%2Fjudge' })).toBe(
+        '/llm/p1?model_ref=%2Fjudge'
+      );
+      expect(lifecycleNoticeLink({ config_url: '//evil.example/x' })).toBeNull();
+      expect(lifecycleNoticeLink({ config_url: 'https://evil.example' })).toBeNull();
+      expect(lifecycleNoticeLink({})).toBeNull();
+      expect(lifecycleNoticeLink(null)).toBeNull();
+    });
+  });
+
+  describe('modelRefTarget', () => {
+    it.each([
+      ['/pipe_type/provider/model', 'pipe-upstream'],
+      ['/failover/targets/0/llm/model', 'pipe-upstream'],
+      ['/load_balancing/targets/1/llm/model', 'pipe-upstream'],
+      ['/routing_rules/0/target/llm/model', 'pipe-router'],
+      ['/judge/llm/model', 'pipe-judge'],
+      ['/jury/jurors/2/llm/model', 'pipe-juror-2'],
+      ['/decider/candidates/1/llm/model', 'pipe-candidate-1'],
+      ['/decider/llm/model', 'pipe-decider'],
+      ['/decider/mirror/merger/model', 'pipe-decider'],
+      ['/prompt_guard/llm_pii/0/model', 'pipe-prompt-guard-request'],
+      ['/cache/embedder/model', '__surface__'],
+    ])('maps %s to %s on the base', (path, nodeId) => {
+      expect(modelRefTarget(path)).toEqual({ variantIndex: null, nodeId });
+    });
+
+    it('reads the Variant index from an override path', () => {
+      expect(modelRefTarget('/variants/3/overrides/jury/jurors/0/llm/model')).toEqual({
+        variantIndex: 3,
+        nodeId: 'pipe-juror-0',
+      });
+    });
+
+    it('returns null for an unknown or IDE Catalogue path', () => {
+      expect(modelRefTarget('/pipe_type/config/members/0')).toBeNull();
+      expect(modelRefTarget('/unknown/model')).toBeNull();
+      expect(modelRefTarget('')).toBeNull();
+    });
+  });
+
+  describe('nodeLifecycleBadges', () => {
+    const references = [
+      ref('/pipe_type/provider/model'),
+      ref('/judge/llm/model', { status: 'retired' }),
+      ref('/cache/embedder/model'),
+      ref('/variants/0/overrides/pipe_type/provider/model'),
+    ];
+
+    it('badges the base nodes only, skipping Surface settings', () => {
+      expect(nodeLifecycleBadges(references, null)).toEqual({
+        'pipe-upstream': 'Deprecated model',
+        'pipe-judge': 'Retired model',
+      });
+    });
+
+    it('badges the nodes of the active Variant', () => {
+      expect(nodeLifecycleBadges(references, 0)).toEqual({ 'pipe-upstream': 'Deprecated model' });
+      expect(nodeLifecycleBadges(references, 1)).toEqual({});
+    });
+  });
+
+  it('accepts only rooted dashboard paths as links', () => {
+    expect(isDashboardPath('/llm/p1?model_ref=%2Fjudge')).toBe(true);
+    expect(isDashboardPath('//evil.example/x')).toBe(false);
+    expect(isDashboardPath('/\\evil.example')).toBe(false);
+    expect(isDashboardPath('https://evil.example')).toBe(false);
+  });
+
+  it('prefers retired in badge text', () => {
+    expect(lifecycleBadgeText([{ status: 'deprecated' }, { status: 'retired' }])).toBe(
+      'Retired model'
+    );
+    expect(lifecycleBadgeText([{ status: 'deprecated' }])).toBe('Deprecated model');
+  });
+
+  it('summarises a reference with its date, never its replacement', () => {
+    expect(lifecycleSummary(ref('/judge/llm/model'))).toBe(
+      'gpt-old (deprecated, retires on 2027-01-15)'
+    );
+    expect(lifecycleSummary(ref('/judge/llm/model', { replacement: undefined }))).toBe(
+      'gpt-old (deprecated, retires on 2027-01-15)'
+    );
+  });
+
+  describe('model removal strip', () => {
+    const NOW = Date.parse('2026-12-01T00:00:00Z');
+    const pipe = (id: string, references: LifecycleReference[]) => ({
+      tenant_id: null,
+      pipe_id: id,
+      pipe_name: `Surface ${id}`,
+      references,
+    });
+
+    it('formats the removal date as day, short month and year', () => {
+      expect(removalDateText('2027-01-15T00:00:00Z')).toBe('15 Jan 2027');
+      expect(removalDateText('not a date')).toBe('not a date');
+    });
+
+    it('says will be removed for a future date and was removed for a past one', () => {
+      expect(removalPhrase({ retires_at: '2027-01-15T00:00:00Z' }, NOW)).toBe(
+        'will be removed on 15 Jan 2027'
+      );
+      expect(removalPhrase({ retires_at: '2026-06-01T00:00:00Z' }, NOW)).toBe(
+        'was removed on 1 Jun 2026'
+      );
+      expect(removalPhrase({ status: 'retired' }, NOW)).toBe('has been removed');
+    });
+
+    it('groups Surfaces by model, earliest removal first, counting each Surface once', () => {
+      const groups = groupByRemovedModel([
+        pipe('a', [
+          ref('/pipe_type/provider/model'),
+          ref('/judge/llm/model'),
+          ref('/jury/jurors/0/llm/model', { model: 'o3', retires_at: '2027-03-31T00:00:00Z' }),
+        ]),
+        pipe('b', [ref('/pipe_type/provider/model')]),
+      ]);
+      expect(groups.map(g => [g.model, g.pipes.map(p => p.id)])).toEqual([
+        ['gpt-old', ['a', 'b']],
+        ['o3', ['a']],
+      ]);
+    });
+
+    it('names the model and its date when one model is being removed', () => {
+      const groups = groupByRemovedModel([
+        pipe('a', [ref('/pipe_type/provider/model')]),
+        pipe('b', [ref('/pipe_type/provider/model')]),
+      ]);
+      expect(removalStripText(groups, NOW)).toBe(
+        '2 of your Surfaces use gpt-old, which will be removed on 15 Jan 2027. Replace the model in each one before then.'
+      );
+    });
+
+    it('counts the models and gives the earliest date when several are being removed', () => {
+      const groups = groupByRemovedModel([
+        pipe('a', [ref('/pipe_type/provider/model')]),
+        pipe('b', [
+          ref('/pipe_type/provider/model', { model: 'o3', retires_at: '2027-03-31T00:00:00Z' }),
+        ]),
+      ]);
+      expect(removalStripText(groups, NOW)).toBe(
+        '2 of your Surfaces use 2 models that are being removed. The earliest is 15 Jan 2027. Replace the model in each one before its removal date.'
+      );
+    });
+
+    it('is null when no Surface needs attention', () => {
+      expect(removalStripText([], NOW)).toBeNull();
+    });
+  });
+
+  describe('canvas and panel removal text', () => {
+    const NOW = Date.parse('2026-12-01T00:00:00Z');
+    const saved = {
+      model: 'o4-mini',
+      status: 'deprecated' as const,
+      retires_at: '2027-01-15T00:00:00Z',
+    };
+
+    it('keeps the earliest removal per node on the requested Variant only', () => {
+      const references = [
+        ref('/pipe_type/provider/model', { model: 'o4-mini', retires_at: '2027-03-31T00:00:00Z' }),
+        ref('/pipe_type/provider/model', { model: 'o3', retires_at: '2027-01-15T00:00:00Z' }),
+        ref('/judge/llm/model'),
+        ref('/variants/0/overrides/pipe_type/provider/model', { model: 'gpt-x' }),
+        ref('/cache/embedder/model'),
+      ];
+      expect(nodeLifecycleModels(references, null)).toEqual({
+        'pipe-upstream': { model: 'o3', status: 'deprecated', retires_at: '2027-01-15T00:00:00Z' },
+        'pipe-judge': {
+          model: 'gpt-old',
+          status: 'deprecated',
+          retires_at: '2027-01-15T00:00:00Z',
+        },
+      });
+      expect(Object.keys(nodeLifecycleModels(references, 0))).toEqual(['pipe-upstream']);
+      expect(nodeLifecycleModels([], null)).toEqual({});
+    });
+
+    it('words the popover for a future and a past removal', () => {
+      expect(removalAttentionText(saved, 'LLM', NOW)).toEqual({
+        title: 'Model being removed',
+        lead: 'This LLM uses ',
+        emphasis: 'o4-mini',
+        detail:
+          ', which will be removed on 15 Jan 2027. After that, this Surface stops working. Open the LLM to choose another model.',
+      });
+      const past = removalAttentionText(
+        { ...saved, status: 'retired', retires_at: '2026-06-01T00:00:00Z' },
+        'LLM',
+        NOW
+      );
+      expect(past.title).toBe('Model removed');
+      expect(past.detail).toBe(
+        ', which was removed on 1 Jun 2026. Requests to it fail. Open the LLM to choose another model.'
+      );
+    });
+
+    it('tells the builder what to do for the model picked in the panel', () => {
+      expect(removalPanelText(saved, 'o4-mini', saved, NOW)).toEqual({
+        title: 'o4-mini will be removed on 15 Jan 2027',
+        detail: 'Choose another model in Model below, then save.',
+      });
+      expect(removalPanelText(saved, '', undefined, NOW).detail).toBe(
+        'Choose another model in Model below, then save.'
+      );
+      expect(removalPanelText(saved, 'o3', { status: 'active' }, NOW)).toEqual({
+        title: 'o4-mini will be removed on 15 Jan 2027',
+        emphasis: 'o3',
+        detail: ' selected. Save the Surface to apply it.',
+      });
+      expect(removalPanelText(saved, 'gpt-old', { status: 'deprecated' }, NOW)).toEqual({
+        title: 'o4-mini will be removed on 15 Jan 2027',
+        emphasis: 'gpt-old',
+        detail: ' is also being removed. Choose another model.',
+      });
+    });
+  });
+});

@@ -43,6 +43,7 @@ adds procedures for deploying and operating an appliance, operator guides, and F
 | [Inference controls](INFERENCE_CONTROLS.md) | Reasoning, structured outputs, per-request routing, prompt caching, server tools, and the context-window guard |
 | [Modalities](MODALITIES.md) | Images, audio, documents, realtime voice, voice safety, and the multimedia store |
 | [Providers and credentials](PROVIDERS_AND_CREDENTIALS.md) | Providers, the model catalog, upstream headers, key sources, shared credentials, pricing, and billed cost |
+| [Model lifecycle policy](MODEL_LIFECYCLE.md) | Lifecycle states, the 30-day notice period, where notices appear, retirement day, and model list changelogs |
 | [IDE Surfaces](IDE_SURFACES.md) | IDE dispatch, the bootstrap contract, OAuth identifiers, and the VS Code extension |
 | [Microsoft 365 Copilot](M365_COPILOT.md) | The Copilot provider, translation, dual tokens, and limitations |
 | [Prompts](PROMPTS.md) | Stored Prompts, versions, rendering, and references from requests |

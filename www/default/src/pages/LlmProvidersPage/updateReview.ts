@@ -1,3 +1,7 @@
+import { timeAgo } from '../../utils/stringUtils';
+import type { AffectedPipe } from '../../utils/modelLifecycle';
+import type { ModelLifecycleFields } from '../../utils/modelVisibility';
+
 export interface RefreshStatus {
   available: boolean;
   update_available: boolean;
@@ -16,38 +20,31 @@ export interface ReviewProvider {
   models: { value: string; name: string }[];
 }
 
+export interface RemovedModel extends ModelLifecycleFields {
+  provider: string;
+  provider_name: string;
+  value: string;
+  name: string;
+}
+
 export interface UpdateReview {
   version: string;
   version_id: string;
   new_model_count: number;
   providers: ReviewProvider[];
+  removed_models?: RemovedModel[];
+  affected_pipes?: AffectedPipe[];
 }
 
-type ProviderDocument = Record<string, unknown> & { models?: Record<string, unknown>[] };
+export const showUpdateButton = (status: RefreshStatus | null): boolean =>
+  status !== null && status.update_available && status.waiting !== null;
 
-export const showUpdateBanner = (status: RefreshStatus | null): boolean =>
-  status !== null && status.update_available && status.waiting !== null && !status.later;
-
-export const newModelsText = (count: number): string =>
-  count === 1
-    ? '1 new model from providers you have switched on.'
-    : `${count} new models from providers you have switched on.`;
-
+/** `Model list 1.0.3 · checked 2 hours ago`; without a known version, `Model list checked …`. */
 export const catalogVersionText = (status: RefreshStatus): string => {
-  const version = status.installed_version
-    ? `Model list ${status.installed_version}`
-    : 'Model list version unknown';
   const checked = status.last_checked_at
-    ? `last checked ${new Date(status.last_checked_at).toLocaleString()}`
+    ? `checked ${timeAgo(status.last_checked_at)}`
     : 'not checked yet';
-  return `${version} · ${checked}`;
+  return status.installed_version
+    ? `Model list ${status.installed_version} · ${checked}`
+    : `Model list ${checked}`;
 };
-
-export const switchedOn = (provider: ProviderDocument): ProviderDocument => ({
-  ...provider,
-  enabled: true,
-  models: (provider.models ?? []).map(model => ({ ...model, enabled: true })),
-});
-
-export const switchOnConfirm = (name: string): string =>
-  `Switch on ${name}?\n\nThe provider and every one of its models become available to choose in flows.`;

@@ -28,9 +28,17 @@ import { PipeConfigView } from './EditPipePage/PipeConfigView';
 import PipeVariantSwitcher from '../components/builder/pipe-variants/PipeVariantSwitcher';
 import PipeVariantPanel from '../components/builder/pipe-variants/PipeVariantPanel';
 import {
+  BASE_VARIANT_ID,
   usePipeVariantSnapshots,
   type PipeVariantMeta,
 } from '../components/builder/pipe-variants/usePipeVariantSnapshots';
+import { useModelLifecycle } from './EditPipePage/hooks/useModelLifecycle';
+import {
+  modelRefTarget,
+  nodeLifecycleBadges,
+  nodeLifecycleModels,
+  removalAttentionText,
+} from '../utils/modelLifecycle';
 import {
   buildPipeVariantOverrides,
   parsePipeVariants,
@@ -258,6 +266,10 @@ const EditPipePage: React.FC = () => {
     [snapshots.buildVariantsWireSlice]
   );
 
+  // Configurations that use a deprecated or retired model: header badge, node
+  // rings and popover, the notice above the canvas, and the `?model_ref=` deep link.
+  const lifecycle = useModelLifecycle(isNew ? undefined : pipeId);
+
   const save = usePipeSave({
     pipeId,
     isNew,
@@ -273,6 +285,7 @@ const EditPipePage: React.FC = () => {
     getBlockingReason,
     onShowNode,
     buildVariantsSlice,
+    onLifecycleUsage: lifecycle.apply,
   });
   const { saving } = save;
 
@@ -596,6 +609,65 @@ const EditPipePage: React.FC = () => {
     pipeBuilder.setEditorNodeId(null);
     templates.setActiveTab('visual');
   }, [pipeBuilder, templates]);
+
+  const modelRef = searchParams.get('model_ref');
+  const activeVariantIndex = React.useMemo(() => {
+    const index = snapshots.variants.findIndex(v => v.id === snapshots.activeVariantId);
+    return index >= 0 ? index : null;
+  }, [snapshots.variants, snapshots.activeVariantId]);
+  const modelLifecycleBadges = React.useMemo(
+    () => nodeLifecycleBadges(lifecycle.references, activeVariantIndex),
+    [lifecycle.references, activeVariantIndex]
+  );
+  const modelLifecycleModels = React.useMemo(
+    () => nodeLifecycleModels(lifecycle.references, activeVariantIndex),
+    [lifecycle.references, activeVariantIndex]
+  );
+  const modelLifecycleAttention = React.useMemo(() => {
+    const llm = modelLifecycleModels['pipe-upstream'];
+    if (!llm) return null;
+    return {
+      nodeId: 'pipe-upstream',
+      actionLabel: 'Open LLM',
+      ...removalAttentionText(llm, 'LLM'),
+    };
+  }, [modelLifecycleModels]);
+
+  const openModelRef = React.useCallback(
+    (path: string) => {
+      const target = modelRefTarget(path);
+      if (!target) return;
+      const variantId =
+        target.variantIndex === null
+          ? BASE_VARIANT_ID
+          : snapshots.variants[target.variantIndex]?.id;
+      if (!variantId) return;
+      if (variantId !== (snapshots.activeVariantId ?? BASE_VARIANT_ID)) {
+        handleSwitchVariant(variantId);
+      } else if (
+        target.nodeId !== '__surface__' &&
+        !pipeBuilder.builder.state.nodes.some(n => n.id === target.nodeId)
+      ) {
+        return;
+      }
+      openEditor(target.nodeId);
+    },
+    [
+      snapshots.variants,
+      snapshots.activeVariantId,
+      handleSwitchVariant,
+      pipeBuilder.builder.state.nodes,
+      openEditor,
+    ]
+  );
+
+  const handledModelRefRef = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (!modelRef || loading || configLoading || handledModelRefRef.current === modelRef) return;
+    if (pipeBuilder.builder.state.nodes.length === 0) return;
+    handledModelRefRef.current = modelRef;
+    openModelRef(modelRef);
+  }, [modelRef, loading, configLoading, openModelRef, pipeBuilder.builder.state.nodes.length]);
 
   // Open / close the variants catalog panel (a synthetic left-cluster
   // view; the pipe builder has no canvas node for variants).
@@ -1291,6 +1363,9 @@ const EditPipePage: React.FC = () => {
               promptGuardPatterns={promptGuardPatterns}
               inputModalities={inputModalities}
               audioStreams={audioStreams}
+              modelLifecycleBadges={modelLifecycleBadges}
+              modelLifecycleModels={modelLifecycleModels}
+              modelLifecycleAttention={modelLifecycleAttention}
               variantsWidget={
                 <PipeVariantSwitcher
                   variants={snapshots.variants}

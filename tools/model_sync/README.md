@@ -138,9 +138,21 @@ node tools/model_sync/publish-builtin-catalog.js --source dist/llm.json --out di
 | `--version <v>` | — | Release the catalog comes from, shown to administrators. |
 | `--version-id <id>` | `<version>:<sequence>` | Publication id. Never reuse one; appliances refuse it. |
 | `--manifest-out <path>` | `current.json` next to `--out` | Manifest output. |
+| `--changelog-out <path>` | `--out` with `.changelog.md` | Changelog of this version, written with the manifest. |
 
 The manifest carries the SHA-256 and byte size of the catalog as written, so
 publish that exact file, unchanged, at `--catalogue-url`.
+
+Writing the manifest also writes the version's changelog: the models added,
+deprecated and retired since `--previous` (every model is added without it),
+with each retirement date and replacement. Publish it with the catalog.
+
+With `--previous`, the [model lifecycle policy](../../docs/MODEL_LIFECYCLE.md)
+is enforced: a model deprecated in this publication, or whose `retires_at`
+moved earlier, must retire at least 30 days after publication, and a model must
+be `deprecated` in an earlier publication before it is `retired`.
+
+Run the script's tests with `node --test tools/model_sync/`.
 
 Validation enforces the JSON schema **plus** the semantic rules a schema can't
 express: at least one provider, each provider has a unique `enum_value` and a

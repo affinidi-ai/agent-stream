@@ -23,9 +23,9 @@ changes:
         after startup and then daily, with a random delay, without downloading the catalog. While a
         newer valid publication is waiting, every approved user whose role holds llm_catalog.edit gets
         one notification for it, including users who gain the permission or delete theirs later. The
-        notification links to the Models page, whose Updates available button, shown to holders of
+        notification links to the Models page, whose Update available button, shown to holders of
         llm_catalog.edit while GET /api/v1/llm-providers/refresh answers update_available: true,
-        confirms, then runs the existing refresh; an accepted
+        opens a review drawer whose Install button runs the existing refresh; an accepted
         publication marks older update notifications read for everyone. Checks are counted in
         agent_stream_llm_catalog_check_total by result, and agent_stream_llm_catalog_available_sequence
         reports the newest sequence on the source.
@@ -39,21 +39,93 @@ changes:
         publication that breaks them. A refresh keeps a stored deprecated or retired model the download
         omits. GET /api/v1/llm-providers returns the fields as stored.
     - timestamp: '2026-12-01T10:05:00.000Z'
-      title: Review new models and switch on providers before installing a model list
+      title: Review new and deprecated models before installing a model list
       description: >-
-        The Models page update banner counts only new models from switched-on providers and shows the
-        installed model list and when it was last checked. Review lists new models per provider from
-        GET /api/v1/llm-providers/refresh/review and can switch on an installed provider and its
-        models. Later calls POST /api/v1/llm-providers/refresh/later and hides the banner for every
-        administrator until another publication is waiting. New models never change a Surface.
+        The Built-In card on the Models page shows the installed model list and how long ago it was
+        checked. Its Update available button counts only new models from switched-on providers and
+        opens a review drawer built from GET /api/v1/llm-providers/refresh/review: new models per
+        switched-on provider, folded new models for providers that are off, new providers, which
+        arrive disabled, the installed models the list newly marks deprecated or retired, and the
+        Surfaces of every tenant that use them, each with a link to its configuration. The route
+        answers these as removed_models and affected_pipes. The drawer states what installing
+        replaces and offers Not now and Install;
+        an install error stays in the drawer. After an install, What changed reopens the review.
+        POST /api/v1/llm-providers/refresh/later is unchanged, but the dashboard no longer calls it,
+        and a list put off earlier shows the button again. New models never change a Surface.
     - timestamp: '2026-12-01T10:10:00.000Z'
       title: List the Surfaces that use each model
       description: >-
         GET /v1/pipes-model-usage, with pipes.view, scans the stored Surfaces and returns, grouped by
         tenant and model, every Surface that uses a model as provider, IDE Catalog member, routing
-        target, Prompt Guard, Judge or cache embedder model, with the exact config location and the
+        target, Prompt Guard, Judge, juror, Decider, failover, load-balancing or cache embedder model,
+        with the exact config location and the
         Variant that sets it. ?model= returns one model. Results are limited to the Surfaces the caller
         may list. The scan also runs after each catalog refresh that installs a publication.
+    - timestamp: '2026-12-01T12:00:00.000Z'
+      title: Label deprecated models and hide retired ones in model pickers
+      description: >-
+        Dashboard model pickers show "deprecated, retires on {date}" next to a deprecated model and no
+        longer offer a retired model for a new selection. A configuration that already uses a retired
+        model keeps showing it, labelled retired, and a provider change never defaults to one.
+    - timestamp: '2026-12-01T12:05:00.000Z'
+      title: List the Surfaces that use deprecated or retired models
+      description: >-
+        GET /v1/pipes-model-lifecycle, with pipes.view, lists the Surfaces the caller may list that use
+        a deprecated or retired model, with each reference's lifecycle and a config_url that opens the
+        editor at that configuration (?model_ref=<JSON Pointer>). The dashboard never suggests or
+        switches to a replacement model; the builder picks one and saves the Surface.
+    - timestamp: '2026-12-01T18:00:00.000Z'
+      title: Warn on the LLM Surfaces list about models being removed
+      description: >-
+        When a listed LLM Surface uses a deprecated or retired model, a warning strip above the list
+        names the model and its removal date, or, for several models, counts them, gives the earliest
+        date and folds a list of each model with its date and Surfaces. Each affected row shows Needs
+        attention with its earliest removal date as text; clicking the row opens the Surface editor,
+        and the model pill turns yellow when the Surface's main model is the one being removed. The
+        list suggests no replacement. Data comes from GET /v1/pipes-model-lifecycle.
+    - timestamp: '2026-12-01T19:00:00.000Z'
+      title: Point to the LLM node whose model is being removed in the Surface editor
+      description: >-
+        On the canvas, a node whose saved model is deprecated or retired gets a dashed amber ring,
+        and the LLM node shows a popover saying the model will be removed on its date and the
+        Surface stops working after that, with Open LLM, which opens the LLM panel. The panel
+        names the model and date and says what to do for the model picked: choose another, save
+        the one picked, or pick again when it is also being removed. The warnings clear once a
+        save leaves the Surface off the model.
+    - timestamp: '2026-12-01T15:00:00.000Z'
+      title: ⭐ Notify Surface owners and administrators before a model retires
+      description: >-
+        The Active instance checks daily, and after each catalog install, which Surfaces use a
+        deprecated or retired model, and gives the Surface owner and every administrator a
+        notification naming the Surface, model and retirement date and asking for another model,
+        without suggesting one, linking to the configuration. Stages are deprecated, 30 days before, 7 days before and retirement day; each is
+        sent once per Surface and model, recorded in model_lifecycle_notices.json. Users of other
+        Surfaces get nothing.
+    - timestamp: '2026-12-01T15:05:00.000Z'
+      title: ⭐ Refuse requests to retired models and warn about deprecated ones
+      description: >-
+        From a model's retires_at on, a request to a Surface that can dispatch to it is refused with
+        410 Gone and code model_retired; the message asks for another model, without suggesting one,
+        and gives the config_url to change it, while the replacement field still carries the catalog's
+        replacement. Agent Stream never switches the model itself. Saving a Surface that uses a deprecated model
+        shows a warning in the dashboard, and requests to it log a daily warning on the Surface.
+    - timestamp: '2026-12-01T17:00:00.000Z'
+      title: Send model lifecycle notices to Surface webhooks and integrations
+      description: >-
+        Surfaces can map model.deprecated, model.retiring (30 and 7 days before) and model.retired to
+        their integrations. Each stage fires once per Surface and model, under the same record as the
+        dashboard notice, with SURFACE_ID, SURFACE_NAME, MODEL, MODEL_LIFECYCLE_STAGE,
+        MODEL_RETIRES_AT, MODEL_REPLACEMENT, MODEL_CONFIG_URL and TENANT_ID. The events are listed in
+        config/examples/agent-stream.example.json; an appliance with its own agent-stream.json adds
+        them to the pipe category's event_types to make them selectable.
+    - timestamp: '2026-12-01T17:05:00.000Z'
+      title: Publish a model lifecycle policy and a changelog for each model list
+      description: >-
+        docs/MODEL_LIFECYCLE.md sets out the lifecycle states, the 30-day minimum notice, where notices
+        appear, what happens on retirement day, and why the dashboard has no restore button.
+        tools/model_sync/publish-builtin-catalog.js writes a changelog of added, deprecated and retired
+        models with every manifest, and with --previous refuses a deprecation with less than 30 days'
+        notice or a model retired without an earlier deprecation.
   changed:
     - timestamp: '2026-12-01T10:15:00.000Z'
       title: Keep models discovery no longer lists and check catalogs stay additive
@@ -66,8 +138,7 @@ changes:
       title: Report installed and pending model lists from the refresh status route
       description: >-
         GET /api/v1/llm-providers/refresh now also answers installed_version, last_checked_at, waiting
-        (version, version_id, published_at) and later. The Updates available button is replaced by the
-        update banner, whose Install button runs the refresh.
+        (version, version_id, published_at) and later.
     - timestamp: '2026-11-19T05:41:50.000Z'
       title: Refresh only models, endpoints and prices of built-in providers
       description: >-
@@ -120,7 +191,7 @@ changes:
     - timestamp: '2026-11-30T12:00:00.000Z'
       title: Remove Refresh Builtin Models from the Models page
       description: >-
-        In the dashboard, a newer model list is now installed only from the Updates available button
+        In the dashboard, a newer model list is now installed only from the Update available button
         on the Models page, shown while an update is pending; POST /api/v1/llm-providers/refresh is
         unchanged. The dashboard has no rollback button; POST /api/v1/llm-providers/refresh/rollback
         is unchanged. GET /api/v1/llm-providers/refresh now also answers update_available and

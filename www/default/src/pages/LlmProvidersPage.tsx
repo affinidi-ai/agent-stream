@@ -4,24 +4,21 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { apiClient } from '../api';
 import SearchInput from '../components/shared/SearchInput';
 import { Badge } from '../components/shared/Badge';
+import { AppButton } from '../components/shared/AppButton';
 import type { LlmProviderSummary } from './EditLlmProviderPage/types';
 import ProviderTable from './LlmProvidersPage/ProviderTable';
 import CustomCatalogTab from './LlmProvidersPage/CustomCatalogTab';
-import ModelListUpdateBanner from './LlmProvidersPage/ModelListUpdateBanner';
+import ModelListReviewDrawer from './LlmProvidersPage/ModelListReviewDrawer';
 import { usePermissions } from '../context/PermissionsContext';
 import {
-  REFRESH_CONFIRM,
   apiErrorText,
   refreshMessage,
   type RefreshResponse,
 } from './LlmProvidersPage/refreshMessage';
 import {
   catalogVersionText,
-  showUpdateBanner,
-  switchOnConfirm,
-  switchedOn,
+  showUpdateButton,
   type RefreshStatus,
-  type ReviewProvider,
   type UpdateReview,
 } from './LlmProvidersPage/updateReview';
 
@@ -48,16 +45,17 @@ const LlmProvidersPage: React.FC = () => {
   const [builtInFiltered, setBuiltInFiltered] = useState(0);
   const [customFiltered, setCustomFiltered] = useState(0);
 
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [status, setStatus] = useState<RefreshStatus | null>(null);
   const [review, setReview] = useState<UpdateReview | null>(null);
   const [reviewError, setReviewError] = useState<string | null>(null);
-  const [puttingOff, setPuttingOff] = useState(false);
-  const [switchingOn, setSwitchingOn] = useState<string | null>(null);
-  const [refreshMsg, setRefreshMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(
-    null
-  );
-  const bannerShown = canUpdate && showUpdateBanner(status);
+  const [installError, setInstallError] = useState<string | null>(null);
+  const [installedReview, setInstalledReview] = useState<UpdateReview | null>(null);
+  const [previousVersion, setPreviousVersion] = useState<string | null>(null);
+  const [refreshMsg, setRefreshMsg] = useState<string | null>(null);
+  const updateShown = canUpdate && showUpdateButton(status);
+  const showChanges = !updateShown && installedReview !== null;
   const loadProviders = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -110,10 +108,10 @@ const LlmProvidersPage: React.FC = () => {
   }, [loadProviders, loadCustomProviders, loadRefreshStatus]);
 
   useEffect(() => {
-    if (bannerShown) {
+    if (updateShown) {
       loadReview();
     }
-  }, [bannerShown, loadReview]);
+  }, [updateShown, loadReview]);
 
   const handleTab = (key: string | null) => {
     if (!key || !VALID_TABS.includes(key as TabKey)) return;
@@ -140,15 +138,20 @@ const LlmProvidersPage: React.FC = () => {
   const onBuiltInCount = useCallback((filtered: number) => setBuiltInFiltered(filtered), []);
   const onCustomCount = useCallback((filtered: number) => setCustomFiltered(filtered), []);
 
-  const handleUpdate = async () => {
-    if (!window.confirm(REFRESH_CONFIRM)) {
-      return;
-    }
+  const openDrawer = () => {
+    setInstallError(null);
+    setDrawerOpen(true);
+  };
+
+  const handleInstall = async () => {
     setUpdating(true);
+    setInstallError(null);
     setRefreshMsg(null);
     try {
       const res = await apiClient.post<RefreshResponse>('/llm-providers/refresh');
-      setRefreshMsg({ type: 'success', text: refreshMessage(res.data) });
+      setRefreshMsg(refreshMessage(res.data));
+      setPreviousVersion(status?.installed_version ?? null);
+      setInstalledReview(review);
       setStatus(
         prev =>
           prev && {
@@ -159,52 +162,12 @@ const LlmProvidersPage: React.FC = () => {
           }
       );
       setReview(null);
+      setDrawerOpen(false);
       await loadProviders();
     } catch (e) {
-      setRefreshMsg({
-        type: 'error',
-        text: e instanceof Error ? apiErrorText(e.message) : 'Failed to update model list',
-      });
+      setInstallError(e instanceof Error ? apiErrorText(e.message) : 'Failed to update model list');
     } finally {
       setUpdating(false);
-    }
-  };
-
-  const handleLater = async () => {
-    const versionId = status?.waiting?.version_id;
-    if (!versionId) return;
-    setPuttingOff(true);
-    try {
-      await apiClient.post('/llm-providers/refresh/later', { version_id: versionId });
-      setStatus(prev => prev && { ...prev, later: true });
-    } catch (e) {
-      setRefreshMsg({
-        type: 'error',
-        text: e instanceof Error ? apiErrorText(e.message) : 'Failed to hide the update',
-      });
-    } finally {
-      setPuttingOff(false);
-    }
-  };
-
-  const handleSwitchOn = async (provider: ReviewProvider) => {
-    if (!window.confirm(switchOnConfirm(provider.name))) {
-      return;
-    }
-    const path = `/llm-providers/${encodeURIComponent(provider.enum_value)}`;
-    setSwitchingOn(provider.enum_value);
-    try {
-      const res = await apiClient.get<Record<string, unknown>>(path);
-      await apiClient.put(path, switchedOn(res.data));
-      setRefreshMsg({ type: 'success', text: `${provider.name} is switched on.` });
-      await Promise.all([loadProviders(), loadReview()]);
-    } catch (e) {
-      setRefreshMsg({
-        type: 'error',
-        text: e instanceof Error ? apiErrorText(e.message) : 'Failed to switch the provider on',
-      });
-    } finally {
-      setSwitchingOn(null);
     }
   };
 
@@ -250,36 +213,58 @@ const LlmProvidersPage: React.FC = () => {
                   ariaLabel={`${builtInFiltered}${filterActive ? ` of ${providers.length}` : ''} built-in providers`}
                 />
               </h6>
-              {canUpdate && status?.available && (
-                <small className="text-muted" data-testid="llm-catalog-version">
-                  {catalogVersionText(status)}
-                </small>
-              )}
+              <div className="d-flex align-items-center gap-3">
+                {canUpdate && status?.available && (
+                  <small className="text-muted" data-testid="llm-catalog-version">
+                    {catalogVersionText(status)}
+                  </small>
+                )}
+                {updateShown && (
+                  <AppButton
+                    variant="outline-primary"
+                    size="sm"
+                    onClick={openDrawer}
+                    loading={updating}
+                    loadingLabel="Updating…"
+                    aria-haspopup="dialog"
+                    data-testid="llm-update-available-button"
+                    title="Review and install the newer model list"
+                  >
+                    <i className="fas fa-arrows-rotate me-2" aria-hidden="true"></i>
+                    Update available
+                    {review && (
+                      <span
+                        className="badge rounded-pill text-bg-primary ms-2"
+                        data-testid="llm-update-available-count"
+                        aria-label={`${review.new_model_count} new models`}
+                      >
+                        {review.new_model_count}
+                      </span>
+                    )}
+                  </AppButton>
+                )}
+                {showChanges && (
+                  <AppButton
+                    variant="link"
+                    size="sm"
+                    onClick={openDrawer}
+                    aria-haspopup="dialog"
+                    data-testid="llm-update-changes-button"
+                  >
+                    What changed
+                  </AppButton>
+                )}
+              </div>
             </div>
             <div className="card-body">
-              {bannerShown && status && (
-                <ModelListUpdateBanner
-                  status={status}
-                  review={review}
-                  reviewError={reviewError}
-                  installing={updating}
-                  puttingOff={puttingOff}
-                  switchingOn={switchingOn}
-                  onInstall={handleUpdate}
-                  onLater={handleLater}
-                  onSwitchOn={handleSwitchOn}
-                />
-              )}
               {refreshMsg && (
                 <div
-                  className={`alert alert-${refreshMsg.type === 'success' ? 'success' : 'danger'} d-flex align-items-center justify-content-between`}
+                  className="alert alert-success d-flex align-items-center justify-content-between"
                   data-testid="llm-refresh-msg"
                 >
                   <span>
-                    <i
-                      className={`fas ${refreshMsg.type === 'success' ? 'fa-check-circle' : 'fa-exclamation-triangle'} me-2`}
-                    ></i>
-                    {refreshMsg.text}
+                    <i className="fas fa-check-circle me-2"></i>
+                    {refreshMsg}
                   </span>
                   <button
                     type="button"
@@ -380,6 +365,21 @@ const LlmProvidersPage: React.FC = () => {
           </div>
         </Tab>
       </Tabs>
+
+      {(updateShown || showChanges) && (
+        <ModelListReviewDrawer
+          show={drawerOpen}
+          status={status}
+          review={showChanges ? installedReview : review}
+          reviewError={showChanges ? null : reviewError}
+          installError={installError}
+          installed={showChanges}
+          previousVersion={previousVersion}
+          installing={updating}
+          onInstall={handleInstall}
+          onHide={() => setDrawerOpen(false)}
+        />
+      )}
     </div>
   );
 };

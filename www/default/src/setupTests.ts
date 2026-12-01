@@ -9,19 +9,21 @@ import { TextDecoder, TextEncoder } from 'util';
 // react-router v7 needs TextEncoder/TextDecoder, which jsdom 16 (Jest 27) lacks.
 Object.assign(global, { TextEncoder, TextDecoder });
 
-// Mock window.matchMedia (required for Bootstrap modals in tests)
+// Mock window.matchMedia (required for Bootstrap modals and Offcanvas in tests). A plain
+// function, not jest.fn, so the reset between tests keeps it returning a MediaQueryList.
+const noop = () => {};
 Object.defineProperty(window, 'matchMedia', {
   writable: true,
-  value: jest.fn().mockImplementation(query => ({
+  value: (query: string) => ({
     matches: false,
     media: query,
     onchange: null,
-    addListener: jest.fn(), // deprecated
-    removeListener: jest.fn(), // deprecated
-    addEventListener: jest.fn(),
-    removeEventListener: jest.fn(),
-    dispatchEvent: jest.fn(),
-  })),
+    addListener: noop,
+    removeListener: noop,
+    addEventListener: noop,
+    removeEventListener: noop,
+    dispatchEvent: () => false,
+  }),
 });
 
 // Mock IntersectionObserver (required for some chart components)

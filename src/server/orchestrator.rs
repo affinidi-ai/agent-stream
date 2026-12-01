@@ -3732,6 +3732,17 @@ pub async fn run_axum_proxy(
                 {
                     info!("✓ Model list update check started");
                 }
+                if let (Some(notif_store), Some(pipes)) = (&notification_store, &pipe_store) {
+                    crate::llm_catalog::spawn_lifecycle_notices(
+                        catalog.clone(),
+                        pipes.clone(),
+                        notif_store.clone(),
+                        vault_rbac_guard
+                            .storage
+                            .clone(),
+                    );
+                    info!("✓ Model lifecycle notices started");
+                }
                 router = router.merge(crate::llm_catalog::router::create_llm_providers_router(
                     catalog.clone(),
                     catalog_refresh_url,

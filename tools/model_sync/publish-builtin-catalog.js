@@ -18,11 +18,18 @@
  * `replacement`) are checked as the appliance checks them. With `--previous`,
  * the catalog must also keep every provider and model the previous
  * publication listed: a model is retired through its `status`, never removed.
+ * A model newly deprecated, or whose `retires_at` moved earlier, must retire
+ * at least 30 days after publication, and a model is deprecated in an earlier
+ * publication before it is retired.
+ *
+ * With a manifest, the script also writes the version's changelog: the models
+ * added, deprecated and retired since `--previous`.
  *
  * Usage:
  *   node tools/model_sync/publish-builtin-catalog.js [--source <path>] [--out <path>] [--check]
  *     [--previous <path>]
- *     [--catalogue-url <url> --sequence <n> --version <v> [--version-id <id>] [--manifest-out <path>]]
+ *     [--catalogue-url <url> --sequence <n> --version <v> [--version-id <id>] [--manifest-out <path>]
+ *      [--changelog-out <path>]]
  *
  *   --source <path>        Source catalog (default: config/examples/llm.example.json)
  *   --out <path>           Output master file (default: dist/llm.json)
@@ -33,6 +40,7 @@
  *   --version <v>          Release the catalog comes from, shown to administrators
  *   --version-id <id>      Unique publication id (default: <version>:<sequence>)
  *   --manifest-out <path>  Manifest output (default: current.json next to --out)
+ *   --changelog-out <path> Changelog output (default: --out with .changelog.md)
  *
  * Exits non-zero on any validation failure.
  */
@@ -64,6 +72,7 @@ function parseArgs(argv) {
     else if (a === "--version") args.version = argv[++i];
     else if (a === "--version-id") args.versionId = argv[++i];
     else if (a === "--manifest-out") args.manifestOut = path.resolve(argv[++i]);
+    else if (a === "--changelog-out") args.changelogOut = path.resolve(argv[++i]);
     else {
       console.error(`Unknown argument: ${a}`);
       process.exit(2);
@@ -103,7 +112,7 @@ function validateManifestArgs(args) {
 }
 
 /** The manifest describing `catalogBytes` as published at `args.catalogueUrl`. */
-function buildManifest(args, catalogBytes) {
+function buildManifest(args, catalogBytes, publishedAt) {
   return {
     schema_version: MANIFEST_SCHEMA_VERSION,
     publication_sequence: Number(args.sequence),
@@ -112,7 +121,7 @@ function buildManifest(args, catalogBytes) {
     catalogue_url: args.catalogueUrl,
     sha256: crypto.createHash("sha256").update(catalogBytes).digest("hex"),
     size_bytes: catalogBytes.length,
-    published_at: new Date().toISOString(),
+    published_at: publishedAt.toISOString(),
   };
 }
 
@@ -184,6 +193,101 @@ function validateAdditive(doc, previous) {
     }
   }
   return errors;
+}
+
+const MIN_NOTICE_DAYS = 30;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const statusOf = (m) => (isObject(m) && m.status ? m.status : "active");
+
+/** Every model of a catalog keyed by lowercased provider id and model value. */
+function modelIndex(doc) {
+  const index = new Map();
+  for (const p of (doc && doc.providers) || []) {
+    if (!isObject(p) || !nonEmptyString(p.enum_value)) continue;
+    for (const m of Array.isArray(p.models) ? p.models : []) {
+      if (isObject(m) && nonEmptyString(m.value)) {
+        index.set(`${p.enum_value.trim().toLowerCase()}\u0000${m.value}`, { provider: p.enum_value.trim(), model: m });
+      }
+    }
+  }
+  return index;
+}
+
+/**
+ * Check the model-lifecycle notice period against the previous publication.
+ * A model goes from active to deprecated before it is retired, and a model
+ * deprecated in this publication, or whose retires_at moved earlier, must
+ * retire at least MIN_NOTICE_DAYS after `publishedAt`.
+ */
+function validateNotice(doc, previous, publishedAt) {
+  const errors = [];
+  const before = modelIndex(previous);
+  for (const [key, { provider, model }] of modelIndex(doc)) {
+    const old = before.get(key);
+    const was = old ? statusOf(old.model) : "active";
+    const now = statusOf(model);
+    const label = `Provider "${provider}" model "${model.value}"`;
+    if (now === "retired" && was === "active") {
+      errors.push(
+        `${label} is retired without an earlier publication deprecating it; deprecate it first, with retires_at at least ${MIN_NOTICE_DAYS} days ahead.`
+      );
+      continue;
+    }
+    if (now !== "deprecated" || !isTimestamp(model.retires_at)) continue;
+    const retires = Date.parse(model.retires_at);
+    const moved = old && isTimestamp(old.model.retires_at) && Date.parse(old.model.retires_at) > retires;
+    if ((was === "active" || moved) && retires - publishedAt.getTime() < MIN_NOTICE_DAYS * DAY_MS) {
+      errors.push(
+        `${label} retires_at ${model.retires_at} gives less than ${MIN_NOTICE_DAYS} days' notice from publication (${publishedAt.toISOString()}).`
+      );
+    }
+  }
+  return errors;
+}
+
+/**
+ * Models added, deprecated and retired by this publication compared with
+ * `previous` (every model is added when there is none).
+ */
+function catalogChanges(doc, previous) {
+  const before = modelIndex(previous);
+  const changes = { added: [], deprecated: [], retired: [] };
+  for (const [key, entry] of modelIndex(doc)) {
+    const old = before.get(key);
+    const now = statusOf(entry.model);
+    if (!old) changes.added.push(entry);
+    if (now !== "active" && (!old || statusOf(old.model) !== now)) changes[now].push(entry);
+  }
+  return changes;
+}
+
+const dateOf = (timestamp) => (isTimestamp(timestamp) ? new Date(timestamp).toISOString().slice(0, 10) : "an unspecified date");
+
+/** Markdown changelog of one catalog version. */
+function renderChangelog(version, publishedAt, changes) {
+  const line = ({ provider, model }) => {
+    const parts = [`- ${provider} / ${model.value}`];
+    if (statusOf(model) !== "active") {
+      parts.push(`${statusOf(model) === "retired" ? "retired on" : "retires on"} ${dateOf(model.retires_at)}`);
+      parts.push(model.replacement ? `replacement: ${model.replacement}` : "no replacement");
+    }
+    return parts.join(", ");
+  };
+  const section = (title, entries) =>
+    entries.length > 0 ? [`## ${title}`, "", ...entries.map(line), ""] : [];
+  const body = [
+    ...section("Added models", changes.added),
+    ...section("Deprecated models", changes.deprecated),
+    ...section("Retired models", changes.retired),
+  ];
+  return [
+    `# Model list ${version}`,
+    "",
+    `Published ${publishedAt.toISOString().slice(0, 10)}.`,
+    "",
+    ...(body.length > 0 ? body : ["No models added, deprecated or retired.", ""]),
+  ].join("\n");
 }
 
 /**
@@ -302,9 +406,10 @@ function main() {
     doc = { providers: doc.llm.providers };
   }
 
+  const publishedAt = new Date();
   const errors = validateCatalog(doc);
+  let previous;
   if (args.previous !== undefined && errors.length === 0) {
-    let previous;
     try {
       previous = JSON.parse(fs.readFileSync(args.previous, "utf8"));
     } catch (e) {
@@ -312,6 +417,7 @@ function main() {
       process.exit(2);
     }
     errors.push(...validateAdditive(doc, previous));
+    errors.push(...validateNotice(doc, previous, publishedAt));
   } else if (args.previous === undefined && args.catalogueUrl !== undefined) {
     console.warn("⚠ No --previous catalog: models the last publication listed are not checked as kept.");
   }
@@ -328,6 +434,13 @@ function main() {
     0
   );
   console.log(`✔ Catalog valid: ${providerCount} providers, ${modelCount} models.`);
+  const changes = catalogChanges(doc, previous);
+  if (previous !== undefined) {
+    console.log(
+      `Changes since --previous: ${changes.added.length} added, ${changes.deprecated.length} deprecated, ` +
+        `${changes.retired.length} retired.`
+    );
+  }
 
   if (args.check) {
     console.log("Check-only mode (--check): no output written.");
@@ -351,12 +464,19 @@ function main() {
     return;
   }
   const manifestOut = args.manifestOut || path.join(path.dirname(args.out), "current.json");
-  fs.writeFileSync(manifestOut, JSON.stringify(buildManifest(args, normalized), null, 2) + "\n");
+  fs.writeFileSync(manifestOut, JSON.stringify(buildManifest(args, normalized, publishedAt), null, 2) + "\n");
   console.log(`✔ Wrote manifest → ${path.relative(REPO_ROOT, manifestOut)}`);
+  const changelogOut = args.changelogOut || args.out.replace(/(\.json)?$/, ".changelog.md");
+  fs.writeFileSync(changelogOut, renderChangelog(args.version, publishedAt, changes));
+  console.log(`✔ Wrote changelog → ${path.relative(REPO_ROOT, changelogOut)}`);
   console.log(
     `Upload ${path.relative(REPO_ROOT, args.out)} to ${args.catalogueUrl} first, then the manifest to ` +
-      "`llm_catalog.refresh_url`, on the same host and port."
+      "`llm_catalog.refresh_url`, on the same host and port. Publish the changelog with the catalog."
   );
 }
 
-main();
+if (require.main === module) {
+  main();
+} else {
+  module.exports = { catalogChanges, renderChangelog, validateNotice, MIN_NOTICE_DAYS };
+}

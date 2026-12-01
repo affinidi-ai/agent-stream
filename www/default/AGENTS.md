@@ -332,25 +332,81 @@ and its sidebar entry need `llm_catalog.edit`.
 An `llm_catalog_update` notification, read or unread, shows a **Go to Models page** link
 (`notification-models-page-link`) in its modal to holders of `llm_catalog.edit`; it does not
 install anything. The Models page card header shows the installed model list and when it was
-last checked (`llm-catalog-version`). The Built In tab shows the update banner
-(`llm-update-banner`, `ModelListUpdateBanner.tsx`) to holders of `llm_catalog.edit` while
-`GET /llm-providers/refresh` answers `update_available: true` and `later: false`. The banner
-shows the count of new models from switched-on providers (`llm-update-count`) and three
-buttons:
+last checked, as a relative time (`llm-catalog-version`). Next to it, holders of
+`llm_catalog.edit` see **Update available** (`llm-update-available-button`) while
+`GET /llm-providers/refresh` answers `update_available: true`, with the count of new models
+from switched-on providers (`llm-update-available-count`). It opens the review drawer
+(`llm-update-drawer`, `ModelListReviewDrawer.tsx`, a react-bootstrap `Offcanvas` from the
+right) built from `GET /llm-providers/refresh/review`:
 
-- **Review** (`llm-update-review-button`) opens the review panel (`llm-update-review`) from
-  `GET /llm-providers/refresh/review`, one row per provider (`llm-update-provider-row-<enum>`).
-  An installed, switched-off provider has **Switch on** (`llm-update-switch-on-button-<enum>`),
-  which confirms, then saves the provider and each of its models with `enabled: true` through
-  `PUT /llm-providers/{enum_value}`.
-- **Later** (`llm-update-later-button`) calls `POST /llm-providers/refresh/later` with the
-  waiting `version_id` and hides the banner until another publication waits.
-- **Install** (`llm-refresh-update`) confirms with `REFRESH_CONFIRM`, calls
-  `POST /llm-providers/refresh`, shows `refreshMessage` and hides the banner. It is the only
-  way to install a model list.
+- Four summary tiles: new models for your providers (`llm-update-count`), new providers
+  (`llm-update-new-provider-count`), models being removed (`llm-update-removed-count`) and
+  Surfaces affected (`llm-update-affected-count`).
+- New models per switched-on provider (`llm-update-provider-row-<enum>`), new models of
+  switched-off providers folded in `llm-update-not-used`, and new providers, which arrive
+  disabled. There is no Switch on and no Later.
+- **Being removed** (`llm-update-removed`, rows `llm-update-removed-row-<provider>-<model>`)
+  and **Affected Surfaces** (`llm-update-affected`), grouped by model
+  (`llm-update-affected-group-<model>`), each Surface with **Open**
+  (`llm-update-affected-open-<id>`) to its `config_url`, or `llm-update-affected-none`.
+- The footer shows `INSTALL_NOTE`, **Not now** (`llm-update-not-now-button`) and **Install
+  model list {version}** (`llm-refresh-update`), which calls `POST /llm-providers/refresh`
+  without a confirm dialog. An install error stays in the drawer (`llm-install-error`); on
+  success the drawer closes and `refreshMessage` shows in the card. It is the only way to
+  install a model list.
+- After an install, **What changed** (`llm-update-changes-button`) reopens the drawer for the
+  installed list, with **Done** (`llm-update-done-button`).
 
-Count and review helpers live in `src/pages/LlmProvidersPage/updateReview.ts`. The dashboard
-has no rollback button. The confirm text, result message and error parsing (`apiErrorText`)
+Review types and helpers live in `src/pages/LlmProvidersPage/updateReview.ts`.
+
+Every model picker goes through `src/utils/modelVisibility.ts`: `selectableModels` hides
+disabled and `retired` models except the current selection, `firstEnabledModelValue` and
+`isModelSelectable` never default to a retired model, and option text comes from
+`modelOptionLabel` ("Name (deprecated, retires on YYYY-MM-DD)", "Name (retired)").
+
+Retirement notices come from `GET /v1/pipes-model-lifecycle` through
+`src/utils/modelLifecycle.ts`:
+
+- The LLM Surfaces list shows a warning strip (`surfaces-model-removal-strip`,
+  `removalStripText` over `groupByRemovedModel`): one model names it and its removal date,
+  several give the count and the earliest date, with **Show models and Surfaces**
+  (`surfaces-model-removal-toggle`) listing each model, its date and Surfaces. Each affected
+  row shows **Needs attention · {date}** as plain text, not a button
+  (`pipes-model-lifecycle-badge-<id>`, tooltip from `lifecycleSummary`); clicking the row opens
+  the Surface editor, where the canvas popover points to the LLM. The model pill turns amber (`pipes-model-pill-warn-<id>`) when the Surface's main model is the
+  one being removed. The list suggests no replacement.
+- The LLM Surface editor (`hooks/useModelLifecycle.ts`) shows a dashed amber ring around
+  each affected canvas node, with the badge text as its tooltip (`modelLifecycleBadges` in
+  `PipePanelData`, drawn by `SurfaceCanvas` from `nodeBadges` as
+  `node-lifecycle-badge-<nodeId>`, for the active Variant only). It has no header badge and
+  no notice above the canvas, and never suggests or switches to a replacement model.
+- When the LLM node's model is being removed, the canvas shows a popover above it
+  (`node-attention-popover-pipe-upstream`, from `modelLifecycleAttention` /
+  `removalAttentionText`): "Model being removed", "This LLM uses **{model}**, which will be
+  removed on {date}. After that, this Surface stops working. Open the LLM to choose another
+  model.", a close button (`node-attention-popover-close-button`, hides it for that model
+  until the page reloads) and **Open LLM** (`node-attention-popover-open-button`), which
+  selects the node and opens its panel. The popover is hidden while the node is selected.
+- The LLM panel (`PipeUpstreamPanel`) shows `pipe-upstream-model-removal` from
+  `modelLifecycleModels` / `removalPanelText`: "{model} will be removed on {date}" and
+  "Choose another model in Model below, then save.", "**{model}** selected. Save the Surface
+  to apply it.", or "**{model}** is also being removed. Choose another model."; the Model
+  select (`pipe-upstream-model-select`) gets an amber border while a deprecated or retired
+  model is picked. After a save, `usePipeSave` hands the refetched lifecycle usage to
+  `useModelLifecycle.apply`, so the ring, popover and warning clear once the Surface no
+  longer uses the model.
+- After a successful save, `usePipeSave` shows a `warning` toast from
+  `saveLifecycleWarning` when the saved Surface still uses a deprecated or retired model.
+- A `model_lifecycle` notification (`isModelLifecycleNotification`) shows **Open
+  configuration** (`notification-model-lifecycle-link`) in its modal, linking to
+  `metadata.config_url` only when `lifecycleNoticeLink` finds a rooted dashboard path.
+- `?model_ref=<JSON Pointer>` opens the editor at that configuration once the builder is
+  seeded: `modelRefTarget` maps the pointer to a Variant index and a node id
+  (`pipe-upstream`, `pipe-router`, `pipe-judge`, `pipe-jury`, `pipe-juror-<i>`,
+  `pipe-decider`, `pipe-candidate-<i>`, `pipe-prompt-guard-request`, or `__surface__` for
+  the cache embedder). The page switches to that Variant first, then opens the node's
+  full-page editor. The dashboard
+has no rollback button. The install note, result message and error parsing (`apiErrorText`)
 live in `src/pages/LlmProvidersPage/refreshMessage.ts`.
 
 ## Monitoring pages

@@ -24,24 +24,17 @@ jest.mock('../../context/PermissionsContext', () => ({
 
 const mockGet = apiClient.get as jest.Mock;
 const mockPost = apiClient.post as jest.Mock;
-const mockPut = apiClient.put as jest.Mock;
 
 const INSTALL = 'llm-refresh-update';
-const BANNER = 'llm-update-banner';
+const DRAWER = 'llm-update-drawer';
+const UPDATE_BUTTON = 'llm-update-available-button';
+const CHANGES_BUTTON = 'llm-update-changes-button';
 const REVIEW_PATH = '/llm-providers/refresh/review';
 
-const MISTRAL = {
-  enum_value: 'mistral',
-  name: 'Mistral',
-  enabled: false,
-  added_by_refresh: true,
-  models: [{ name: 'M1', value: 'm1', enabled: false }],
-};
-
-const review = (mistralOn: boolean) => ({
+const REVIEW = {
   version: '1.0.4',
   version_id: 'agent-stream:4',
-  new_model_count: mistralOn ? 3 : 2,
+  new_model_count: 2,
   providers: [
     {
       enum_value: 'openai',
@@ -57,7 +50,7 @@ const review = (mistralOn: boolean) => ({
       enum_value: 'mistral',
       name: 'Mistral',
       installed: true,
-      switched_on: mistralOn,
+      switched_on: false,
       models: [{ value: 'm2', name: 'M2' }],
     },
     {
@@ -68,42 +61,67 @@ const review = (mistralOn: boolean) => ({
       models: [{ value: 'x1', name: 'X1' }],
     },
   ],
-});
-
-let mistralOn = false;
-
-const serve = ({ waiting = true, later = false } = {}) => {
-  mockGet.mockImplementation((url: string) => {
-    if (url === '/llm-providers/refresh') {
-      return Promise.resolve({
-        data: {
-          available: true,
-          update_available: waiting,
-          rollback_available: true,
-          installed_version: '1.0.3',
-          last_checked_at: '2026-12-01T08:00:00Z',
-          waiting: waiting
-            ? {
-                version: '1.0.4',
-                version_id: 'agent-stream:4',
-                published_at: '2026-11-30T00:00:00Z',
-              }
-            : null,
-          later,
+  removed_models: [
+    {
+      provider: 'openai',
+      provider_name: 'OpenAI',
+      value: 'o4-mini',
+      name: 'o4-mini',
+      status: 'deprecated' as const,
+      retires_at: '2027-01-15T00:00:00Z',
+    },
+  ],
+  affected_pipes: [
+    {
+      tenant_id: null,
+      pipe_id: 's1',
+      pipe_name: 'Support triage',
+      references: [
+        {
+          model: 'o4-mini',
+          kind: 'provider',
+          path: '/pipe_type/provider/model',
+          provider_type: 'openai',
+          status: 'deprecated' as const,
+          retires_at: '2027-01-15T00:00:00Z',
+          config_url: '/llm/s1?model_ref=%2Fpipe_type%2Fprovider%2Fmodel',
         },
-      });
-    }
-    if (url === REVIEW_PATH) {
-      return Promise.resolve({ data: review(mistralOn) });
-    }
-    if (url === '/llm-providers/mistral') {
-      return Promise.resolve({ data: MISTRAL });
-    }
-    if (url === '/llm-providers/custom') {
-      return Promise.resolve({ data: { raw: '', providers: [] } });
-    }
-    return Promise.resolve({ data: { providers: [] } });
-  });
+      ],
+    },
+  ],
+};
+
+const serveResponse = (url: string, { waiting = true, later = false } = {}) => {
+  if (url === '/llm-providers/refresh') {
+    return Promise.resolve({
+      data: {
+        available: true,
+        update_available: waiting,
+        rollback_available: true,
+        installed_version: '1.0.3',
+        last_checked_at: '2026-12-01T08:00:00Z',
+        waiting: waiting
+          ? {
+              version: '1.0.4',
+              version_id: 'agent-stream:4',
+              published_at: '2026-11-30T00:00:00Z',
+            }
+          : null,
+        later,
+      },
+    });
+  }
+  if (url === REVIEW_PATH) {
+    return Promise.resolve({ data: REVIEW });
+  }
+  if (url === '/llm-providers/custom') {
+    return Promise.resolve({ data: { raw: '', providers: [] } });
+  }
+  return Promise.resolve({ data: { providers: [] } });
+};
+
+const serve = (options: { waiting?: boolean; later?: boolean } = {}) => {
+  mockGet.mockImplementation((url: string) => serveResponse(url, options));
 };
 
 const renderPage = () =>
@@ -113,30 +131,95 @@ const renderPage = () =>
     </MemoryRouter>
   );
 
-describe('LlmProvidersPage', () => {
-  let confirmSpy: jest.SpyInstance;
+const openDrawer = async () => {
+  await screen.findByTestId('llm-update-available-count');
+  fireEvent.click(screen.getByTestId(UPDATE_BUTTON));
+  return screen.findByTestId(DRAWER);
+};
 
+describe('LlmProvidersPage', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mistralOn = false;
     mockPermissions = { 'llm_catalog.edit': true };
-    confirmSpy = jest.spyOn(window, 'confirm');
   });
 
-  afterEach(() => {
-    confirmSpy.mockRestore();
-  });
-
-  it('counts only new models from switched-on providers in the banner', async () => {
+  it('shows the Update available button with the new model count', async () => {
     serve();
     renderPage();
 
-    expect(await screen.findByTestId(BANNER)).toHaveTextContent('Model list 1.0.4 is available.');
-    expect(await screen.findByTestId('llm-update-count')).toHaveTextContent(
-      '2 new models from providers you have switched on.'
+    expect(await screen.findByTestId(UPDATE_BUTTON)).toHaveTextContent('Update available');
+    expect(await screen.findByTestId('llm-update-available-count')).toHaveTextContent('2');
+    expect(screen.queryByTestId(DRAWER)).not.toBeInTheDocument();
+  });
+
+  it('opens the review drawer with the summary and the new models by provider', async () => {
+    serve();
+    renderPage();
+
+    const drawer = await openDrawer();
+
+    expect(drawer).toHaveTextContent('Model list 1.0.4 is ready to install');
+    expect(drawer).toHaveTextContent('you have 1.0.3');
+    expect(screen.getByTestId('llm-update-count')).toHaveTextContent('2');
+    expect(screen.getByTestId('llm-update-new-provider-count')).toHaveTextContent('1');
+    expect(screen.getByTestId('llm-update-provider-row-openai')).toHaveTextContent('GPT-5 mini');
+    expect(screen.getByTestId('llm-update-not-used')).toHaveTextContent(
+      "1 new model for providers you don't use"
     );
-    expect(screen.getByTestId(INSTALL)).toHaveTextContent('Install');
-    expect(screen.queryByTestId('llm-refresh-rollback')).not.toBeInTheDocument();
+    expect(screen.getByTestId('llm-update-provider-row-newco')).toHaveTextContent(
+      'Arrives disabled'
+    );
+    expect(screen.getByTestId(INSTALL)).toHaveTextContent('Install model list 1.0.4');
+  });
+
+  it('lists the models being removed and the Surfaces that use them', async () => {
+    serve();
+    renderPage();
+    await openDrawer();
+
+    expect(screen.getByTestId('llm-update-removed-count')).toHaveTextContent(
+      '1model being removed'
+    );
+    expect(screen.getByTestId('llm-update-affected-count')).toHaveTextContent('1Surface affected');
+    expect(screen.getByTestId('llm-update-removed-row-openai-o4-mini')).toHaveTextContent(
+      'It will be removed on 15 Jan 2027.'
+    );
+    expect(screen.getByTestId('llm-update-affected-group-o4-mini')).toHaveTextContent(
+      'o4-mini · 15 Jan 2027 · 1 Surface'
+    );
+    expect(screen.getByTestId('llm-update-affected-row-s1')).toHaveTextContent('Support triage');
+    expect(screen.getByTestId('llm-update-affected-open-s1')).toHaveAttribute(
+      'href',
+      '/llm/s1?model_ref=%2Fpipe_type%2Fprovider%2Fmodel'
+    );
+  });
+
+  it('says no Surface is affected when none uses a model being removed', async () => {
+    mockGet.mockImplementation((url: string) =>
+      url === REVIEW_PATH
+        ? Promise.resolve({ data: { ...REVIEW, affected_pipes: [] } })
+        : serveResponse(url)
+    );
+    renderPage();
+    await openDrawer();
+
+    expect(screen.getByTestId('llm-update-affected-none')).toHaveTextContent(
+      'No Surface uses these models.'
+    );
+    expect(screen.getByTestId('llm-update-affected-count')).toHaveTextContent('0Surfaces affected');
+  });
+
+  it('shows no removal sections when the list removes nothing', async () => {
+    mockGet.mockImplementation((url: string) =>
+      url === REVIEW_PATH
+        ? Promise.resolve({ data: { ...REVIEW, removed_models: [], affected_pipes: [] } })
+        : serveResponse(url)
+    );
+    renderPage();
+    await openDrawer();
+
+    expect(screen.queryByTestId('llm-update-removed')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('llm-update-affected')).not.toBeInTheDocument();
   });
 
   it('shows the installed model list version and when it was last checked', async () => {
@@ -144,124 +227,65 @@ describe('LlmProvidersPage', () => {
     renderPage();
 
     expect(await screen.findByTestId('llm-catalog-version')).toHaveTextContent(
-      'Model list 1.0.3 · last checked'
+      'Model list 1.0.3 · checked'
     );
   });
 
-  it('hides the banner and fetches no review when no update is waiting', async () => {
+  it('leaves the version out when the installed model list is unknown', async () => {
+    mockGet.mockImplementation((url: string) =>
+      url === '/llm-providers/refresh'
+        ? serveResponse(url, { waiting: false }).then(({ data }) => ({
+            data: { ...data, installed_version: null },
+          }))
+        : serveResponse(url, { waiting: false })
+    );
+    renderPage();
+
+    const text = await screen.findByTestId('llm-catalog-version');
+    expect(text).toHaveTextContent(/^Model list checked /);
+    expect(text).not.toHaveTextContent('unknown');
+  });
+
+  it('hides the button and fetches no review when no update is waiting', async () => {
     serve({ waiting: false });
     renderPage();
 
     await waitFor(() => expect(mockGet).toHaveBeenCalledWith('/llm-providers/refresh'));
-    expect(screen.queryByTestId(BANNER)).not.toBeInTheDocument();
+    expect(screen.queryByTestId(UPDATE_BUTTON)).not.toBeInTheDocument();
     expect(mockGet).not.toHaveBeenCalledWith(REVIEW_PATH);
   });
 
-  it('hides the banner from a user without llm_catalog.edit', async () => {
+  it('hides the button from a user without llm_catalog.edit', async () => {
     mockPermissions = {};
     serve();
     renderPage();
 
     await waitFor(() => expect(mockGet).toHaveBeenCalledWith('/llm-providers/refresh'));
-    expect(screen.queryByTestId(BANNER)).not.toBeInTheDocument();
+    expect(screen.queryByTestId(UPDATE_BUTTON)).not.toBeInTheDocument();
     expect(screen.queryByTestId('llm-catalog-version')).not.toBeInTheDocument();
   });
 
-  it('keeps the banner hidden while the waiting model list is put off', async () => {
+  it('still shows the button for a model list that was put off earlier', async () => {
     serve({ later: true });
     renderPage();
 
-    expect(await screen.findByTestId('llm-catalog-version')).toBeInTheDocument();
-    expect(screen.queryByTestId(BANNER)).not.toBeInTheDocument();
-    expect(mockGet).not.toHaveBeenCalledWith(REVIEW_PATH);
+    expect(await screen.findByTestId(UPDATE_BUTTON)).toBeInTheDocument();
   });
 
-  it('puts off the waiting model list with Later and hides the banner', async () => {
+  it('closes the drawer with Not now without installing', async () => {
     serve();
-    mockPost.mockResolvedValue({ data: { later_version_id: 'agent-stream:4' } });
     renderPage();
+    await openDrawer();
 
-    fireEvent.click(await screen.findByTestId('llm-update-later-button'));
+    fireEvent.click(screen.getByTestId('llm-update-not-now-button'));
 
-    await waitFor(() => expect(screen.queryByTestId(BANNER)).not.toBeInTheDocument());
-    expect(mockPost).toHaveBeenCalledWith('/llm-providers/refresh/later', {
-      version_id: 'agent-stream:4',
-    });
-  });
-
-  it('keeps the banner when Later fails', async () => {
-    serve();
-    mockPost.mockRejectedValue(
-      new Error(
-        'Request failed 409 - {"error":"That model list is no longer the one waiting to be installed."}'
-      )
-    );
-    renderPage();
-
-    fireEvent.click(await screen.findByTestId('llm-update-later-button'));
-
-    expect(await screen.findByTestId('llm-refresh-msg')).toHaveTextContent(
-      'That model list is no longer the one waiting to be installed.'
-    );
-    expect(screen.getByTestId(BANNER)).toBeInTheDocument();
-  });
-
-  it('switches on a provider from the review with its models', async () => {
-    serve();
-    confirmSpy.mockReturnValue(true);
-    mockPut.mockImplementation(() => {
-      mistralOn = true;
-      return Promise.resolve({ data: {} });
-    });
-    renderPage();
-
-    fireEvent.click(await screen.findByTestId('llm-update-review-button'));
-    expect(screen.getByTestId('llm-update-review')).toHaveTextContent('Model list 1.0.3');
-    expect(screen.getByTestId('llm-update-provider-row-newco')).toHaveTextContent(
-      'Added switched off when you install'
-    );
-    expect(screen.queryByTestId('llm-update-switch-on-button-openai')).not.toBeInTheDocument();
-
-    fireEvent.click(await screen.findByTestId('llm-update-switch-on-button-mistral'));
-
-    await waitFor(() =>
-      expect(mockPut).toHaveBeenCalledWith('/llm-providers/mistral', {
-        ...MISTRAL,
-        enabled: true,
-        models: [{ name: 'M1', value: 'm1', enabled: true }],
-      })
-    );
-    expect(await screen.findByTestId('llm-update-count')).toHaveTextContent(
-      '3 new models from providers you have switched on.'
-    );
-    expect(screen.queryByTestId('llm-update-switch-on-button-mistral')).not.toBeInTheDocument();
-  });
-
-  it('does not switch on a provider when the confirmation is cancelled', async () => {
-    serve();
-    confirmSpy.mockReturnValue(false);
-    renderPage();
-
-    fireEvent.click(await screen.findByTestId('llm-update-review-button'));
-    fireEvent.click(await screen.findByTestId('llm-update-switch-on-button-mistral'));
-
-    expect(mockPut).not.toHaveBeenCalled();
-  });
-
-  it('does not install when the confirmation is cancelled', async () => {
-    serve();
-    confirmSpy.mockReturnValue(false);
-    renderPage();
-
-    fireEvent.click(await screen.findByTestId(INSTALL));
-
-    expect(confirmSpy).toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByTestId(DRAWER)).not.toBeInTheDocument());
     expect(mockPost).not.toHaveBeenCalled();
+    expect(screen.getByTestId(UPDATE_BUTTON)).toBeInTheDocument();
   });
 
-  it('installs after confirmation, shows the result and hides the banner', async () => {
+  it('installs from the drawer, then shows What changed', async () => {
     serve();
-    confirmSpy.mockReturnValue(true);
     mockPost.mockResolvedValue({
       data: {
         outcome: 'updated',
@@ -274,30 +298,40 @@ describe('LlmProvidersPage', () => {
       },
     });
     renderPage();
+    await openDrawer();
 
-    fireEvent.click(await screen.findByTestId(INSTALL));
+    fireEvent.click(screen.getByTestId(INSTALL));
 
     expect(mockPost).toHaveBeenCalledWith('/llm-providers/refresh');
     expect(await screen.findByTestId('llm-refresh-msg')).toHaveTextContent(
       'Built-in models refreshed to catalog 1.0.4 — 12 providers, 1 added disabled.'
     );
-    expect(screen.queryByTestId(BANNER)).not.toBeInTheDocument();
+    expect(screen.queryByTestId(UPDATE_BUTTON)).not.toBeInTheDocument();
     expect(screen.getByTestId('llm-catalog-version')).toHaveTextContent('Model list 1.0.4');
+    await waitFor(() => expect(screen.queryByTestId(DRAWER)).not.toBeInTheDocument());
+
+    fireEvent.click(screen.getByTestId(CHANGES_BUTTON));
+
+    const drawer = await screen.findByTestId(DRAWER);
+    expect(drawer).toHaveTextContent('What changed in model list 1.0.4');
+    expect(drawer).toHaveTextContent('was 1.0.3');
+    expect(screen.queryByTestId(INSTALL)).not.toBeInTheDocument();
   });
 
-  it('keeps the banner and shows the error when the install fails', async () => {
+  it('keeps the drawer open and shows the error when the install fails', async () => {
     serve();
-    confirmSpy.mockReturnValue(true);
     mockPost.mockRejectedValue(
       new Error('Request failed 502 - {"error":"The catalog manifest was refused."}')
     );
     renderPage();
+    await openDrawer();
 
-    fireEvent.click(await screen.findByTestId(INSTALL));
+    fireEvent.click(screen.getByTestId(INSTALL));
 
-    expect(await screen.findByTestId('llm-refresh-msg')).toHaveTextContent(
+    expect(await screen.findByTestId('llm-install-error')).toHaveTextContent(
       'The catalog manifest was refused.'
     );
-    expect(screen.getByTestId(INSTALL)).toBeInTheDocument();
+    expect(screen.getByTestId(DRAWER)).toBeInTheDocument();
+    expect(screen.getByTestId(UPDATE_BUTTON)).toBeInTheDocument();
   });
 });

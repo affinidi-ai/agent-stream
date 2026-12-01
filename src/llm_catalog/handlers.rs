@@ -17,7 +17,10 @@ use super::refresh::{
     CatalogManifest, CatalogRefresher, Publications, RefreshFailure, RefreshFailureKind, RefreshOutcome, publications,
     reset_sequence, rollback_catalog,
 };
-use super::review::{counted_new_models, fetch_published, new_models, put_off, read_record};
+use super::review::{
+    RemovedModel, counted_new_models, fetch_published, lifecycle_providers, new_models, put_off, read_record,
+    removed_models,
+};
 use super::store::{CatalogError, LlmProviderCatalog};
 use crate::auth::storage::PasskeyStorage;
 use crate::auth_manager::middleware::AuthGuardOk;
@@ -61,8 +64,9 @@ async fn settle_update_notifications(
     }
 }
 
-/// Scan the Surfaces' model usage against `installed` in the background, so
-/// the refresh response neither waits for nor fails with the scan.
+/// Scan the Surfaces' model usage against `installed` and give the model
+/// lifecycle notices now due, in the background, so the refresh response
+/// neither waits for nor fails with them.
 fn spawn_model_usage_scan(
     state: &LlmCatalogState,
     installed: &CatalogManifest,
@@ -71,8 +75,14 @@ fn spawn_model_usage_scan(
         return;
     };
     let catalog_version = installed.version_id.clone();
+    let catalog = state.catalog.clone();
+    let notifications = state.notifications.clone();
+    let users = state.users.clone();
     tokio::spawn(async move {
         crate::pipes::model_usage::scan_after_catalog_publish(&pipe_store, &catalog_version).await;
+        if let Some(notifications) = notifications {
+            super::lifecycle_notices::run_lifecycle_notices(&catalog, &pipe_store, &notifications, &users).await;
+        }
     });
 }
 
@@ -309,12 +319,29 @@ async fn published_providers(
     Ok(providers)
 }
 
+/// The Surfaces, across every tenant, that use one of the `removed` models.
+async fn affected_by(
+    state: &LlmCatalogState,
+    removed: &[RemovedModel],
+) -> Vec<crate::pipes::model_lifecycle::AffectedPipe> {
+    let Some(pipe_store) = state.pipe_store.as_ref() else {
+        return Vec::new();
+    };
+    if removed.is_empty() {
+        return Vec::new();
+    }
+    let index = crate::pipes::model_usage::scan(&pipe_store.list().await);
+    crate::pipes::model_lifecycle::affected_pipes(&index, &lifecycle_providers(removed)).pipes
+}
+
 /// GET /api/v1/llm-providers/refresh/review
 ///
 /// Download the waiting publication without installing it and list, per
 /// provider, the models it adds and whether the provider is switched on.
 /// `new_model_count` counts only switched-on providers: a refresh adds the
-/// models of the others disabled.
+/// models of the others disabled. `removed_models` lists the installed models
+/// the publication newly marks deprecated or retired, and `affected_pipes`
+/// the Surfaces that use them.
 pub async fn review_update(State(state): State<LlmCatalogState>) -> impl IntoResponse {
     if state.refresher.is_none() {
         return no_refresh_source();
@@ -332,6 +359,8 @@ pub async fn review_update(State(state): State<LlmCatalogState>) -> impl IntoRes
         Err(e) => return catalog_error_response(e),
     };
     let providers = new_models(&stored, &published);
+    let removed = removed_models(&stored, &published);
+    let affected = affected_by(&state, &removed).await;
     (
         StatusCode::OK,
         Json(serde_json::json!({
@@ -339,6 +368,8 @@ pub async fn review_update(State(state): State<LlmCatalogState>) -> impl IntoRes
             "version_id": waiting.version_id,
             "new_model_count": counted_new_models(&providers),
             "providers": providers,
+            "removed_models": removed,
+            "affected_pipes": affected,
         })),
     )
         .into_response()
@@ -767,6 +798,40 @@ mod tests {
         let (_, after) = review(&state).await;
         assert_eq!(after["new_model_count"], 2);
         assert_eq!(after["providers"][1]["switched_on"], true);
+        assert_eq!(after["removed_models"], json!([]));
+        assert_eq!(after["affected_pipes"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn the_review_lists_installed_models_the_publication_deprecates() {
+        let source = Source::start().await;
+        let _allowed = crate::url_validation::test_service_endpoints::allow(&[source.catalog_url()]);
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(&directory, catalog(&directory), Some(MANIFEST_URL)).await;
+        let mut openai = provider("openai", &["gpt-4o", "gpt-5"], json!({}));
+        openai["models"][0]["status"] = json!("deprecated");
+        openai["models"][0]["retires_at"] = json!("2027-01-15T00:00:00Z");
+        openai["models"][0]["replacement"] = json!("gpt-5");
+        let published = source.publish(2, &json!({ "providers": [openai] }));
+        write_publications(&state.catalog, None, Some(&published), false);
+
+        let (status, body) = review(&state).await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body["removed_models"],
+            json!([{
+                "provider": "openai",
+                "provider_name": "OPENAI",
+                "value": "gpt-4o",
+                "name": "gpt-4o name",
+                "status": "deprecated",
+                "retires_at": "2027-01-15T00:00:00Z",
+                "replacement": "gpt-5",
+            }])
+        );
+        assert_eq!(body["affected_pipes"], json!([]));
+        assert_eq!(body["providers"][0]["models"], json!([{ "value": "gpt-5", "name": "gpt-5 name" }]));
     }
 
     #[tokio::test]

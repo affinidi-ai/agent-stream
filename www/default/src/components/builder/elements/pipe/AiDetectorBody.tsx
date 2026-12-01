@@ -4,7 +4,7 @@ import LLMProviderSelector, {
   LLMProviderInfo,
 } from '../../../shared/LLMProviderSelector';
 import { Secret } from '../../../shared/SecretSelector';
-import { isModelEnabled } from '../../../../utils/modelVisibility';
+import { isModelSelectable } from '../../../../utils/modelVisibility';
 import { apiClient } from '../../../../api';
 import { useOptionalSurfaceMeta } from '../../SurfaceMetaContext';
 import WhenDetected, { type HandlingChoice } from './WhenDetected';
@@ -151,7 +151,7 @@ const AiDetectorBody: React.FC<AiDetectorBodyProps> = ({
         const versionPrefix = provider?.api_version_prefix || '';
         patch.endpoint_url = `${baseUrl}${versionPrefix}${chatEndpoint.path}`;
       }
-      const firstModel = provider?.models?.find(isModelEnabled) ?? provider?.models?.[0];
+      const firstModel = provider?.models?.find(isModelSelectable) ?? provider?.models?.[0];
       if (firstModel) patch.model = firstModel.value;
       onChange(patch);
       return;
