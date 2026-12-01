@@ -22,8 +22,9 @@ pub struct UsernameTaken;
 
 /// None of the values of the role attribute has a `role_mapping` entry, there
 /// is no `default_role`, and the user is not the primary administrator, so the
-/// sign-in is refused and nothing is created or updated.
-/// Carries the id of the existing user, so the handler can end their sessions.
+/// sign-in is refused. No user is created, and an existing user's role is set
+/// to `user` when the save succeeds. Carries the id of the existing user, so
+/// the handler can end their sessions.
 #[derive(Debug, thiserror::Error)]
 #[error("no role is mapped for the user")]
 pub struct RoleUnmapped {
