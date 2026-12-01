@@ -61,6 +61,9 @@ pub struct SurfaceWorld {
     /// The Redis stream an operator's integration delivers events to, started
     /// with the scenario's appliance so the appliance may reach it.
     pub integration_stream: Option<RedisStreamStandIn>,
+    /// The Kafka brokers the deployment operator allows on a private address,
+    /// set before the scenario's appliance starts.
+    pub kafka_private_brokers: Option<String>,
 }
 
 impl std::fmt::Debug for SurfaceWorld {
@@ -126,6 +129,7 @@ impl SurfaceWorld {
             appliance_launch: None,
             standby: None,
             integration_stream: None,
+            kafka_private_brokers: None,
         }
     }
 
@@ -186,6 +190,8 @@ impl SurfaceWorld {
                 self.affinidi_well
                     .as_ref()
                     .map(MockAffinidiWell::metadata_url),
+                self.kafka_private_brokers
+                    .as_deref(),
             )
             .await;
             if !self.terms_enabled || self.affinidi_cache_seeded {

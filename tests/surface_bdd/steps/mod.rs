@@ -7,6 +7,7 @@ mod governance_records;
 mod ide_surface;
 mod identities;
 mod integration_events;
+mod integrations;
 mod invocation;
 mod judge;
 mod jury;

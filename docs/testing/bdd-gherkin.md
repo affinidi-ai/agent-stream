@@ -67,6 +67,7 @@ Scenarios observe integration deliveries through a Redis Streams stand-in (`test
 
 - Every scenario gets one. `SurfaceWorld::ensure_operator` starts it before the appliance, and `SurfaceWorld::integration_stream` returns it.
 - Its address reaches the appliance's test endpoint allowlist through `LaunchOptions.integration_endpoints`; `endpoint_allowlist` in `tests/bdd_support/config.rs` appends it after the provider entries. `allowlist_entry` gives the `http://127.0.0.1:<port>` form, since a Redis destination is matched by host and port. Never add a stand-in address to a product default.
+- A Kafka broker on a private address is allowed through `LaunchOptions.kafka_private_brokers`, which sets `AS_KAFKA_PRIVATE_BROKER_ALLOWLIST` for the scenario's appliance; its `Given` must come before the step that starts the appliance. Saving a Kafka integration never dials the broker, so no Kafka stand-in is needed.
 - Helpers live in `tests/surface_bdd/steps/support/integration_events.rs`. `report_surface_events_to_integration` stores the stream URL as a secret, creates a `stream` integration on the `redis` platform, and maps the Surface's `pipe.error` and `pipe.executed` events to it, as an operator would. `delivered_event` waits a bounded time for the one event of a type and returns its state as JSON; it fails with every entry received when none or more than one arrives. `delivered_entries` returns every entry as received, for assertions on the raw fields, such as a value that must not appear.
 
 ## Surface routes

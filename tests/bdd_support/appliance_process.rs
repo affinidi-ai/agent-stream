@@ -35,6 +35,8 @@ pub struct LaunchOptions<'a> {
     pub standby: bool,
     /// `prompt-guard.json` content in place of the shipped definitions.
     pub prompt_guard_definitions: Option<&'a str>,
+    /// The deployment operator's `AS_KAFKA_PRIVATE_BROKER_ALLOWLIST`.
+    pub kafka_private_brokers: Option<&'a str>,
 }
 
 /// How an appliance launch ended: serving requests, or exited before it was ready.
@@ -52,12 +54,14 @@ impl ApplianceProcess {
         integration_endpoints: &[String],
         terms_enabled: bool,
         affinidi_terms_url: Option<String>,
+        kafka_private_brokers: Option<&str>,
     ) -> Self {
         let options = LaunchOptions {
             provider_base_urls,
             integration_endpoints,
             terms_enabled,
             affinidi_terms_url: affinidi_terms_url.as_deref(),
+            kafka_private_brokers,
             ..LaunchOptions::default()
         };
         match Self::launch(root, &options).await {
@@ -112,6 +116,11 @@ impl ApplianceProcess {
                     .env()
                     .iter()
                     .copied(),
+            )
+            .envs(
+                options
+                    .kafka_private_brokers
+                    .map(|brokers| ("AS_KAFKA_PRIVATE_BROKER_ALLOWLIST", brokers)),
             )
             .stdout(Stdio::from(log_file))
             .stderr(Stdio::from(stderr_log))
