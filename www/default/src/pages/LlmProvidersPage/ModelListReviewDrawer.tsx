@@ -11,6 +11,7 @@ import {
 } from '../../utils/modelLifecycle';
 import { INSTALL_NOTE } from './refreshMessage';
 import type { RefreshStatus, RemovedModel, ReviewProvider, UpdateReview } from './updateReview';
+import './ModelListReviewDrawer.css';
 
 interface Props {
   show: boolean;
@@ -31,24 +32,21 @@ const publishedText = (iso: string): string =>
 const modelCount = (providers: ReviewProvider[]): number =>
   providers.reduce((total, provider) => total + provider.models.length, 0);
 
-const ModelChips: React.FC<{ provider: ReviewProvider }> = ({ provider }) => (
-  <div className="d-flex flex-wrap gap-1">
-    {provider.models.map(model => (
-      <span key={model.value} className="badge text-bg-secondary fw-normal" title={model.value}>
-        {model.name}
-      </span>
-    ))}
-  </div>
-);
-
 const ProviderGroup: React.FC<{ provider: ReviewProvider }> = ({ provider }) => (
-  <li className="list-group-item" data-testid={`llm-update-provider-row-${provider.enum_value}`}>
-    <div className="d-flex justify-content-between align-items-center mb-1">
-      <span className="fw-bold">{provider.name}</span>
+  <div className="llm-update-group" data-testid={`llm-update-provider-row-${provider.enum_value}`}>
+    <div className="llm-update-group-header">
+      <span>{provider.name}</span>
       <span className="badge rounded-pill text-bg-primary">+{provider.models.length}</span>
     </div>
-    <ModelChips provider={provider} />
-  </li>
+    <ul className="llm-update-chips" aria-label={`${provider.name} new models`}>
+      {provider.models.map(model => (
+        <li key={model.value} className="llm-update-chip" title={model.name}>
+          {model.value}
+          <span className="llm-update-chip-tag">New</span>
+        </li>
+      ))}
+    </ul>
+  </div>
 );
 
 const SummaryTile: React.FC<{ value: number; label: string; testId: string }> = ({
@@ -56,7 +54,7 @@ const SummaryTile: React.FC<{ value: number; label: string; testId: string }> = 
   label,
   testId,
 }) => (
-  <div className="col-6">
+  <div className="col-6 col-sm-3">
     <div className="border rounded p-2 h-100" data-testid={testId}>
       <div className="fs-4 fw-bold lh-1">{value}</div>
       <small className="text-muted">{label}</small>
@@ -191,6 +189,7 @@ const ModelListReviewDrawer: React.FC<Props> = ({
       show={show}
       onHide={onHide}
       placement="end"
+      style={{ width: 'min(720px, 100vw)' }}
       aria-labelledby="llm-update-drawer-title"
       data-testid="llm-update-drawer"
     >
@@ -255,11 +254,11 @@ const ModelListReviewDrawer: React.FC<Props> = ({
               <section>
                 <h6 className="text-uppercase small fw-bold text-muted">New models</h6>
                 {switchedOn.length > 0 && (
-                  <ul className="list-group mb-2">
+                  <div className="mb-2">
                     {switchedOn.map(provider => (
                       <ProviderGroup key={provider.enum_value} provider={provider} />
                     ))}
-                  </ul>
+                  </div>
                 )}
                 {notUsed.length > 0 && (
                   <details data-testid="llm-update-not-used">
@@ -270,11 +269,11 @@ const ModelListReviewDrawer: React.FC<Props> = ({
                       {modelCount(notUsed)} new {modelCount(notUsed) === 1 ? 'model' : 'models'} for
                       providers you don&apos;t use
                     </summary>
-                    <ul className="list-group mt-2">
+                    <div className="mt-2">
                       {notUsed.map(provider => (
                         <ProviderGroup key={provider.enum_value} provider={provider} />
                       ))}
-                    </ul>
+                    </div>
                   </details>
                 )}
               </section>

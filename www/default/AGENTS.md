@@ -337,12 +337,14 @@ last checked, as a relative time (`llm-catalog-version`). Next to it, holders of
 `GET /llm-providers/refresh` answers `update_available: true`, with the count of new models
 from switched-on providers (`llm-update-available-count`). It opens the review drawer
 (`llm-update-drawer`, `ModelListReviewDrawer.tsx`, a react-bootstrap `Offcanvas` from the
-right) built from `GET /llm-providers/refresh/review`:
+right, `min(720px, 100vw)` wide) built from `GET /llm-providers/refresh/review`:
 
-- Four summary tiles: new models for your providers (`llm-update-count`), new providers
+- Four summary tiles in one row (two by two below the `sm` breakpoint): new models for your providers (`llm-update-count`), new providers
   (`llm-update-new-provider-count`), models being removed (`llm-update-removed-count`) and
   Surfaces affected (`llm-update-affected-count`).
-- New models per switched-on provider (`llm-update-provider-row-<enum>`), new models of
+- New models per switched-on provider (`llm-update-provider-row-<enum>`: a bordered group with
+  the provider and `+N`, then each model id as a light-blue monospace chip with a bold "NEW"
+  tag, styled in `ModelListReviewDrawer.css`), new models of
   switched-off providers folded in `llm-update-not-used`, and new providers, which arrive
   disabled. There is no Switch on and no Later.
 - **Being removed** (`llm-update-removed`, rows `llm-update-removed-row-<provider>-<model>`)

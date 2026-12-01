@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
 import LlmProvidersPage from '../LlmProvidersPage';
@@ -162,7 +162,11 @@ describe('LlmProvidersPage', () => {
     expect(drawer).toHaveTextContent('you have 1.0.3');
     expect(screen.getByTestId('llm-update-count')).toHaveTextContent('2');
     expect(screen.getByTestId('llm-update-new-provider-count')).toHaveTextContent('1');
-    expect(screen.getByTestId('llm-update-provider-row-openai')).toHaveTextContent('GPT-5 mini');
+    const openaiChips = within(screen.getByRole('list', { name: 'OpenAI new models' }));
+    expect(openaiChips.getAllByRole('listitem').map(chip => chip.textContent)).toEqual([
+      'gpt-5New',
+      'gpt-5-miniNew',
+    ]);
     expect(screen.getByTestId('llm-update-not-used')).toHaveTextContent(
       "1 new model for providers you don't use"
     );
