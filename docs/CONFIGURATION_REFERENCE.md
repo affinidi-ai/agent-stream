@@ -172,10 +172,11 @@ configuration file. See [`PROVIDERS_AND_CREDENTIALS.md`](PROVIDERS_AND_CREDENTIA
 | `AFFINIDI_TERMS_REFRESH_INTERVAL_SECONDS` | How often Affinidi Terms metadata is refreshed. Clamped to 60–3600 seconds in release builds. See [`TERMS_AND_CONSENT.md`](TERMS_AND_CONSENT.md). | No; defaults to a random point between 55 and 60 minutes |
 | `AS_ALLOW_INSECURE_LOCAL_MEDIATOR_TRANSPORT` | `true` permits plaintext mediator endpoints on an exact loopback host. When `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY` is set, `NO_PROXY` must cover that host. Development only. | No |
 | `AS_MEDIATOR_DISCOVERY_PRIVATE_HOST_ALLOWLIST` | Comma-separated exact host names whose private addresses mediator discovery may contact over HTTPS. | No |
+| `AS_KAFKA_PRIVATE_BROKER_ALLOWLIST` | Comma-separated exact `host:port` entries (IPv6 in brackets) of Kafka brokers a stream integration may reach on a private, loopback or link-local address. A cloud metadata address stays refused, and an entry without a port or with a scheme is ignored with a warning. Read once, at the first Kafka check. See [`INTEGRATIONS.md`](INTEGRATIONS.md#publishers). | No |
 | `HOSTNAME` | Fallback for the OpenTelemetry `service.instance.id` when `opentelemetry.instance_id` is unset. | No |
 
-Each `AS_*` variable in this table except `AS_IDENTITY_HASH_PEPPER` and `AS_PRINCIPAL_KEY_SECRET`
-was previously named `AGENT_STREAM_*`. When the `AS_*` name is unset, Agent Stream reads the
+Each `AS_*` variable in this table except `AS_IDENTITY_HASH_PEPPER`, `AS_PRINCIPAL_KEY_SECRET`
+and `AS_KAFKA_PRIVATE_BROKER_ALLOWLIST` was previously named `AGENT_STREAM_*`. When the `AS_*` name is unset, Agent Stream reads the
 `AGENT_STREAM_*` name instead and logs a deprecation warning once. `AS_MASTER_KEY` also falls back
 to `TRUST_GATEWAY_MASTER_KEY`, the variable read when `key_env_var` was left unset before the rename.
 The reverse also holds, so a configuration that still names `AGENT_STREAM_MASTER_KEY`,

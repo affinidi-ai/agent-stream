@@ -156,15 +156,14 @@ changes:
         None of the repeated values is used or written to a record or a log; without a usable
         other header the request starts a new trace, as W3C Trace Context requires.
     - timestamp: '2026-11-23T21:00:00.000Z'
-      title: Accept a Kafka broker on any address, as Agent Gateway does
+      title: Accept a private Kafka broker the deployment operator lists
       description: >-
-        A Kafka stream's `brokers` are no longer held to the strict outbound policy: a broker on
-        a private, loopback or link-local address is saved, tested and delivered to, so a
-        stream can reach a Kafka on the appliance's own network, as Agent Gateway's can. The
-        list is still checked for its shape. Email, Redis, Pulsar, webhook, Slack and Langfuse
-        destinations keep their address checks unchanged. Anyone holding the
-        `integrations.edit` permission can set the brokers, including a tenant-scoped access
-        token within its own tenant, and a connection test dials the address they name.
+        A Kafka stream's `brokers` stay held to the strict outbound policy, except a broker
+        whose exact `host:port` the deployment operator lists in the new
+        `AS_KAFKA_PRIVATE_BROKER_ALLOWLIST` environment variable: that broker may be on a
+        private, loopback or link-local address, so a stream can reach a Kafka on the
+        appliance's own network. A cloud metadata address is refused even when listed. The
+        list is read once, so a holder of `integrations.edit` cannot widen it.
   fixed:
     - timestamp: '2026-11-29T12:00:00.000Z'
       title: End request spans when the request ends, not when its connection closes

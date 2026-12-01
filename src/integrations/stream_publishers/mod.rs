@@ -142,6 +142,7 @@ mod tests {
     #[tokio::test]
     async fn test_every_platform_refuses_an_internal_destination_before_connecting() {
         let cases = [
+            ("kafka", json!({ "brokers": "10.0.0.5:9092" })),
             ("pulsar", json!({ "brokers": "pulsar://127.0.0.1:6650" })),
             ("redis", json!({ "redis_url": "redis://169.254.169.254:6379" })),
             ("redis", json!({ "redis_url": "unix:///var/run/redis.sock" })),

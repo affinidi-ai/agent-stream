@@ -168,7 +168,7 @@ and deliveries.
 record header. An event's id is the body's top-level `event_id` (see
 [Event id and occurrence time](#event-id-and-occurrence-time)).
 
-**Email and stream destinations.** The SMTP server and the Redis and Pulsar hosts
+**Email and stream destinations.** The SMTP server and the Redis, Kafka and Pulsar hosts
 are checked against the [strict outbound policy](#strict-outbound-policy), as webhooks are: the host must be a plain
 host name or IP address that resolves, and every address it resolves to must pass it. The check runs when an integration
 is created, when an update changes its type or destination (`smtp_host`, `smtp_port`,
@@ -177,11 +177,14 @@ check resolves as a delivery would), and again on every `POST /v1/integrations/t
 every delivery (a trigger or an event). A host name that now resolves elsewhere, a secret
 whose value changed and a destination saved before this check are refused when they send.
 Each send connects to what was checked: SMTP and Redis to the checked address, Pulsar to
-the service URL rebuilt from the checked host
-([`destinations.rs`](../src/integrations/destinations.rs)). A Kafka broker may be on any
-address, private, loopback and link-local included, as in Agent Gateway: its `brokers` list
-is checked only for its shape (at most 32 `[PROTOCOL://]host[:port]` entries) and rebuilt
-from the parsed hosts, so a Kafka stream can reach a broker on the appliance's own network.
+the service URL rebuilt from the checked host, and Kafka to the `brokers` list (at most 32
+`[PROTOCOL://]host[:port]` entries) rebuilt from the checked hosts
+([`destinations.rs`](../src/integrations/destinations.rs)). A Kafka broker on the
+appliance's own network is allowed only when the deployment operator lists its exact
+`host:port` in `AS_KAFKA_PRIVATE_BROKER_ALLOWLIST`
+([`CONFIGURATION_REFERENCE.md`](CONFIGURATION_REFERENCE.md#environment-variables)): a listed
+broker may be on a private, loopback or link-local address, never a cloud metadata one. A
+broker without a port matches the entry for port 9092.
 
 The test answers a refused destination with `400` and a fixed message that names no
 address. Any other failure to deliver the test message (the connection failed, or the
@@ -230,8 +233,8 @@ held to the strict outbound policy (`validate_webhook_url` and
 `is_blocked_resolved_webhook_ip` in [`src/url_validation.rs`](../src/url_validation.rs)).
 Every caller of these checks uses it, including:
 
-- webhook, Slack and Langfuse publishers, and email and stream destinations other than
-  Kafka brokers;
+- webhook, Slack and Langfuse publishers, and email and stream destinations, except a Kafka
+  broker listed in `AS_KAFKA_PRIVATE_BROKER_ALLOWLIST`;
 - the OTLP and metrics exporters;
 - connection tests and Web Fetch;
 - a new or changed LLM provider `default_base_url`, at save and then on every dial to
@@ -759,9 +762,9 @@ records or resends it.
 - The Pulsar client resolves the checked host name again when it connects, and connects to
   the broker a topic lookup redirects it to, so a service URL that passed the check can steer
   the client to an internal address. Closing it needs a connect hook in the client.
-- A Kafka broker is not held to the strict outbound policy, so an `integrations.edit`
-  holder, a tenant's token included, can point a Kafka stream, and its tests, at any
-  address the appliance can reach. The appliance speaks only the Kafka protocol to it.
+- The Kafka client resolves each checked broker name again when it connects, and then
+  connects to the brokers the cluster's metadata advertises, so a broker that passed the
+  check can steer the client to an internal address.
 - The example `agent-stream.json` does not list the `langfuse` type, so add it to
   `integration.types` before creating a Langfuse integration.
 - Audit log rows are never rewritten. A row written before rows carried an `event_id` keeps

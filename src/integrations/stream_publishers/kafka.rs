@@ -14,14 +14,14 @@ use crate::storage::integration_credentials;
 
 pub struct KafkaPublisher;
 
-/// The `brokers` list, every broker parsed and the list rebuilt from them, for
-/// a test or a delivery alike.
-fn checked_brokers(config: &Value) -> Result<String> {
+/// The `brokers` list, every broker checked and the list rebuilt from them,
+/// for a test or a delivery alike.
+async fn checked_brokers(config: &Value) -> Result<String> {
     let brokers = config
         .get("brokers")
         .and_then(|v| v.as_str())
         .ok_or_else(|| DestinationError::Invalid("brokers is required".to_string()))?;
-    Ok(destinations::kafka_brokers(brokers)?)
+    Ok(destinations::kafka_brokers(brokers).await?)
 }
 
 /// Why a Kafka stream's settings are refused. No message repeats a value from
@@ -335,7 +335,7 @@ impl StreamPublisher for KafkaPublisher {
         config: &Value,
         integration_id: &str,
     ) -> Result<()> {
-        let brokers = checked_brokers(config)?;
+        let brokers = checked_brokers(config).await?;
 
         info!("Publishing to Kafka topic '{}' on brokers '{}'", topic, brokers);
 
@@ -362,7 +362,7 @@ impl StreamPublisher for KafkaPublisher {
         event: &Value,
         config: &Value,
     ) -> Result<String> {
-        let brokers = checked_brokers(config)?;
+        let brokers = checked_brokers(config).await?;
 
         info!("Testing Kafka connection to brokers: {}", brokers);
 
@@ -710,30 +710,6 @@ mod tests {
             format!("{shown:#}"),
             "Failed to send event to Kafka: KafkaError (Message production error: QueueFull (Local: Queue full))"
         );
-    }
-
-    #[tokio::test]
-    async fn a_kafka_broker_on_a_loopback_address_is_dialled() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("loopback listener");
-        let port = listener
-            .local_addr()
-            .expect("listener address")
-            .port();
-        let config = json!({ "brokers": format!("127.0.0.1:{port}") });
-        let testing = tokio::spawn(async move {
-            KafkaPublisher
-                .test_connection("events", &json!({}), &config)
-                .await
-                .map(drop)
-        });
-
-        let dialled = tokio::time::timeout(std::time::Duration::from_secs(10), listener.accept()).await;
-        let refused = testing.is_finished();
-        testing.abort();
-
-        assert!(matches!(dialled, Ok(Ok(_))), "the broker was not dialled (refused before connecting: {refused})");
     }
 
     #[tokio::test]

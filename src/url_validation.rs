@@ -1032,6 +1032,31 @@ pub async fn resolve_public_host(
     host: &Host<String>,
     port: u16,
 ) -> Result<Vec<std::net::SocketAddr>, String> {
+    let addresses = resolve_host(host, port).await?;
+    if is_allowlisted_service_endpoint(host, port) {
+        refuse_blocked_address(host, addresses, is_cloud_metadata_ip)
+    } else {
+        refuse_blocked_address(host, addresses, is_blocked_resolved_webhook_ip)
+    }
+}
+
+/// Resolve `host` and return every address it resolved to, refusing only cloud
+/// metadata names and addresses: for a destination the deployment operator
+/// listed by its exact host and port, which may be loopback or private.
+pub async fn resolve_host_except_cloud_metadata(
+    host: &Host<String>,
+    port: u16,
+) -> Result<Vec<std::net::SocketAddr>, String> {
+    let addresses = resolve_host(host, port).await?;
+    refuse_blocked_address(host, addresses, is_cloud_metadata_ip)
+}
+
+/// Every address `host` resolves to; a cloud metadata name and a host that does
+/// not resolve are refused.
+async fn resolve_host(
+    host: &Host<String>,
+    port: u16,
+) -> Result<Vec<std::net::SocketAddr>, String> {
     let addresses: Vec<std::net::SocketAddr> = match host {
         Host::Ipv4(ip) => vec![std::net::SocketAddr::new((*ip).into(), port)],
         Host::Ipv6(ip) => vec![std::net::SocketAddr::new((*ip).into(), port)],
@@ -1048,20 +1073,21 @@ pub async fn resolve_public_host(
     if addresses.is_empty() {
         return Err(format!("DNS resolution for '{host}' returned no addresses"));
     }
-    let allowlisted = is_allowlisted_service_endpoint(host, port);
-    if let Some(blocked) = addresses
-        .iter()
-        .find(|address| {
-            if allowlisted {
-                is_cloud_metadata_ip(address.ip())
-            } else {
-                is_blocked_resolved_webhook_ip(address.ip())
-            }
-        })
-    {
-        return Err(format!("host '{host}' resolves to blocked address '{}'", blocked.ip()));
-    }
     Ok(addresses)
+}
+
+fn refuse_blocked_address(
+    host: &Host<String>,
+    addresses: Vec<std::net::SocketAddr>,
+    blocked: impl Fn(std::net::IpAddr) -> bool,
+) -> Result<Vec<std::net::SocketAddr>, String> {
+    match addresses
+        .iter()
+        .find(|address| blocked(address.ip()))
+    {
+        Some(refused) => Err(format!("host '{host}' resolves to blocked address '{}'", refused.ip())),
+        None => Ok(addresses),
+    }
 }
 
 /// Whether `host` and `port` match an entry of the test-mode service endpoint
