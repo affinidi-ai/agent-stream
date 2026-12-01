@@ -78,8 +78,35 @@ Keys are only used for the `/models` request and are never written or logged.
 | `--pricing-file <path>` | — | Local LiteLLM pricing JSON (skips the download). |
 | `--pricing-url <url>` | LiteLLM `main` | Override the pricing source URL. |
 | `--no-discovery` | off | Skip live `/models` calls; enrich pricing only. |
-| `--prune` | off | Drop existing models no longer returned by discovery (default keeps the union). |
+| `--lifecycle <path>` | — | Lifecycle overrides to apply (see below). |
 | `--timeout <ms>` | `20000` | Per-request timeout. |
+
+Models that discovery no longer returns are kept and reported as "no longer
+listed". The catalog never drops a model. To retire one, set its lifecycle.
+
+### Lifecycle overrides
+
+Each model may carry `status` (`active`, `deprecated` or `retired`),
+`deprecated_at` and `retires_at` (RFC 3339), and `replacement` (the `value` of
+another model of the same provider). A model without `status` is `active`.
+`--lifecycle` reads a JSON file keyed by provider `enum_value`, then model
+`value`:
+
+```json
+{
+  "openai": {
+    "gpt-4": {
+      "status": "deprecated",
+      "deprecated_at": "2026-12-01T00:00:00Z",
+      "retires_at": "2027-03-01T00:00:00Z",
+      "replacement": "gpt-4o"
+    }
+  }
+}
+```
+
+An unknown provider or model, or a key that is not a lifecycle field, fails the
+run.
 
 **Always review the diff report and the unpriced list before publishing** —
 pricing drives billing.
@@ -105,6 +132,7 @@ node tools/model_sync/publish-builtin-catalog.js --source dist/llm.json --out di
 | `--source <path>` | `config/examples/llm.example.json` | Catalog to validate. |
 | `--out <path>` | `dist/llm.json` | Normalized output (ignored with `--check`). |
 | `--check` | off | Validate only; write nothing. |
+| `--previous <path>` | — | Last published catalog. Refuses a catalog that drops any of its providers or models. Writing a manifest without it warns. |
 | `--catalogue-url <url>` | — | https URL the catalog will be served from, on the same host and port as `refresh_url`, no credentials. Setting it writes the manifest. |
 | `--sequence <n>` | — | `publication_sequence`. Higher than the last publication's, and at most 1,000,000 above it. |
 | `--version <v>` | — | Release the catalog comes from, shown to administrators. |
@@ -121,7 +149,9 @@ Like the appliance's refresh, it also requires a `models` array on every
 provider and an endpoint `path` starting with a single `/`; a full URL there
 would choose the host that receives the provider's key. A provider with
 `models: []` only warns: appliances that do not have that provider yet refuse
-the refresh.
+the refresh. Lifecycle fields follow the appliance's rules: `deprecated` and
+`retired` need `retires_at`, dates are RFC 3339, and `replacement` names another
+`active` model of the same provider.
 
 ---
 
@@ -159,10 +189,11 @@ export OPENAI_API_KEY=... ANTHROPIC_API_KEY=... GROQ_API_KEY=...
 # 1. Rebuild + validate the data.
 node tools/model_sync/refresh-catalog-data.js
 
-# 2. Review dist/llm.json and the printed diff (added / pruned / unpriced).
+# 2. Review dist/llm.json and the printed diff (added / no longer listed / unpriced).
 
-# 3. Write the manifest for the next publication.
+# 3. Write the manifest for the next publication, checked against the last one.
 node tools/model_sync/publish-builtin-catalog.js --source dist/llm.json --out dist/llm.json \
+  --previous previous/llm.json \
   --catalogue-url https://models.example.com/llm/1.0.3-42.json --sequence 42 --version 1.0.3
 
 # 4. Upload dist/llm.json to the catalogue URL, then dist/current.json to llm_catalog.refresh_url.

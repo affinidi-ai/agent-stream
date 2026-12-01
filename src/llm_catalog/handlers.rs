@@ -14,13 +14,15 @@ use tracing::info;
 
 use super::notifications::mark_update_notifications_read;
 use super::refresh::{
-    CatalogRefresher, RefreshFailure, RefreshFailureKind, RefreshOutcome, reset_sequence, rollback_catalog,
-    update_available,
+    CatalogManifest, CatalogRefresher, Publications, RefreshFailure, RefreshFailureKind, RefreshOutcome,
+    publications, reset_sequence, rollback_catalog,
 };
+use super::review::{counted_new_models, fetch_published, new_models, put_off, read_record};
 use super::store::{CatalogError, LlmProviderCatalog};
 use crate::auth::storage::PasskeyStorage;
 use crate::auth_manager::middleware::AuthGuardOk;
 use crate::integrations::FileSystemNotificationStore;
+use crate::pipes::FileSystemPipeStore;
 
 #[derive(Clone)]
 pub struct LlmCatalogState {
@@ -32,7 +34,17 @@ pub struct LlmCatalogState {
     /// Where model list update notifications are marked read once a refresh
     /// accepts their publication. `None` skips that step.
     pub(crate) notifications: Option<Arc<FileSystemNotificationStore>>,
+    /// `llm_catalog.allow_insecure_source`, for the review download.
+    pub(crate) allow_insecure_source: bool,
+    /// The providers of the last waiting publication reviewed, so a review
+    /// downloads each publication once.
+    pub(crate) reviewed: Arc<tokio::sync::Mutex<Option<ReviewedPublication>>>,
+    /// The Surfaces scanned for model usage once a refresh installs a
+    /// publication. `None` skips the scan.
+    pub(crate) pipe_store: Option<Arc<FileSystemPipeStore>>,
 }
+
+type ReviewedPublication = (CatalogManifest, Arc<Vec<Value>>);
 
 /// Mark read the update notifications an accepted publication settles. A
 /// failure leaves them unread and is logged; the refresh still succeeds.
@@ -47,6 +59,21 @@ async fn settle_update_notifications(
         Ok(marked) => info!(marked, accepted_sequence, "Model list update notifications marked read"),
         Err(e) => tracing::warn!(error = %e, "Model list update notifications could not be marked read"),
     }
+}
+
+/// Scan the Surfaces' model usage against `installed` in the background, so
+/// the refresh response neither waits for nor fails with the scan.
+fn spawn_model_usage_scan(
+    state: &LlmCatalogState,
+    installed: &CatalogManifest,
+) {
+    let Some(pipe_store) = state.pipe_store.clone() else {
+        return;
+    };
+    let catalog_version = installed.version_id.clone();
+    tokio::spawn(async move {
+        crate::pipes::model_usage::scan_after_catalog_publish(&pipe_store, &catalog_version).await;
+    });
 }
 
 const STORAGE_ERROR: &str = "The LLM catalog could not be read or written. See the server log.";
@@ -205,23 +232,146 @@ pub async fn put_custom(
     }
 }
 
-/// GET /api/v1/llm-providers/refresh
-///
-/// Report whether a refresh is configured (a non-empty `llm_catalog.refresh_url`),
-/// whether the last update check recorded a publication to install, and
-/// whether `llm.json.bak` exists, so the dashboard shows each action only when
-/// a click can succeed.
-pub async fn refresh_status(State(state): State<LlmCatalogState>) -> impl IntoResponse {
-    let available = state.refresher.is_some();
+fn no_refresh_source() -> axum::response::Response {
     (
-        StatusCode::OK,
+        StatusCode::BAD_REQUEST,
         Json(serde_json::json!({
-            "available": available,
-            "update_available": available && update_available(&state.catalog),
-            "rollback_available": state.catalog.has_backup(),
+            "error": "No refresh source configured. Set `llm_catalog.refresh_url` in agent-stream.json."
         })),
     )
         .into_response()
+}
+
+/// The publication a refresh would install, while a refresh source is set.
+fn waiting_publication(state: &LlmCatalogState) -> Option<CatalogManifest> {
+    state
+        .refresher
+        .as_ref()
+        .and(publications(&state.catalog).waiting)
+}
+
+/// GET /api/v1/llm-providers/refresh
+///
+/// Report whether a refresh is configured (a non-empty `llm_catalog.refresh_url`),
+/// the publication the last update check found waiting to be installed and
+/// whether it was put off with Later, the installed publication, when the
+/// last update check succeeded, and whether `llm.json.bak` exists, so the
+/// dashboard shows each action only when a click can succeed.
+pub async fn refresh_status(State(state): State<LlmCatalogState>) -> impl IntoResponse {
+    let record = read_record(&state.catalog).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "Model list review record cannot be read");
+        Default::default()
+    });
+    let Publications { installed, waiting } = publications(&state.catalog);
+    let waiting = state.refresher.as_ref().and(waiting);
+    let later = waiting
+        .as_ref()
+        .is_some_and(|waiting| record.later_version_id.as_deref() == Some(waiting.version_id.as_str()));
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "available": state.refresher.is_some(),
+            "update_available": waiting.is_some(),
+            "rollback_available": state.catalog.has_backup(),
+            "installed_version": installed.map(|installed| installed.version),
+            "last_checked_at": record.last_checked_at,
+            "waiting": waiting.map(|waiting| serde_json::json!({
+                "version": waiting.version,
+                "version_id": waiting.version_id,
+                "published_at": waiting.published_at,
+            })),
+            "later": later,
+        })),
+    )
+        .into_response()
+}
+
+async fn published_providers(
+    state: &LlmCatalogState,
+    waiting: &CatalogManifest,
+) -> Result<Arc<Vec<Value>>, RefreshFailure> {
+    let mut reviewed = state.reviewed.lock().await;
+    if let Some((manifest, providers)) = reviewed.as_ref()
+        && manifest == waiting
+    {
+        return Ok(providers.clone());
+    }
+    let providers = Arc::new(fetch_published(waiting, state.allow_insecure_source).await?);
+    *reviewed = Some((waiting.clone(), providers.clone()));
+    Ok(providers)
+}
+
+/// GET /api/v1/llm-providers/refresh/review
+///
+/// Download the waiting publication without installing it and list, per
+/// provider, the models it adds and whether the provider is switched on.
+/// `new_model_count` counts only switched-on providers: a refresh adds the
+/// models of the others disabled.
+pub async fn review_update(State(state): State<LlmCatalogState>) -> impl IntoResponse {
+    if state.refresher.is_none() {
+        return no_refresh_source();
+    }
+    let Some(waiting) = waiting_publication(&state) else {
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "No model list update is waiting." })))
+            .into_response();
+    };
+    let published = match published_providers(&state, &waiting).await {
+        Ok(published) => published,
+        Err(failure) => return refresh_failure_response(failure),
+    };
+    let stored = match state.catalog.list_providers() {
+        Ok(stored) => stored,
+        Err(e) => return catalog_error_response(e),
+    };
+    let providers = new_models(&stored, &published);
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "version": waiting.version,
+            "version_id": waiting.version_id,
+            "new_model_count": counted_new_models(&providers),
+            "providers": providers,
+        })),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+pub struct LaterRequest {
+    version_id: String,
+}
+
+/// POST /api/v1/llm-providers/refresh/later
+///
+/// Put off the waiting publication named by `version_id`, appliance-wide, so
+/// the dashboard hides its update banner until a newer publication waits.
+pub async fn put_off_update(
+    State(state): State<LlmCatalogState>,
+    caller: Option<Extension<AuthGuardOk>>,
+    Json(request): Json<LaterRequest>,
+) -> impl IntoResponse {
+    let is_waiting = waiting_publication(&state).is_some_and(|waiting| waiting.version_id == request.version_id);
+    if !is_waiting {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": "That model list is no longer the one waiting to be installed." })),
+        )
+            .into_response();
+    }
+    match put_off(&state.catalog, &request.version_id) {
+        Ok(()) => {
+            info!(
+                actor_id = caller
+                    .as_ref()
+                    .map(|Extension(AuthGuardOk(user_id))| user_id.as_str())
+                    .unwrap_or("unknown"),
+                version_id = %request.version_id,
+                "Model list update put off"
+            );
+            (StatusCode::OK, Json(serde_json::json!({ "later_version_id": request.version_id }))).into_response()
+        }
+        Err(e) => catalog_error_response(e),
+    }
 }
 
 /// POST /api/v1/llm-providers/refresh
@@ -234,13 +384,7 @@ pub async fn refresh_status(State(state): State<LlmCatalogState>) -> impl IntoRe
 /// sequence are marked read for every user.
 pub async fn refresh_builtin(State(state): State<LlmCatalogState>) -> impl IntoResponse {
     let Some(refresher) = state.refresher.clone() else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "error": "No refresh source configured. Set `llm_catalog.refresh_url` in agent-stream.json."
-            })),
-        )
-            .into_response();
+        return no_refresh_source();
     };
 
     let result = refresher
@@ -248,6 +392,9 @@ pub async fn refresh_builtin(State(state): State<LlmCatalogState>) -> impl IntoR
         .await;
     if let Ok(RefreshOutcome::Updated { manifest, .. } | RefreshOutcome::Unchanged { manifest }) = &result {
         settle_update_notifications(&state, manifest.publication_sequence).await;
+    }
+    if let Ok(RefreshOutcome::Updated { manifest, .. }) = &result {
+        spawn_model_usage_scan(&state, manifest);
     }
     match result {
         Ok(RefreshOutcome::Updated { manifest, refresh }) => (
@@ -349,6 +496,8 @@ pub async fn reset_refresh_sequence(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::llm_catalog::review::tests::{Source, catalog, manifest, provider, write_publications};
+    use serde_json::json;
 
     async fn body(response: axum::response::Response) -> Value {
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
@@ -402,6 +551,199 @@ mod tests {
         ));
         assert_eq!(crud.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(body(crud).await["error"], STORAGE_ERROR);
+    }
+
+    const MANIFEST_URL: &str = "https://well.example/llm/v1/current.json";
+
+    async fn state(
+        directory: &tempfile::TempDir,
+        catalog: LlmProviderCatalog,
+        refresh_url: Option<&str>,
+    ) -> LlmCatalogState {
+        let path = |name: &str| {
+            directory
+                .path()
+                .join(name)
+                .to_string_lossy()
+                .into_owned()
+        };
+        let catalog = Arc::new(catalog);
+        LlmCatalogState {
+            refresher: refresh_url.map(|url| Arc::new(CatalogRefresher::new(url.to_string(), true, &catalog))),
+            catalog,
+            users: Arc::new(
+                PasskeyStorage::new(path("users"), path("avatars"))
+                    .await
+                    .unwrap(),
+            ),
+            notifications: None,
+            allow_insecure_source: true,
+            reviewed: Arc::default(),
+            pipe_store: None,
+        }
+    }
+
+    async fn status_of(state: &LlmCatalogState) -> Value {
+        body(
+            refresh_status(State(state.clone()))
+                .await
+                .into_response(),
+        )
+        .await
+    }
+
+    async fn later(
+        state: &LlmCatalogState,
+        version_id: &str,
+    ) -> (StatusCode, Value) {
+        let response = put_off_update(
+            State(state.clone()),
+            Some(Extension(AuthGuardOk("admin".into()))),
+            Json(LaterRequest {
+                version_id: version_id.to_string(),
+            }),
+        )
+        .await
+        .into_response();
+        (response.status(), body(response).await)
+    }
+
+    async fn review(state: &LlmCatalogState) -> (StatusCode, Value) {
+        let response = review_update(State(state.clone()))
+            .await
+            .into_response();
+        (response.status(), body(response).await)
+    }
+
+    #[tokio::test]
+    async fn later_hides_the_waiting_update_until_a_newer_one_waits() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(&directory, catalog(&directory), Some(MANIFEST_URL)).await;
+        let installed = manifest(1, "https://well.example/c1.json", b"1");
+        write_publications(
+            &state.catalog,
+            Some(&installed),
+            Some(&manifest(2, "https://well.example/c2.json", b"2")),
+            false,
+        );
+
+        let before = status_of(&state).await;
+        assert_eq!(before["update_available"], true);
+        assert_eq!(before["later"], false);
+        assert_eq!(before["installed_version"], "1.0.1");
+        assert_eq!(before["waiting"]["version"], "1.0.2");
+        assert_eq!(before["waiting"]["version_id"], "agent-stream:2");
+        assert_eq!(before["last_checked_at"], Value::Null);
+
+        for other in ["agent-stream:1", "agent-stream:3"] {
+            let (status, body) = later(&state, other).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{other}: {body}");
+        }
+        assert_eq!(status_of(&state).await["later"], false);
+
+        let (status, body) = later(&state, "agent-stream:2").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["later_version_id"], "agent-stream:2");
+        let after = status_of(&state).await;
+        assert_eq!(after["update_available"], true);
+        assert_eq!(after["later"], true);
+
+        write_publications(
+            &state.catalog,
+            Some(&installed),
+            Some(&manifest(3, "https://well.example/c3.json", b"3")),
+            false,
+        );
+        let newer = status_of(&state).await;
+        assert_eq!(newer["later"], false);
+        assert_eq!(newer["waiting"]["version"], "1.0.3");
+    }
+
+    #[tokio::test]
+    async fn without_a_refresh_source_nothing_waits_or_is_put_off() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(&directory, catalog(&directory), None).await;
+        write_publications(&state.catalog, None, Some(&manifest(2, "https://well.example/c2.json", b"2")), false);
+
+        let status = status_of(&state).await;
+        assert_eq!(status["update_available"], false);
+        assert_eq!(status["waiting"], Value::Null);
+        assert_eq!(later(&state, "agent-stream:2").await.0, StatusCode::CONFLICT);
+        assert_eq!(review(&state).await.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn the_review_answers_not_found_while_nothing_waits() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(&directory, catalog(&directory), Some(MANIFEST_URL)).await;
+
+        let (status, body) = review(&state).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"], "No model list update is waiting.");
+    }
+
+    #[tokio::test]
+    async fn switching_on_a_provider_from_the_review_counts_and_enables_its_models() {
+        let source = Source::start().await;
+        let _allowed = crate::url_validation::test_service_endpoints::allow(&[source.catalog_url()]);
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory
+            .path()
+            .join("llm.json");
+        let switched_off = json!({
+            "enabled": false,
+            "added_by_refresh": true,
+            "models": [{ "name": "m1", "value": "m1", "enabled": false }],
+        });
+        std::fs::write(
+            &path,
+            json!({ "providers": [provider("openai", &["gpt-4o"], json!({})), provider("mistral", &[], switched_off)] })
+                .to_string(),
+        )
+        .unwrap();
+        let state = state(&directory, LlmProviderCatalog::new(path, None).unwrap(), Some(MANIFEST_URL)).await;
+        let published = source.publish(
+            2,
+            &json!({ "providers": [
+                provider("openai", &["gpt-4o", "gpt-5"], json!({})),
+                provider("mistral", &["m1", "m2"], json!({})),
+            ] }),
+        );
+        write_publications(&state.catalog, None, Some(&published), false);
+
+        let (status, before) = review(&state).await;
+        assert_eq!(status, StatusCode::OK, "{before}");
+        assert_eq!(before["version"], "1.0.2");
+        assert_eq!(before["new_model_count"], 1);
+        assert_eq!(before["providers"][0]["enum_value"], "openai");
+        assert_eq!(before["providers"][0]["switched_on"], true);
+        assert_eq!(before["providers"][1]["enum_value"], "mistral");
+        assert_eq!(before["providers"][1]["switched_on"], false);
+        assert_eq!(before["providers"][1]["models"], json!([{ "value": "m2", "name": "m2 name" }]));
+        assert_eq!(state.catalog.model_enabled("mistral", "m1"), Some(false));
+
+        let mut mistral = state
+            .catalog
+            .get_provider("mistral")
+            .unwrap()
+            .unwrap();
+        mistral["enabled"] = json!(true);
+        for model in mistral["models"]
+            .as_array_mut()
+            .unwrap()
+        {
+            model["enabled"] = json!(true);
+        }
+        state
+            .catalog
+            .update_provider("mistral", mistral)
+            .await
+            .unwrap();
+        assert_eq!(state.catalog.model_enabled("mistral", "m1"), Some(true));
+
+        let (_, after) = review(&state).await;
+        assert_eq!(after["new_model_count"], 2);
+        assert_eq!(after["providers"][1]["switched_on"], true);
     }
 
     #[tokio::test]

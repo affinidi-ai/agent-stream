@@ -228,8 +228,9 @@ async fn a_published_model_list_notifies_catalog_editors_and_installing_it_marks
     );
     assert!(!model_values(&catalog).contains(&"gpt-5-mini".to_string()), "a check never installs");
 
-    let app = create_llm_providers_router(catalog.clone(), Some(well.manifest_url()), true, gate, Some(store.clone()))
-        .layer(axum::middleware::from_fn(
+    let app =
+        create_llm_providers_router(catalog.clone(), Some(well.manifest_url()), true, gate, Some(store.clone()), None)
+            .layer(axum::middleware::from_fn(
             |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
                 request
                     .extensions_mut()

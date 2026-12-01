@@ -343,6 +343,7 @@ from.
 | [`config/`](src/config/) | Bootstrap and configuration loading, listeners, limits, the internal surface record | [`CONFIGURATION_REFERENCE.md`](docs/CONFIGURATION_REFERENCE.md), [`CONFIGURATION_RELOAD.md`](docs/CONFIGURATION_RELOAD.md) |
 | [`surfaces/`](src/surfaces/) | Storage for internal surface records | Source only: [`src/surfaces/filesystem.rs`](src/surfaces/filesystem.rs) |
 | [`llm_catalog/`](src/llm_catalog/) | The editable model catalog | [`PROVIDERS_AND_CREDENTIALS.md`](docs/PROVIDERS_AND_CREDENTIALS.md) |
+| [`pipes/model_usage.rs`](src/pipes/model_usage.rs) | Which Surfaces use each model, scanned on demand from stored Surfaces and grouped by tenant; nothing is stored | [`PROVIDERS_AND_CREDENTIALS.md`](docs/PROVIDERS_AND_CREDENTIALS.md#model-usage) |
 | [`pipe_templates/`](src/pipe_templates/) | Built-in and user Surface templates | [Templates README](config/examples/surface_templates/README.md) |
 | [`prompts/`](src/prompts/) | Versioned Prompts | [`PROMPTS.md`](docs/PROMPTS.md) |
 | [`entity_status.rs`](src/entity_status.rs) | Shared enabled, disabled, and deleted lifecycle | Source only: [`src/entity_status.rs`](src/entity_status.rs) |

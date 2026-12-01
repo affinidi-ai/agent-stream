@@ -340,9 +340,7 @@ impl CatalogRefresher {
         manifest_url: &Url,
         if_none_match: Option<&str>,
     ) -> Result<ManifestFetch, RefreshFailure> {
-        let mut request = self
-            .client(MANIFEST_TIMEOUT)?
-            .get(manifest_url.clone());
+        let mut request = source_client(self.allow_insecure_source, MANIFEST_TIMEOUT)?.get(manifest_url.clone());
         if let Some(etag) = if_none_match {
             request = request.header(IF_NONE_MATCH, etag);
         }
@@ -367,20 +365,6 @@ impl CatalogRefresher {
         let manifest =
             serde_json::from_slice(&body).map_err(|e| validation(format!("the catalog manifest is not valid: {e}")))?;
         Ok(ManifestFetch::Fetched { manifest, etag })
-    }
-
-    fn client(
-        &self,
-        timeout: Duration,
-    ) -> Result<reqwest::Client, RefreshFailure> {
-        let client = if self.allow_insecure_source {
-            crate::http_client::with_timeout(timeout)
-        } else {
-            crate::http_client::with_strict_validating_resolver(timeout)
-        };
-        client.map_err(|e| {
-            RefreshFailure::new(RefreshFailureKind::Transport, format!("failed to build HTTP client: {e}"))
-        })
     }
 
     async fn refresh_inner(
@@ -419,8 +403,7 @@ impl CatalogRefresher {
             }
             ManifestFetch::Fetched { manifest, etag } => (manifest, etag),
         };
-        let catalog_url =
-            validate_manifest(&candidate, &manifest_url, self.allow_insecure_source).map_err(validation)?;
+        validate_manifest(&candidate, &manifest_url, self.allow_insecure_source).map_err(validation)?;
         validate_history(state.manifest.as_ref(), &candidate, &state.seen_version_ids, state.sequence_floor)
             .map_err(|message| RefreshFailure::new(RefreshFailureKind::Rollback, message))?;
 
@@ -430,43 +413,7 @@ impl CatalogRefresher {
             return Ok(RefreshOutcome::Unchanged { manifest: candidate });
         }
 
-        let catalog_url = checked_source(catalog_url.as_str()).await?;
-        let response = self
-            .client(CATALOG_TIMEOUT)?
-            .get(catalog_url)
-            .send()
-            .await
-            .map_err(|e| transport(format!("failed to fetch the catalog: {}", e.without_url())))?;
-        if !response.status().is_success() {
-            return Err(transport(format!("the catalog source returned HTTP {}", response.status())));
-        }
-        let expected = usize::try_from(candidate.size_bytes)
-            .unwrap_or(MAX_CATALOG_BYTES)
-            .min(MAX_CATALOG_BYTES);
-        let bytes = match crate::http_client::read_limited(response, expected).await {
-            Ok(bytes) => bytes,
-            Err(crate::http_client::ReadLimitError::TooLarge { .. }) => {
-                return Err(RefreshFailure::new(
-                    RefreshFailureKind::HashMismatch,
-                    format!("the catalog is larger than the {} bytes the manifest says", candidate.size_bytes),
-                ));
-            }
-            Err(e) => return Err(transport(format!("catalog: {e}"))),
-        };
-        if bytes.len() as u64 != candidate.size_bytes {
-            return Err(RefreshFailure::new(
-                RefreshFailureKind::HashMismatch,
-                format!("the catalog is {} bytes, the manifest says {}", bytes.len(), candidate.size_bytes),
-            ));
-        }
-        if hex::encode(Sha256::digest(&bytes)) != candidate.sha256 {
-            return Err(RefreshFailure::new(
-                RefreshFailureKind::HashMismatch,
-                "the catalog does not match the SHA-256 in the manifest",
-            ));
-        }
-        let doc: serde_json::Value =
-            serde_json::from_slice(&bytes).map_err(|e| validation(format!("the catalog is not valid JSON: {e}")))?;
+        let doc = download_catalog(&candidate, self.allow_insecure_source).await?;
 
         let previous = state_path
             .exists()
@@ -595,6 +542,65 @@ fn transport(message: String) -> RefreshFailure {
 
 fn validation(message: String) -> RefreshFailure {
     RefreshFailure::new(RefreshFailureKind::Validation, message)
+}
+
+fn source_client(
+    allow_insecure_source: bool,
+    timeout: Duration,
+) -> Result<reqwest::Client, RefreshFailure> {
+    let client = if allow_insecure_source {
+        crate::http_client::with_timeout(timeout)
+    } else {
+        crate::http_client::with_strict_validating_resolver(timeout)
+    };
+    client.map_err(|e| transport(format!("failed to build HTTP client: {e}")))
+}
+
+/// Download the catalog `manifest` names and parse it, after the outbound
+/// address policy and the size and SHA-256 checks against the manifest.
+/// Never changes `llm.json`.
+pub(crate) async fn download_catalog(
+    manifest: &CatalogManifest,
+    allow_insecure_source: bool,
+) -> Result<serde_json::Value, RefreshFailure> {
+    let catalog_url = checked_source(&manifest.catalogue_url).await?;
+    if catalog_url.scheme() != "https" && !(allow_insecure_source && catalog_url.scheme() == "http") {
+        return Err(validation("the catalog manifest catalogue_url must be https".to_string()));
+    }
+    let response = source_client(allow_insecure_source, CATALOG_TIMEOUT)?
+        .get(catalog_url)
+        .send()
+        .await
+        .map_err(|e| transport(format!("failed to fetch the catalog: {}", e.without_url())))?;
+    if !response.status().is_success() {
+        return Err(transport(format!("the catalog source returned HTTP {}", response.status())));
+    }
+    let expected = usize::try_from(manifest.size_bytes)
+        .unwrap_or(MAX_CATALOG_BYTES)
+        .min(MAX_CATALOG_BYTES);
+    let bytes = match crate::http_client::read_limited(response, expected).await {
+        Ok(bytes) => bytes,
+        Err(crate::http_client::ReadLimitError::TooLarge { .. }) => {
+            return Err(RefreshFailure::new(
+                RefreshFailureKind::HashMismatch,
+                format!("the catalog is larger than the {} bytes the manifest says", manifest.size_bytes),
+            ));
+        }
+        Err(e) => return Err(transport(format!("catalog: {e}"))),
+    };
+    if bytes.len() as u64 != manifest.size_bytes {
+        return Err(RefreshFailure::new(
+            RefreshFailureKind::HashMismatch,
+            format!("the catalog is {} bytes, the manifest says {}", bytes.len(), manifest.size_bytes),
+        ));
+    }
+    if hex::encode(Sha256::digest(&bytes)) != manifest.sha256 {
+        return Err(RefreshFailure::new(
+            RefreshFailureKind::HashMismatch,
+            "the catalog does not match the SHA-256 in the manifest",
+        ));
+    }
+    serde_json::from_slice(&bytes).map_err(|e| validation(format!("the catalog is not valid JSON: {e}")))
 }
 
 /// Re-check a source URL before each download: http or https, no loopback,
@@ -765,16 +771,28 @@ fn is_update(
         .is_none_or(|accepted| candidate.publication_sequence > accepted.publication_sequence))
 }
 
-/// Whether the last update check recorded a publication the refresh would
-/// install. Reads the refresh record only; never contacts the source. An
-/// unreadable record answers `false`.
-pub(crate) fn update_available(catalog: &LlmProviderCatalog) -> bool {
-    load_state(&catalog.refresh_state_path()).is_ok_and(|state| {
-        state
-            .pending_manifest
-            .as_ref()
-            .is_some_and(|pending| is_update(&state, pending).unwrap_or(false))
-    })
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Publications {
+    /// The accepted publication, unless the catalog was rolled back from it.
+    pub installed: Option<CatalogManifest>,
+    /// The publication the last update check found that a refresh would install.
+    pub waiting: Option<CatalogManifest>,
+}
+
+/// The publications the refresh record names. Reads the record only; never
+/// contacts the source. An unreadable record names none.
+pub(crate) fn publications(catalog: &LlmProviderCatalog) -> Publications {
+    let state = load_state(&catalog.refresh_state_path()).unwrap_or_default();
+    let waiting = state
+        .pending_manifest
+        .clone()
+        .filter(|pending| is_update(&state, pending).unwrap_or(false));
+    Publications {
+        installed: state
+            .manifest
+            .filter(|_| !state.rolled_back),
+        waiting,
+    }
 }
 
 fn load_state(path: &Path) -> Result<RefreshState, RefreshFailure> {
@@ -1564,6 +1582,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn refuses_a_publication_with_invalid_lifecycle_fields_and_records_nothing() {
+        let source = Source::start().await;
+        let _allowed = source.allow();
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = store(&directory);
+        let refresher = refresher(&source);
+        let mut deprecated = catalog_with("gpt-5");
+        deprecated["providers"][0]["models"][0]["status"] = json!("deprecated");
+        source.publish(1, "1.0.3", &deprecated, |_| {});
+
+        let failure = refused(&refresher, &catalog).await;
+        assert_eq!(failure.kind, RefreshFailureKind::Validation, "{}", failure.message);
+        assert!(failure.message.contains("retires_at"), "{}", failure.message);
+        assert_eq!(models(&catalog), vec!["gpt-4o"]);
+        assert!(!catalog.refresh_state_path().exists());
+
+        deprecated["providers"][0]["models"][0]["retires_at"] = json!("2027-01-01T00:00:00Z");
+        source.publish(2, "1.0.4", &deprecated, |_| {});
+        let outcome = refresher
+            .refresh(&catalog)
+            .await
+            .unwrap();
+        assert!(matches!(outcome, RefreshOutcome::Updated { .. }), "{outcome:?}");
+        let installed = &catalog.list_providers().unwrap()[0]["models"][0];
+        assert_eq!(installed["status"], "deprecated");
+        assert_eq!(installed["retires_at"], "2027-01-01T00:00:00Z");
+    }
+
+    #[tokio::test]
     async fn refuses_a_source_the_address_check_refuses() {
         let source = Source::start().await;
         let directory = tempfile::tempdir().unwrap();
@@ -2346,7 +2393,7 @@ mod tests {
             .refresh(&catalog)
             .await
             .unwrap();
-        assert!(!update_available(&catalog));
+        assert_eq!(publications(&catalog).waiting, None);
         let downloads = catalog_requests(&source);
         let installed = std::fs::read(
             directory
@@ -2384,7 +2431,12 @@ mod tests {
             Some(1)
         );
         assert_eq!(pending_sequence(&catalog), Some(2));
-        assert!(update_available(&catalog));
+        assert_eq!(
+            publications(&catalog)
+                .waiting
+                .map(|manifest| manifest.publication_sequence),
+            Some(2)
+        );
         assert!(state.check_etag.is_some());
         assert_ne!(state.check_etag, state.etag);
         assert!(
@@ -2447,7 +2499,7 @@ mod tests {
         );
         assert_eq!(models(&catalog), vec!["gpt-6"]);
         assert_eq!(pending_sequence(&catalog), None);
-        assert!(!update_available(&catalog));
+        assert_eq!(publications(&catalog).waiting, None);
 
         let after = checked(&refresher, &catalog).await;
         assert!(after.not_modified);
@@ -2693,5 +2745,30 @@ mod tests {
                 .map(|f| f.kind),
             Some(RefreshFailureKind::Storage)
         );
+    }
+
+    #[test]
+    fn publications_name_the_installed_and_the_waiting_one() {
+        use crate::llm_catalog::review::tests::{catalog, manifest, write_publications};
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = catalog(&directory);
+        assert_eq!(publications(&catalog), Publications::default());
+
+        let installed = manifest(1, "https://well.example/c1.json", b"1");
+        let waiting = manifest(2, "https://well.example/c2.json", b"2");
+        write_publications(&catalog, Some(&installed), Some(&waiting), false);
+        assert_eq!(
+            publications(&catalog),
+            Publications {
+                installed: Some(installed.clone()),
+                waiting: Some(waiting.clone()),
+            }
+        );
+
+        write_publications(&catalog, Some(&waiting), Some(&installed), true);
+        assert_eq!(publications(&catalog), Publications::default());
+
+        std::fs::write(catalog.refresh_state_path(), "{").unwrap();
+        assert_eq!(publications(&catalog), Publications::default());
     }
 }

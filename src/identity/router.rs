@@ -99,6 +99,10 @@ where
 {
     Router::new()
         .route("/v1/pipes", gate.gate(get(handlers::list_pipes), Feature::PipesView))
+        .route(
+            "/v1/pipes-model-usage",
+            gate.gate(get(crate::pipes::model_usage::get_model_usage), Feature::PipesView),
+        )
         .route("/v1/pipes/{pipe_id}", gate.gate(get(handlers::get_pipe), Feature::PipesView))
         .route(
             "/v1/pipes/{pipe_id}/variants/{alias}/resolved",
@@ -3940,8 +3944,9 @@ mod token_scope_route_tests {
         }
     }
 
-    const SURFACE_CONFIG_READS: [&str; 5] = [
+    const SURFACE_CONFIG_READS: [&str; 6] = [
         "/v1/pipes",
+        "/v1/pipes-model-usage",
         "/v1/pipes/p1",
         "/v1/pipes/p1/variants/default/resolved",
         "/v1/pipes/p1/ide-catalog/preview",

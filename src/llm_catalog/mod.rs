@@ -10,6 +10,7 @@
 pub mod handlers;
 mod notifications;
 mod refresh;
+mod review;
 pub mod router;
 pub mod store;
 mod update_check;

@@ -129,7 +129,8 @@ Defaults from `RbacConfig::default()`.
 IDE Surfaces are LLM Surfaces of type `ide_catalog`, so they use the `pipes.*` keys; there
 are no separate IDE keys. Every read of a Surface's configuration needs `pipes.view`
 (`GET /v1/pipes`, `GET /v1/pipes/{id}`, `GET /v1/pipes/{id}/variants/{alias}/resolved`,
-`GET /v1/pipes/{id}/ide-catalog/preview`, `GET /v1/pipes/{id}/ide-catalog/bootstrap`). A
+`GET /v1/pipes/{id}/ide-catalog/preview`, `GET /v1/pipes/{id}/ide-catalog/bootstrap`,
+`GET /v1/pipes-model-usage`). A
 Surface's budget usage (`GET /v1/pipes/{id}/budget`) is a metric, so it needs `metrics.view`
 like `GET /v1/pipes-metrics`. The Surface template routes use the `pipes.*` keys too: `pipes.view` to list,
 read and export (`GET /v1/pipe-templates`, `GET /v1/pipe-templates/{id}`,

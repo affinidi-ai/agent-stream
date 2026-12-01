@@ -3,11 +3,11 @@ import { Tab, Tabs } from 'react-bootstrap';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { apiClient } from '../api';
 import SearchInput from '../components/shared/SearchInput';
-import { AppButton } from '../components/shared/AppButton';
 import { Badge } from '../components/shared/Badge';
 import type { LlmProviderSummary } from './EditLlmProviderPage/types';
 import ProviderTable from './LlmProvidersPage/ProviderTable';
 import CustomCatalogTab from './LlmProvidersPage/CustomCatalogTab';
+import ModelListUpdateBanner from './LlmProvidersPage/ModelListUpdateBanner';
 import { usePermissions } from '../context/PermissionsContext';
 import {
   REFRESH_CONFIRM,
@@ -15,6 +15,15 @@ import {
   refreshMessage,
   type RefreshResponse,
 } from './LlmProvidersPage/refreshMessage';
+import {
+  catalogVersionText,
+  showUpdateBanner,
+  switchOnConfirm,
+  switchedOn,
+  type RefreshStatus,
+  type ReviewProvider,
+  type UpdateReview,
+} from './LlmProvidersPage/updateReview';
 
 const PAGE = 'llm-providers';
 
@@ -40,10 +49,15 @@ const LlmProvidersPage: React.FC = () => {
   const [customFiltered, setCustomFiltered] = useState(0);
 
   const [updating, setUpdating] = useState(false);
-  const [updateAvailable, setUpdateAvailable] = useState(false);
+  const [status, setStatus] = useState<RefreshStatus | null>(null);
+  const [review, setReview] = useState<UpdateReview | null>(null);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const [puttingOff, setPuttingOff] = useState(false);
+  const [switchingOn, setSwitchingOn] = useState<string | null>(null);
   const [refreshMsg, setRefreshMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
+  const bannerShown = canUpdate && showUpdateBanner(status);
   const loadProviders = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -69,10 +83,23 @@ const LlmProvidersPage: React.FC = () => {
 
   const loadRefreshStatus = useCallback(async () => {
     try {
-      const res = await apiClient.get<{ update_available: boolean }>('/llm-providers/refresh');
-      setUpdateAvailable(res.data.update_available === true);
+      const res = await apiClient.get<RefreshStatus>('/llm-providers/refresh');
+      setStatus(res.data);
     } catch {
-      setUpdateAvailable(false);
+      setStatus(null);
+    }
+  }, []);
+
+  const loadReview = useCallback(async () => {
+    setReviewError(null);
+    try {
+      const res = await apiClient.get<UpdateReview>('/llm-providers/refresh/review');
+      setReview(res.data);
+    } catch (e) {
+      setReview(null);
+      setReviewError(
+        e instanceof Error ? apiErrorText(e.message) : 'Failed to review the model list'
+      );
     }
   }, []);
 
@@ -81,6 +108,12 @@ const LlmProvidersPage: React.FC = () => {
     loadCustomProviders();
     loadRefreshStatus();
   }, [loadProviders, loadCustomProviders, loadRefreshStatus]);
+
+  useEffect(() => {
+    if (bannerShown) {
+      loadReview();
+    }
+  }, [bannerShown, loadReview]);
 
   const handleTab = (key: string | null) => {
     if (!key || !VALID_TABS.includes(key as TabKey)) return;
@@ -116,7 +149,16 @@ const LlmProvidersPage: React.FC = () => {
     try {
       const res = await apiClient.post<RefreshResponse>('/llm-providers/refresh');
       setRefreshMsg({ type: 'success', text: refreshMessage(res.data) });
-      setUpdateAvailable(false);
+      setStatus(
+        prev =>
+          prev && {
+            ...prev,
+            update_available: false,
+            waiting: null,
+            installed_version: res.data.version,
+          }
+      );
+      setReview(null);
       await loadProviders();
     } catch (e) {
       setRefreshMsg({
@@ -125,6 +167,44 @@ const LlmProvidersPage: React.FC = () => {
       });
     } finally {
       setUpdating(false);
+    }
+  };
+
+  const handleLater = async () => {
+    const versionId = status?.waiting?.version_id;
+    if (!versionId) return;
+    setPuttingOff(true);
+    try {
+      await apiClient.post('/llm-providers/refresh/later', { version_id: versionId });
+      setStatus(prev => prev && { ...prev, later: true });
+    } catch (e) {
+      setRefreshMsg({
+        type: 'error',
+        text: e instanceof Error ? apiErrorText(e.message) : 'Failed to hide the update',
+      });
+    } finally {
+      setPuttingOff(false);
+    }
+  };
+
+  const handleSwitchOn = async (provider: ReviewProvider) => {
+    if (!window.confirm(switchOnConfirm(provider.name))) {
+      return;
+    }
+    const path = `/llm-providers/${encodeURIComponent(provider.enum_value)}`;
+    setSwitchingOn(provider.enum_value);
+    try {
+      const res = await apiClient.get<Record<string, unknown>>(path);
+      await apiClient.put(path, switchedOn(res.data));
+      setRefreshMsg({ type: 'success', text: `${provider.name} is switched on.` });
+      await Promise.all([loadProviders(), loadReview()]);
+    } catch (e) {
+      setRefreshMsg({
+        type: 'error',
+        text: e instanceof Error ? apiErrorText(e.message) : 'Failed to switch the provider on',
+      });
+    } finally {
+      setSwitchingOn(null);
     }
   };
 
@@ -170,22 +250,26 @@ const LlmProvidersPage: React.FC = () => {
                   ariaLabel={`${builtInFiltered}${filterActive ? ` of ${providers.length}` : ''} built-in providers`}
                 />
               </h6>
-              {canUpdate && updateAvailable && (
-                <AppButton
-                  variant="primary"
-                  size="sm"
-                  onClick={handleUpdate}
-                  loading={updating}
-                  loadingLabel="Updating…"
-                  iconStart={<i className="fas fa-cloud-arrow-down me-1" aria-hidden="true" />}
-                  data-testid="llm-refresh-update"
-                  title="Install the published built-in model list"
-                >
-                  Updates available
-                </AppButton>
+              {canUpdate && status?.available && (
+                <small className="text-muted" data-testid="llm-catalog-version">
+                  {catalogVersionText(status)}
+                </small>
               )}
             </div>
             <div className="card-body">
+              {bannerShown && status && (
+                <ModelListUpdateBanner
+                  status={status}
+                  review={review}
+                  reviewError={reviewError}
+                  installing={updating}
+                  puttingOff={puttingOff}
+                  switchingOn={switchingOn}
+                  onInstall={handleUpdate}
+                  onLater={handleLater}
+                  onSwitchOn={handleSwitchOn}
+                />
+              )}
               {refreshMsg && (
                 <div
                   className={`alert alert-${refreshMsg.type === 'success' ? 'success' : 'danger'} d-flex align-items-center justify-content-between`}

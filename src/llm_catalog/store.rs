@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::SystemTime;
 
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::Mutex;
 use tracing::{info, warn};
@@ -894,8 +896,8 @@ const REFRESHED_PROVIDER_FIELDS: [&str; 4] = ["models", "endpoints", "endpoint_p
 
 /// The stored provider with [`REFRESHED_PROVIDER_FIELDS`] replaced by the
 /// download's values; a field the download omits is removed. Model `enabled`
-/// switches follow [`carry_model_switches`], and disabled models follow
-/// [`keep_disabled_models`].
+/// switches follow [`carry_model_switches`], and omitted models follow
+/// [`keep_withdrawn_models`].
 fn merge_refreshed_provider(
     stored: &Value,
     downloaded: &Value,
@@ -914,16 +916,18 @@ fn merge_refreshed_provider(
         }
         if let Some(models) = fields.get_mut("models") {
             carry_model_switches(stored, models);
-            keep_disabled_models(stored, models);
+            keep_withdrawn_models(stored, models);
         }
     }
     merged
 }
 
-/// Append each stored model with `"enabled": false` that the download omits.
-/// The model gate allows a model the catalog does not list, so dropping a
-/// disabled model would make it callable again.
-fn keep_disabled_models(
+/// Append each stored model the download omits that has `"enabled": false` or
+/// a `deprecated` or `retired` status. The model gate allows a model the
+/// catalog does not list, so dropping a disabled model would make it callable
+/// again, and a model with a lifecycle status keeps it for as long as it is
+/// stored.
+fn keep_withdrawn_models(
     stored: &Value,
     models: &mut Value,
 ) {
@@ -937,10 +941,8 @@ fn keep_disabled_models(
         .unwrap_or_default()
         .iter()
         .filter(|stored| {
-            stored
-                .get("enabled")
-                .and_then(Value::as_bool)
-                == Some(false)
+            !model_is_enabled(stored)
+                || model_lifecycle(stored).is_ok_and(|lifecycle| lifecycle.status != ModelStatus::Active)
         })
         .filter(|stored| {
             let value = stored
@@ -1023,7 +1025,7 @@ const AWAITING_APPROVAL_MARKER: &str = "added_by_refresh";
 
 /// Whether `provider` was added by a refresh and no administrator has enabled
 /// it since.
-fn awaits_approval(provider: &Value) -> bool {
+pub(crate) fn awaits_approval(provider: &Value) -> bool {
     provider
         .get(AWAITING_APPROVAL_MARKER)
         .and_then(Value::as_bool)
@@ -1247,6 +1249,33 @@ pub fn retain_enabled_models(providers: &mut [Value]) {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ModelStatus {
+    #[default]
+    Active,
+    Deprecated,
+    Retired,
+}
+
+/// Lifecycle fields of a catalog model entry. An entry without them is active.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ModelLifecycle {
+    #[serde(default)]
+    pub status: ModelStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deprecated_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retires_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement: Option<String>,
+}
+
+/// Read the lifecycle fields of a model document.
+pub(crate) fn model_lifecycle(model: &Value) -> Result<ModelLifecycle, serde_json::Error> {
+    ModelLifecycle::deserialize(model)
+}
+
 /// Validate a catalog document against the embedded JSON schema.
 ///
 /// When the schema compiled, every violation is collected into a single
@@ -1380,7 +1409,58 @@ fn validate_provider(provider: &Value) -> Result<String, CatalogError> {
         return Err(CatalogError::Validation("name is required".to_string()));
     }
     validate_catalog_prices(provider)?;
+    validate_model_lifecycles(enum_value, provider)?;
     Ok(enum_value.to_string())
+}
+
+/// Check the lifecycle fields of every model on a provider: a `deprecated` or
+/// `retired` model needs `retires_at`, and a `replacement` must name another
+/// model of the same provider whose status is `active`.
+fn validate_model_lifecycles(
+    enum_value: &str,
+    provider: &Value,
+) -> Result<(), CatalogError> {
+    let models = provider
+        .get("models")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let lifecycles = models
+        .iter()
+        .map(|model| {
+            let value = model
+                .get("value")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            model_lifecycle(model)
+                .map(|lifecycle| (value, lifecycle))
+                .map_err(|e| {
+                    CatalogError::Validation(format!(
+                        "lifecycle fields of model '{value}' of provider '{enum_value}' are not valid: {e}"
+                    ))
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    for (value, lifecycle) in &lifecycles {
+        if lifecycle.status != ModelStatus::Active && lifecycle.retires_at.is_none() {
+            return Err(CatalogError::Validation(format!(
+                "model '{value}' of provider '{enum_value}' is deprecated or retired and needs retires_at"
+            )));
+        }
+        let Some(replacement) = lifecycle.replacement.as_deref() else {
+            continue;
+        };
+        let active = replacement != *value
+            && lifecycles
+                .iter()
+                .any(|(other, l)| *other == replacement && l.status == ModelStatus::Active);
+        if !active {
+            return Err(CatalogError::Validation(format!(
+                "replacement '{replacement}' of model '{value}' of provider '{enum_value}' must be another active model of the same provider"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Check every catalog price on a provider: each `cost_per_1k_input` and
@@ -2586,6 +2666,129 @@ mod tests {
         assert_eq!(store.model_enabled("openai", "off"), Some(false), "an omitted disabled model stays off");
         assert_eq!(store.model_enabled("openai", "on"), Some(true));
         assert_eq!(store.model_enabled("openai", "gone"), None, "an omitted enabled model is removed");
+    }
+
+    #[test]
+    fn a_model_without_lifecycle_fields_is_active() {
+        assert_eq!(model_lifecycle(&json!({ "name": "M", "value": "m" })).unwrap(), ModelLifecycle::default());
+        let retired = model_lifecycle(&json!({
+            "value": "old",
+            "status": "retired",
+            "deprecated_at": "2026-01-01T00:00:00Z",
+            "retires_at": "2026-06-01T00:00:00Z",
+            "replacement": "new"
+        }))
+        .unwrap();
+        assert_eq!(retired.status, ModelStatus::Retired);
+        assert_eq!(retired.retires_at, Some("2026-06-01T00:00:00Z".parse().unwrap()));
+        assert_eq!(retired.replacement.as_deref(), Some("new"));
+        assert!(model_lifecycle(&json!({ "status": "sunset" })).is_err());
+        assert!(model_lifecycle(&json!({ "retires_at": "next year" })).is_err());
+    }
+
+    #[test]
+    fn lifecycle_fields_are_checked_on_every_provider() {
+        let with = |models: Value| validate_provider(&provider_with_models("openai", models));
+        let retires_at = "2026-06-01T00:00:00Z";
+        assert_eq!(
+            with(json!([
+                { "name": "New", "value": "new" },
+                { "name": "Old", "value": "old", "status": "deprecated", "retires_at": retires_at, "replacement": "new" }
+            ]))
+            .unwrap(),
+            "openai"
+        );
+        let refused = [
+            json!([{ "name": "Old", "value": "old", "status": "deprecated" }]),
+            json!([{ "name": "Old", "value": "old", "status": "retired" }]),
+            json!([{ "name": "Old", "value": "old", "replacement": "missing" }]),
+            json!([{ "name": "Old", "value": "old", "replacement": "old" }]),
+            json!([
+                { "name": "Old", "value": "old", "status": "retired", "retires_at": retires_at, "replacement": "mid" },
+                { "name": "Mid", "value": "mid", "status": "deprecated", "retires_at": retires_at }
+            ]),
+            json!([{ "name": "Old", "value": "old", "status": "sunset" }]),
+        ];
+        for models in refused {
+            assert!(matches!(with(models.clone()), Err(CatalogError::Validation(_))), "{models}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refresh_refuses_invalid_lifecycle_fields_and_keeps_the_catalog() {
+        let catalog = temp_path("refresh_refuses_lifecycle");
+        std::fs::create_dir_all(catalog.parent().unwrap()).unwrap();
+        std::fs::write(&catalog, json!({ "providers": [listed("openai")] }).to_string()).unwrap();
+        let store = LlmProviderCatalog::new(catalog, None).unwrap();
+        let before = installed(&store);
+
+        let error = store
+            .refresh_builtin(json!({ "providers": [provider_with_models(
+                "openai",
+                json!([{ "name": "Old", "value": "openai-model", "status": "retired" }]),
+            )] }))
+            .await
+            .unwrap_err();
+        assert!(matches!(&error, CatalogError::Validation(m) if m.contains("retires_at")), "{error}");
+        assert_eq!(installed(&store), before);
+        assert!(!store.has_backup());
+    }
+
+    #[tokio::test]
+    async fn a_refresh_keeps_a_model_with_a_lifecycle_status_the_download_omits() {
+        let catalog = temp_path("refresh_keeps_lifecycle_omitted");
+        std::fs::create_dir_all(catalog.parent().unwrap()).unwrap();
+        let retired = json!({
+            "name": "Old",
+            "value": "old",
+            "status": "retired",
+            "retires_at": "2026-06-01T00:00:00Z",
+            "replacement": "new"
+        });
+        let openai = provider_with_models("openai", json!([retired.clone(), { "name": "New", "value": "new" }]));
+        std::fs::write(&catalog, json!({ "providers": [openai] }).to_string()).unwrap();
+        let store = LlmProviderCatalog::new(catalog, None).unwrap();
+
+        store
+            .refresh_builtin(json!({ "providers": [
+                provider_with_models("openai", json!([{ "name": "New", "value": "new" }]))
+            ] }))
+            .await
+            .unwrap();
+        let openai = store
+            .list_providers()
+            .unwrap()
+            .into_iter()
+            .find(|p| provider_enum_value(p) == Some("openai"))
+            .unwrap();
+        assert_eq!(openai["models"], json!([{ "name": "New", "value": "new" }, retired]));
+    }
+
+    #[tokio::test]
+    async fn a_refresh_refuses_a_replacement_the_download_makes_inactive() {
+        let catalog = temp_path("refresh_refuses_inactive_replacement");
+        std::fs::create_dir_all(catalog.parent().unwrap()).unwrap();
+        let retires_at = "2026-06-01T00:00:00Z";
+        let openai = provider_with_models(
+            "openai",
+            json!([
+                { "name": "Old", "value": "old", "status": "retired", "retires_at": retires_at, "replacement": "new" },
+                { "name": "New", "value": "new" }
+            ]),
+        );
+        std::fs::write(&catalog, json!({ "providers": [openai] }).to_string()).unwrap();
+        let store = LlmProviderCatalog::new(catalog, None).unwrap();
+        let before = installed(&store);
+
+        let error = store
+            .refresh_builtin(json!({ "providers": [provider_with_models(
+                "openai",
+                json!([{ "name": "New", "value": "new", "status": "deprecated", "retires_at": retires_at }]),
+            )] }))
+            .await
+            .unwrap_err();
+        assert!(matches!(&error, CatalogError::Conflict(m) if m.contains("replacement 'new'")), "{error}");
+        assert_eq!(installed(&store), before);
     }
 
     #[tokio::test]

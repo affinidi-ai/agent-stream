@@ -3738,6 +3738,7 @@ pub async fn run_axum_proxy(
                     allow_insecure_source,
                     vault_rbac_guard.clone(),
                     notification_store.clone(),
+                    pipe_store.clone(),
                 ));
             }
 

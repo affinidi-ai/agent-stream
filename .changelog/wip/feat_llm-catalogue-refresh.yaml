@@ -29,7 +29,45 @@ changes:
         publication marks older update notifications read for everyone. Checks are counted in
         agent_stream_llm_catalog_check_total by result, and agent_stream_llm_catalog_available_sequence
         reports the newest sequence on the source.
+    - timestamp: '2026-12-01T10:00:00.000Z'
+      title: Mark catalog models as deprecated or retired with a replacement
+      description: >-
+        Each catalog model can carry status (active, deprecated or retired), deprecated_at, retires_at
+        and replacement; a model without status is active, so older catalogs keep working. Deprecated
+        and retired models need retires_at, and replacement must name another active model of the same
+        provider. The rules run on provider create, update and custom save, and a refresh refuses a
+        publication that breaks them. A refresh keeps a stored deprecated or retired model the download
+        omits. GET /api/v1/llm-providers returns the fields as stored.
+    - timestamp: '2026-12-01T10:05:00.000Z'
+      title: Review new models and switch on providers before installing a model list
+      description: >-
+        The Models page update banner counts only new models from switched-on providers and shows the
+        installed model list and when it was last checked. Review lists new models per provider from
+        GET /api/v1/llm-providers/refresh/review and can switch on an installed provider and its
+        models. Later calls POST /api/v1/llm-providers/refresh/later and hides the banner for every
+        administrator until another publication is waiting. New models never change a Surface.
+    - timestamp: '2026-12-01T10:10:00.000Z'
+      title: List the Surfaces that use each model
+      description: >-
+        GET /v1/pipes-model-usage, with pipes.view, scans the stored Surfaces and returns, grouped by
+        tenant and model, every Surface that uses a model as provider, IDE Catalog member, routing
+        target, Prompt Guard, Judge or cache embedder model, with the exact config location and the
+        Variant that sets it. ?model= returns one model. Results are limited to the Surfaces the caller
+        may list. The scan also runs after each catalog refresh that installs a publication.
   changed:
+    - timestamp: '2026-12-01T10:15:00.000Z'
+      title: Keep models discovery no longer lists and check catalogs stay additive
+      description: >-
+        tools/model_sync/refresh-catalog-data.js no longer accepts --prune; models discovery no longer
+        returns are kept and reported, and --lifecycle sets lifecycle fields instead.
+        publish-builtin-catalog.js checks lifecycle fields and, with --previous, refuses a catalog that
+        drops a provider or model the last publication listed.
+    - timestamp: '2026-12-01T10:20:00.000Z'
+      title: Report installed and pending model lists from the refresh status route
+      description: >-
+        GET /api/v1/llm-providers/refresh now also answers installed_version, last_checked_at, waiting
+        (version, version_id, published_at) and later. The Updates available button is replaced by the
+        update banner, whose Install button runs the refresh.
     - timestamp: '2026-11-19T05:41:50.000Z'
       title: Refresh only models, endpoints and prices of built-in providers
       description: >-

@@ -13,6 +13,7 @@ use tracing::{info, warn};
 
 use super::notifications::ensure_update_notifications;
 use super::refresh::CatalogRefresher;
+use super::review::record_check;
 use super::store::LlmProviderCatalog;
 use crate::auth::storage::PasskeyStorage;
 use crate::auth_manager::middleware::RbacGuard;
@@ -103,6 +104,9 @@ impl UpdateCheckTask {
         else {
             return 0;
         };
+        if let Err(e) = record_check(&self.catalog, chrono::Utc::now()) {
+            warn!(error = %e, "Model list update check time could not be recorded");
+        }
         let Some(pending) = check.pending else {
             return 0;
         };
@@ -269,9 +273,15 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let (task, _users) = task(&well, &directory).await;
 
+        let before = chrono::Utc::now();
         assert_eq!(task.check_once().await, 1);
         assert_eq!(notified(&task, "admin").await, 1);
         assert_eq!(notified(&task, "user").await, 0);
+        let checked = crate::llm_catalog::review::read_record(&task.catalog)
+            .unwrap()
+            .last_checked_at
+            .unwrap();
+        assert!(checked >= before);
 
         assert_eq!(task.check_once().await, 0);
         assert_eq!(notified(&task, "admin").await, 1);
@@ -286,6 +296,12 @@ mod tests {
 
         assert_eq!(task.check_once().await, 0);
         assert_eq!(notified(&task, "admin").await, 0);
+        assert_eq!(
+            crate::llm_catalog::review::read_record(&task.catalog)
+                .unwrap()
+                .last_checked_at,
+            None
+        );
     }
 
     #[tokio::test]

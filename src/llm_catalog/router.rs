@@ -10,6 +10,7 @@ use axum::{
 use super::{handlers, refresh::CatalogRefresher, store::LlmProviderCatalog};
 use crate::auth_manager::middleware::RbacGuard;
 use crate::integrations::FileSystemNotificationStore;
+use crate::pipes::FileSystemPipeStore;
 use crate::rbac::Feature;
 
 /// Create the LLM provider catalog API router.
@@ -19,7 +20,8 @@ use crate::rbac::Feature;
 /// disables that action. `allow_insecure_source` (`llm_catalog.allow_insecure_source`)
 /// lets the downloads reach a plain http or private-network mirror. With
 /// `notifications`, a refresh that accepts a publication marks its update
-/// notifications read.
+/// notifications read. With `pipe_store`, a refresh that installs a
+/// publication scans the Surfaces' model usage in the background.
 ///
 /// Every route needs `llm_catalog.edit`, reads included: the catalog prices
 /// every call no surface prices itself, so it moves every budget on the
@@ -31,6 +33,7 @@ pub fn create_llm_providers_router(
     allow_insecure_source: bool,
     gate: RbacGuard,
     notifications: Option<Arc<FileSystemNotificationStore>>,
+    pipe_store: Option<Arc<FileSystemPipeStore>>,
 ) -> Router {
     // Treat an absent or blank URL identically: the refresh action is
     // unavailable, so the dashboard hides the button rather than letting it fail.
@@ -42,6 +45,9 @@ pub fn create_llm_providers_router(
         refresher,
         users: gate.storage.clone(),
         notifications,
+        allow_insecure_source,
+        reviewed: Arc::default(),
+        pipe_store,
     };
     Router::new()
         .route("/api/v1/llm-providers", get(handlers::list_providers))
@@ -49,6 +55,8 @@ pub fn create_llm_providers_router(
         .route("/api/v1/llm-providers/custom", get(handlers::get_custom))
         .route("/api/v1/llm-providers/custom", put(handlers::put_custom))
         .route("/api/v1/llm-providers/refresh", post(handlers::refresh_builtin).get(handlers::refresh_status))
+        .route("/api/v1/llm-providers/refresh/review", get(handlers::review_update))
+        .route("/api/v1/llm-providers/refresh/later", post(handlers::put_off_update))
         .route("/api/v1/llm-providers/refresh/rollback", post(handlers::rollback_builtin))
         .route("/api/v1/llm-providers/refresh/reset", post(handlers::reset_refresh_sequence))
         .route("/api/v1/llm-providers/{enum_value}", get(handlers::get_provider))
@@ -143,7 +151,7 @@ mod tests {
                 .collect()
         });
 
-        let router = create_llm_providers_router(catalog.clone(), None, false, gate, None).layer(
+        let router = create_llm_providers_router(catalog.clone(), None, false, gate, None, None).layer(
             axum::middleware::from_fn(move |mut request: axum::extract::Request, next: axum::middleware::Next| {
                 let scopes = scopes.clone();
                 async move {
@@ -321,6 +329,8 @@ mod tests {
             (Method::PUT, "/api/v1/llm-providers/custom", Some(json!({ "providers": [] }))),
             (Method::GET, "/api/v1/llm-providers/refresh", None),
             (Method::POST, "/api/v1/llm-providers/refresh", None),
+            (Method::GET, "/api/v1/llm-providers/refresh/review", None),
+            (Method::POST, "/api/v1/llm-providers/refresh/later", Some(json!({ "version_id": "agent-stream:2" }))),
             (Method::POST, "/api/v1/llm-providers/refresh/rollback", None),
             (Method::POST, "/api/v1/llm-providers/refresh/reset", Some(json!({ "publication_sequence": 1 }))),
             (Method::GET, "/api/v1/llm-providers/openai", None),
@@ -378,7 +388,7 @@ mod tests {
         .await
         .unwrap();
         let gate = RbacGuard::new(Arc::new(storage), Arc::new(RbacConfig::default()));
-        let app = create_llm_providers_router(catalog, None, false, gate, None);
+        let app = create_llm_providers_router(catalog, None, false, gate, None, None);
 
         for (method, path, body) in every_catalog_route() {
             assert_eq!(status(&app, method.clone(), path, body).await, StatusCode::UNAUTHORIZED, "{method} {path}");

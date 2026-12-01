@@ -164,13 +164,45 @@ public whose host is, or resolves to, a refused address, such as one in shared a
 space (100.64/10) or the benchmarking range (198.18/15), fails every request until its
 `default_base_url` is changed.
 
+### Model lifecycle
+
+A model may carry four lifecycle fields:
+
+| Field | Meaning |
+| --- | --- |
+| `status` | `active`, `deprecated` or `retired`. A model without it is `active`. |
+| `deprecated_at` | When the model was marked deprecated (RFC 3339). |
+| `retires_at` | When the provider stops serving it (RFC 3339). Required for `deprecated` and `retired`. |
+| `replacement` | The `value` of another `active` model of the same provider. |
+
+These rules run with the rest of provider validation: on create, update and
+custom save (`400`), and on a refresh, which refuses the whole publication. A
+custom provider that breaks them is dropped from the merge. The catalog never
+deletes a model to retire it; only its status changes. A refresh keeps a stored
+model the download omits when that model is enabled, or is `deprecated` or
+`retired`. `GET /api/v1/llm-providers` returns the fields as stored.
+
+### Model usage
+
+`GET /v1/pipes-model-usage` lists the Surfaces that use each model, grouped by
+tenant (`tenant_id`, `null` for appliance-wide) and then by model. It scans the
+stored Surfaces on every call; nothing is indexed. `?model=<value>` (exact match,
+1 to 512 characters) returns one model's Surfaces. Each reference names its
+`kind` (`provider`, `ide_catalog_member`, `routing_target`, `prompt_guard_pii`,
+`prompt_guard_external`, `judge` or `cache_embedder`), a JSON Pointer `path` into
+the stored Surface, and the Variant `variant` when an override sets the model.
+Deleted Surfaces are skipped. It needs `pipes.view` and returns only the Surfaces
+the caller may list. After each refresh that installs a publication, the
+appliance runs the same scan in the background and logs the number of tenants and
+references.
+
 ### Refreshing the built-in catalog
 
 A refresh installs a catalog only when a user asks for it. A daily
 [update check](#update-check) tells the holders of `llm_catalog.edit` when a
 newer publication is waiting; it never installs one. That notification links
-to the **Models** page. In the dashboard, the **Updates available** button on
-the Models page's Built In tab is the only way to run a refresh.
+to the **Models** page. In the dashboard, the update banner's **Install** button
+on the Models page's Built In tab is the only way to run a refresh.
 
 - `llm_catalog.refresh_url` in `agent-stream.json` names a published catalog
   manifest. Absent or blank, the action is unavailable and
@@ -396,9 +428,31 @@ Standby looks again every five minutes whether it has become Active.
   (`llm_catalog_update`), `version` (trimmed, control characters removed, at
   most 64 characters), `publication_sequence` and `published_at`; no URL or
   hash from the manifest.
-- The notification links to the **Models** page. Its **Updates available**
-  button, shown to holders of `llm_catalog.edit` while `update_available` is
-  `true`, asks for confirmation, then calls
+- Each successful check records its time as `last_checked_at` in
+  `llm_catalog_review.json` next to `llm.json`. `GET /api/v1/llm-providers/refresh`
+  also answers `installed_version` (`null` while rolled back), `last_checked_at`,
+  `waiting` (`version`, `version_id`, `published_at` of the pending publication)
+  and `later`.
+- The notification links to the **Models** page. Its update banner, shown to
+  holders of `llm_catalog.edit` while `update_available` is `true` and `later`
+  is `false`, counts the new models of switched-on providers. A provider is
+  switched on when it is not `enabled: false` and is not awaiting approval
+  (`added_by_refresh`). New models are optional: nothing changes on a Surface.
+- `GET /api/v1/llm-providers/refresh/review` downloads the pending catalog with
+  the same transport, size and SHA-256 checks as a refresh, once per
+  publication, without changing `llm.json`. It answers `version`, `version_id`,
+  `new_model_count` and `providers[]` (`enum_value`, `name`, `installed`,
+  `switched_on`, `models[]`). A model is new when the installed provider has no
+  model with the same `value`; a new model marked `deprecated` or `retired` is
+  not counted. It answers `404` when nothing is pending, `400` without
+  `refresh_url` and `502` when the source fails. The dashboard switches a
+  provider on by saving it with `enabled: true` on the provider and its models.
+- `POST /api/v1/llm-providers/refresh/later` with `{"version_id"}` hides the
+  banner until a publication with another `version_id` is pending. It stores
+  `later_version_id` in `llm_catalog_review.json`, so it applies to every
+  administrator of the appliance, and logs the caller. It answers `409` unless
+  that `version_id` is the pending one.
+- The banner's **Install** button asks for confirmation, then calls
   `POST /api/v1/llm-providers/refresh`, which reads the manifest
   again and installs whatever publication is current. When a refresh answers
   `updated` or `unchanged`, the pending publication is cleared and every
@@ -434,7 +488,9 @@ and the dashboard shows the **Models** page only to holders of
 | `PUT`, `DELETE /api/v1/llm-providers/{enum_value}` | Change or remove one | `llm_catalog.edit` |
 | `GET /api/v1/llm-providers/custom` | The raw custom document and its parsed providers | `llm_catalog.edit` |
 | `PUT /api/v1/llm-providers/custom` | Replace the custom document | `llm_catalog.edit` |
-| `GET /api/v1/llm-providers/refresh` | Whether refresh is configured and a backup can be restored | `llm_catalog.edit` |
+| `GET /api/v1/llm-providers/refresh` | Whether refresh is configured, the installed and pending publications, and whether a backup can be restored | `llm_catalog.edit` |
+| `GET /api/v1/llm-providers/refresh/review` | New models in the pending publication | `llm_catalog.edit` |
+| `POST /api/v1/llm-providers/refresh/later` | Hide the update banner until the next publication | `llm_catalog.edit` |
 | `POST /api/v1/llm-providers/refresh` | Refresh from `refresh_url` | `llm_catalog.edit` |
 | `POST /api/v1/llm-providers/refresh/rollback` | Restore the backup | `llm_catalog.edit` |
 | `POST /api/v1/llm-providers/refresh/reset` | Lower the accepted publication sequence | `llm_catalog.edit` |

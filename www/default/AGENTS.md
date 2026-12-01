@@ -331,13 +331,27 @@ and its sidebar entry need `llm_catalog.edit`.
 
 An `llm_catalog_update` notification, read or unread, shows a **Go to Models page** link
 (`notification-models-page-link`) in its modal to holders of `llm_catalog.edit`; it does not
-install anything. The Models page's Built In tab shows **Updates available**
-(`llm-refresh-update`) to holders of `llm_catalog.edit` while `GET /llm-providers/refresh`
-answers `update_available: true`. It confirms with `REFRESH_CONFIRM`, calls
-`POST /llm-providers/refresh`, shows `refreshMessage` and hides itself. This button is the
-only way to install a model list. The dashboard has no rollback button. The confirm text,
-result message and error parsing (`apiErrorText`) live in
-`src/pages/LlmProvidersPage/refreshMessage.ts`.
+install anything. The Models page card header shows the installed model list and when it was
+last checked (`llm-catalog-version`). The Built In tab shows the update banner
+(`llm-update-banner`, `ModelListUpdateBanner.tsx`) to holders of `llm_catalog.edit` while
+`GET /llm-providers/refresh` answers `update_available: true` and `later: false`. The banner
+shows the count of new models from switched-on providers (`llm-update-count`) and three
+buttons:
+
+- **Review** (`llm-update-review-button`) opens the review panel (`llm-update-review`) from
+  `GET /llm-providers/refresh/review`, one row per provider (`llm-update-provider-row-<enum>`).
+  An installed, switched-off provider has **Switch on** (`llm-update-switch-on-button-<enum>`),
+  which confirms, then saves the provider and each of its models with `enabled: true` through
+  `PUT /llm-providers/{enum_value}`.
+- **Later** (`llm-update-later-button`) calls `POST /llm-providers/refresh/later` with the
+  waiting `version_id` and hides the banner until another publication waits.
+- **Install** (`llm-refresh-update`) confirms with `REFRESH_CONFIRM`, calls
+  `POST /llm-providers/refresh`, shows `refreshMessage` and hides the banner. It is the only
+  way to install a model list.
+
+Count and review helpers live in `src/pages/LlmProvidersPage/updateReview.ts`. The dashboard
+has no rollback button. The confirm text, result message and error parsing (`apiErrorText`)
+live in `src/pages/LlmProvidersPage/refreshMessage.ts`.
 
 ## Monitoring pages
 

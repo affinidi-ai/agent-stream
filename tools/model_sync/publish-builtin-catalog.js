@@ -14,13 +14,20 @@
  * itself. With `--catalogue-url`, `--sequence` and `--version`, the script also
  * writes that manifest, carrying the SHA-256 and size of the written catalog.
  *
+ * Model lifecycle fields (`status`, `deprecated_at`, `retires_at`,
+ * `replacement`) are checked as the appliance checks them. With `--previous`,
+ * the catalog must also keep every provider and model the previous
+ * publication listed: a model is retired through its `status`, never removed.
+ *
  * Usage:
  *   node tools/model_sync/publish-builtin-catalog.js [--source <path>] [--out <path>] [--check]
+ *     [--previous <path>]
  *     [--catalogue-url <url> --sequence <n> --version <v> [--version-id <id>] [--manifest-out <path>]]
  *
  *   --source <path>        Source catalog (default: config/examples/llm.example.json)
  *   --out <path>           Output master file (default: dist/llm.json)
  *   --check                Validate only; do not write output (CI / pre-publish gate)
+ *   --previous <path>      Last published catalog; every provider and model in it must be kept
  *   --catalogue-url <url>  https URL the catalog will be served from, on the refresh_url host
  *   --sequence <n>         publication_sequence, higher than the last published one
  *   --version <v>          Release the catalog comes from, shown to administrators
@@ -51,6 +58,7 @@ function parseArgs(argv) {
     if (a === "--check") args.check = true;
     else if (a === "--source") args.source = path.resolve(argv[++i]);
     else if (a === "--out") args.out = path.resolve(argv[++i]);
+    else if (a === "--previous") args.previous = path.resolve(argv[++i]);
     else if (a === "--catalogue-url") args.catalogueUrl = argv[++i];
     else if (a === "--sequence") args.sequence = argv[++i];
     else if (a === "--version") args.version = argv[++i];
@@ -111,6 +119,72 @@ function buildManifest(args, catalogBytes) {
 const isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 const nonEmptyString = (v) => typeof v === "string" && v.trim().length > 0;
 const isRelativePath = (p) => p.startsWith("/") && !p.startsWith("//") && !p.startsWith("/\\");
+
+const MODEL_STATUSES = ["active", "deprecated", "retired"];
+const RFC3339_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+const isTimestamp = (v) => typeof v === "string" && RFC3339_RE.test(v) && !Number.isNaN(Date.parse(v));
+
+/**
+ * Check the lifecycle fields of a provider's models. Mirrors the appliance's
+ * `validate_model_lifecycles`: a missing `status` is `active`, a deprecated or
+ * retired model needs `retires_at`, and a `replacement` names another active
+ * model of the same provider.
+ */
+function validateLifecycles(ev, models) {
+  const errors = [];
+  const statusOf = new Map(
+    models.filter(isObject).map((m) => [m.value, m.status === undefined ? "active" : m.status])
+  );
+  models.filter(isObject).forEach((m) => {
+    const label = `Provider "${ev}" model "${m.value}"`;
+    if (!MODEL_STATUSES.includes(m.status === undefined ? "active" : m.status)) {
+      errors.push(`${label} has invalid status "${m.status}" (expected ${MODEL_STATUSES.join("|")}).`);
+    }
+    for (const field of ["deprecated_at", "retires_at"]) {
+      if (m[field] !== undefined && m[field] !== null && !isTimestamp(m[field])) {
+        errors.push(`${label} ${field} must be an RFC 3339 timestamp.`);
+      }
+    }
+    if ((m.status === "deprecated" || m.status === "retired") && (m.retires_at === undefined || m.retires_at === null)) {
+      errors.push(`${label} is ${m.status} and needs retires_at.`);
+    }
+    if (m.replacement !== undefined && m.replacement !== null) {
+      if (typeof m.replacement !== "string" || m.replacement === m.value || statusOf.get(m.replacement) !== "active") {
+        errors.push(`${label} replacement "${m.replacement}" must be another active model of the same provider.`);
+      }
+    }
+  });
+  return errors;
+}
+
+/**
+ * Check the catalog keeps every provider and model of the previous
+ * publication. Provider ids compare case-insensitively, as on the appliance.
+ */
+function validateAdditive(doc, previous) {
+  const errors = [];
+  const current = new Map(
+    doc.providers
+      .filter((p) => isObject(p) && nonEmptyString(p.enum_value))
+      .map((p) => [p.enum_value.trim().toLowerCase(), p])
+  );
+  for (const old of (previous && previous.providers) || []) {
+    if (!isObject(old) || !nonEmptyString(old.enum_value)) continue;
+    const ev = old.enum_value.trim();
+    const kept = current.get(ev.toLowerCase());
+    if (!kept) {
+      errors.push(`Provider "${ev}" of the previous publication is missing; providers are never removed.`);
+      continue;
+    }
+    const values = new Set((Array.isArray(kept.models) ? kept.models : []).filter(isObject).map((m) => m.value));
+    for (const m of Array.isArray(old.models) ? old.models : []) {
+      if (isObject(m) && !values.has(m.value)) {
+        errors.push(`Provider "${ev}" model "${m.value}" of the previous publication is missing; retire it with "status" instead.`);
+      }
+    }
+  }
+  return errors;
+}
 
 /**
  * Validate a catalog document. Returns an array of error strings (empty = ok).
@@ -189,6 +263,7 @@ function validateCatalog(doc) {
             if (!nonEmptyString(m.value)) errors.push(`Provider "${ev}" models[${j}] is missing a "value".`);
           }
         });
+        errors.push(...validateLifecycles(ev, p.models));
       }
     }
   });
@@ -228,6 +303,18 @@ function main() {
   }
 
   const errors = validateCatalog(doc);
+  if (args.previous !== undefined && errors.length === 0) {
+    let previous;
+    try {
+      previous = JSON.parse(fs.readFileSync(args.previous, "utf8"));
+    } catch (e) {
+      console.error(`Previous catalog cannot be read: ${e.message}`);
+      process.exit(2);
+    }
+    errors.push(...validateAdditive(doc, previous));
+  } else if (args.previous === undefined && args.catalogueUrl !== undefined) {
+    console.warn("⚠ No --previous catalog: models the last publication listed are not checked as kept.");
+  }
   if (errors.length > 0) {
     console.error(`✖ Catalog validation failed (${errors.length} problem(s)):`);
     for (const err of errors) console.error(`  - ${err}`);
