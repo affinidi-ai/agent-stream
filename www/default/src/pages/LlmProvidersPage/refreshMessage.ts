@@ -18,13 +18,7 @@ export const REFRESH_CONFIRM =
   'Install the published model list?\n\n' +
   'Models, endpoints and prices of built-in providers are replaced, including changes you made to them. ' +
   'Base URLs and API key settings stay as they are. New providers are added disabled. ' +
-  'Keep your own models and prices on the Custom tab. ' +
-  'You can roll back to the previous list from the Models page.';
-
-export const ROLLBACK_CONFIRM =
-  'Restore the previous built-in model list?\n\n' +
-  'Models, endpoints and prices of built-in providers go back to what they were before the last update. ' +
-  'Custom models are not changed.';
+  'Keep your own models and prices on the Custom tab.';
 
 export const apiErrorText = (message: string): string => {
   const dash = message.indexOf(' - ');

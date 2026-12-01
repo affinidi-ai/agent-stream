@@ -1,15 +1,10 @@
 import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { apiClient } from '../api';
 import { formatDateTime } from '../utils/stringUtils';
 import { DeleteButton } from '../components/shared/DeleteButton';
 import { type DeleteOutcome, rejectSuccessMessage } from '../utils/userDelete';
 import { usePermissions } from '../context/PermissionsContext';
-import {
-  REFRESH_CONFIRM,
-  apiErrorText,
-  refreshMessage,
-  type RefreshResponse,
-} from './LlmProvidersPage/refreshMessage';
 
 interface Notification {
   id: string;
@@ -146,26 +141,6 @@ const NotificationsPage: React.FC = () => {
   const isModelListUpdateNotification = (notification: Notification): boolean =>
     notification.notification_type === 'system' &&
     notification.metadata?.action === 'llm_catalog_update';
-
-  const handleUpdateModelList = async (notification: Notification) => {
-    if (!window.confirm(REFRESH_CONFIRM)) {
-      return;
-    }
-
-    try {
-      setActionInProgress(true);
-      const res = await apiClient.post<RefreshResponse>('/llm-providers/refresh');
-      setSuccess(refreshMessage(res.data));
-      await handleMarkAsRead(notification.id);
-    } catch (error) {
-      setError(
-        error instanceof Error ? apiErrorText(error.message) : 'Failed to update model list'
-      );
-      handleCloseModal();
-    } finally {
-      setActionInProgress(false);
-    }
-  };
 
   const formatDate = (dateString: string) => {
     return formatDateTime(dateString, true);
@@ -364,20 +339,15 @@ const NotificationsPage: React.FC = () => {
                     hasPermission('llm_catalog.edit') && (
                       <div className="d-flex align-items-center justify-content-between border rounded p-3 mb-3 bg-light">
                         <span className="text-muted">
-                          Install the published model list. You can roll back from the Models page.
+                          This update may deprecate, remove or change models your existing flows
+                          use. Install it from the Models page.
                         </span>
-                        <button
-                          className="btn btn-sm btn-primary"
-                          onClick={() => handleUpdateModelList(selectedNotification)}
-                          disabled={actionInProgress}
-                          data-testid="notification-update-model-list-button"
+                        <Link
+                          to="/llm-providers?tab=built-in"
+                          data-testid="notification-models-page-link"
                         >
-                          {actionInProgress ? (
-                            <i className="fas fa-spinner fa-spin"></i>
-                          ) : (
-                            'Update model list'
-                          )}
-                        </button>
+                          Go to Models page
+                        </Link>
                       </div>
                     )}
 

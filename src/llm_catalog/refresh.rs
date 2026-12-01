@@ -765,6 +765,18 @@ fn is_update(
         .is_none_or(|accepted| candidate.publication_sequence > accepted.publication_sequence))
 }
 
+/// Whether the last update check recorded a publication the refresh would
+/// install. Reads the refresh record only; never contacts the source. An
+/// unreadable record answers `false`.
+pub(crate) fn update_available(catalog: &LlmProviderCatalog) -> bool {
+    load_state(&catalog.refresh_state_path()).is_ok_and(|state| {
+        state
+            .pending_manifest
+            .as_ref()
+            .is_some_and(|pending| is_update(&state, pending).unwrap_or(false))
+    })
+}
+
 fn load_state(path: &Path) -> Result<RefreshState, RefreshFailure> {
     let contents = match std::fs::read(path) {
         Ok(contents) => contents,
@@ -2334,6 +2346,7 @@ mod tests {
             .refresh(&catalog)
             .await
             .unwrap();
+        assert!(!update_available(&catalog));
         let downloads = catalog_requests(&source);
         let installed = std::fs::read(
             directory
@@ -2371,6 +2384,7 @@ mod tests {
             Some(1)
         );
         assert_eq!(pending_sequence(&catalog), Some(2));
+        assert!(update_available(&catalog));
         assert!(state.check_etag.is_some());
         assert_ne!(state.check_etag, state.etag);
         assert!(
@@ -2433,6 +2447,7 @@ mod tests {
         );
         assert_eq!(models(&catalog), vec!["gpt-6"]);
         assert_eq!(pending_sequence(&catalog), None);
+        assert!(!update_available(&catalog));
 
         let after = checked(&refresher, &catalog).await;
         assert!(after.not_modified);

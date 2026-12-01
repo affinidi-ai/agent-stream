@@ -53,7 +53,7 @@ fn update_notification(
         NotificationType::System,
         "New model list available".to_string(),
         format!(
-            "Model list {version}, published {}, is available. Use Update model list to install it.",
+            "Model list {version}, published {}, is available. It may deprecate, remove or change models your existing flows use. Install it from the Models page.",
             manifest
                 .published_at
                 .format("%Y-%m-%d")

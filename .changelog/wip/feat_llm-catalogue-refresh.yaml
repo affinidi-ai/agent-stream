@@ -23,7 +23,9 @@ changes:
         after startup and then daily, with a random delay, without downloading the catalog. While a
         newer valid publication is waiting, every approved user whose role holds llm_catalog.edit gets
         one notification for it, including users who gain the permission or delete theirs later. The
-        notification's Update model list button confirms, then runs the existing refresh; an accepted
+        notification links to the Models page, whose Updates available button, shown to holders of
+        llm_catalog.edit while GET /api/v1/llm-providers/refresh answers update_available: true,
+        confirms, then runs the existing refresh; an accepted
         publication marks older update notifications read for everyone. Checks are counted in
         agent_stream_llm_catalog_check_total by result, and agent_stream_llm_catalog_available_sequence
         reports the newest sequence on the source.
@@ -80,10 +82,10 @@ changes:
     - timestamp: '2026-11-30T12:00:00.000Z'
       title: Remove Refresh Builtin Models from the Models page
       description: >-
-        In the dashboard, a newer model list is now installed only from the Update model list button
-        on its notification; POST /api/v1/llm-providers/refresh is unchanged. The Models page keeps
-        rollback as a Restore previous model list button on the Built In tab, shown while a backup
-        exists and confirmed before it runs. GET /api/v1/llm-providers/refresh now also answers
+        In the dashboard, a newer model list is now installed only from the Updates available button
+        on the Models page, shown while an update is pending; POST /api/v1/llm-providers/refresh is
+        unchanged. The dashboard has no rollback button; POST /api/v1/llm-providers/refresh/rollback
+        is unchanged. GET /api/v1/llm-providers/refresh now also answers update_available and
         rollback_available.
   security:
     - timestamp: '2026-11-19T05:41:50.000Z'

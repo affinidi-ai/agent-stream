@@ -14,16 +14,24 @@ jest.mock('../../api', () => ({
   },
 }));
 
+let mockPermissions: Record<string, boolean> = {};
+jest.mock('../../context/PermissionsContext', () => ({
+  usePermissions: () => ({
+    hasPermission: (feature: string) => mockPermissions[feature] === true,
+    loading: false,
+  }),
+}));
+
 const mockGet = apiClient.get as jest.Mock;
 const mockPost = apiClient.post as jest.Mock;
 
-const ROLLBACK = 'llm-refresh-rollback';
+const UPDATE = 'llm-refresh-update';
 
-const serve = (rollbackAvailable: boolean) => {
+const serve = (updateAvailable: boolean) => {
   mockGet.mockImplementation((url: string) => {
     if (url === '/llm-providers/refresh') {
       return Promise.resolve({
-        data: { available: true, rollback_available: rollbackAvailable },
+        data: { available: true, update_available: updateAvailable, rollback_available: true },
       });
     }
     if (url === '/llm-providers/custom') {
@@ -45,6 +53,7 @@ describe('LlmProvidersPage', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockPermissions = { 'llm_catalog.edit': true };
     confirmSpy = jest.spyOn(window, 'confirm');
   });
 
@@ -52,62 +61,81 @@ describe('LlmProvidersPage', () => {
     confirmSpy.mockRestore();
   });
 
-  it('has no refresh button, even when refresh is configured', async () => {
+  it('shows Updates available, and no rollback button, when an update is pending', async () => {
     serve(true);
     renderPage();
 
-    expect(await screen.findByTestId(ROLLBACK)).toBeInTheDocument();
-    expect(screen.queryByTestId('llm-refresh-builtin')).not.toBeInTheDocument();
-    expect(screen.queryByText('Refresh Builtin Models')).not.toBeInTheDocument();
+    expect(await screen.findByTestId(UPDATE)).toHaveTextContent('Updates available');
+    expect(screen.queryByTestId('llm-refresh-rollback')).not.toBeInTheDocument();
+    expect(screen.queryByText('Restore previous model list')).not.toBeInTheDocument();
   });
 
-  it('hides rollback when no backup exists', async () => {
+  it('hides Updates available when no update is pending', async () => {
     serve(false);
     renderPage();
 
     await waitFor(() => expect(mockGet).toHaveBeenCalledWith('/llm-providers/refresh'));
-    expect(screen.queryByTestId(ROLLBACK)).not.toBeInTheDocument();
+    expect(screen.queryByTestId(UPDATE)).not.toBeInTheDocument();
   });
 
-  it('does not roll back when the confirmation is cancelled', async () => {
+  it('hides Updates available from a user without llm_catalog.edit', async () => {
+    mockPermissions = {};
+    serve(true);
+    renderPage();
+
+    await waitFor(() => expect(mockGet).toHaveBeenCalledWith('/llm-providers/refresh'));
+    expect(screen.queryByTestId(UPDATE)).not.toBeInTheDocument();
+  });
+
+  it('does not refresh when the confirmation is cancelled', async () => {
     serve(true);
     confirmSpy.mockReturnValue(false);
     renderPage();
 
-    fireEvent.click(await screen.findByTestId(ROLLBACK));
+    fireEvent.click(await screen.findByTestId(UPDATE));
 
     expect(confirmSpy).toHaveBeenCalled();
     expect(mockPost).not.toHaveBeenCalled();
   });
 
-  it('rolls back after confirmation and hides the button', async () => {
+  it('refreshes after confirmation, shows the result and hides the button', async () => {
     serve(true);
     confirmSpy.mockReturnValue(true);
-    mockPost.mockResolvedValue({ data: { providers: 12, restored: true } });
+    mockPost.mockResolvedValue({
+      data: {
+        outcome: 'updated',
+        version: '1.0.3',
+        publication_sequence: 3,
+        providers: 12,
+        added: 1,
+        skipped: [],
+        backup: true,
+      },
+    });
     renderPage();
 
-    fireEvent.click(await screen.findByTestId(ROLLBACK));
+    fireEvent.click(await screen.findByTestId(UPDATE));
 
-    expect(mockPost).toHaveBeenCalledWith('/llm-providers/refresh/rollback');
+    expect(mockPost).toHaveBeenCalledWith('/llm-providers/refresh');
     expect(await screen.findByTestId('llm-refresh-msg')).toHaveTextContent(
-      'Restored the previous built-in catalog — 12 providers.'
+      'Built-in models refreshed to catalog 1.0.3 — 12 providers, 1 added disabled.'
     );
-    expect(screen.queryByTestId(ROLLBACK)).not.toBeInTheDocument();
+    expect(screen.queryByTestId(UPDATE)).not.toBeInTheDocument();
   });
 
-  it('keeps rollback and shows the error when it fails', async () => {
+  it('keeps the button and shows the error when the refresh fails', async () => {
     serve(true);
     confirmSpy.mockReturnValue(true);
     mockPost.mockRejectedValue(
-      new Error('HTTP 404 - {"error":"no llm.json.bak backup is available to restore"}')
+      new Error('Request failed 502 - {"error":"The catalog manifest was refused."}')
     );
     renderPage();
 
-    fireEvent.click(await screen.findByTestId(ROLLBACK));
+    fireEvent.click(await screen.findByTestId(UPDATE));
 
     expect(await screen.findByTestId('llm-refresh-msg')).toHaveTextContent(
-      'no llm.json.bak backup is available to restore'
+      'The catalog manifest was refused.'
     );
-    expect(screen.getByTestId(ROLLBACK)).toBeInTheDocument();
+    expect(screen.getByTestId(UPDATE)).toBeInTheDocument();
   });
 });

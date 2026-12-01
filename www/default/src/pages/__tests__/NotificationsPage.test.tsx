@@ -1,6 +1,7 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
+import { MemoryRouter } from 'react-router-dom';
 import NotificationsPage from '../NotificationsPage';
 import { apiClient } from '../../api';
 
@@ -23,7 +24,6 @@ jest.mock('../../context/PermissionsContext', () => ({
 
 const mockGet = apiClient.get as jest.Mock;
 const mockPost = apiClient.post as jest.Mock;
-const mockPut = apiClient.put as jest.Mock;
 
 const notification = (action: string, status: 'new' | 'read' = 'new') => ({
   id: 'n-1',
@@ -43,95 +43,48 @@ const notification = (action: string, status: 'new' | 'read' = 'new') => ({
 
 const openNotification = async (served: ReturnType<typeof notification>) => {
   mockGet.mockResolvedValue({ data: [served] });
-  render(<NotificationsPage />);
+  render(
+    <MemoryRouter>
+      <NotificationsPage />
+    </MemoryRouter>
+  );
   fireEvent.click(await screen.findByText('New model list available'));
 };
 
-const BUTTON = 'notification-update-model-list-button';
+const LINK = 'notification-models-page-link';
 
 describe('NotificationsPage model list update', () => {
-  let confirmSpy: jest.SpyInstance;
-
   beforeEach(() => {
     jest.clearAllMocks();
     mockPermissions = { 'llm_catalog.edit': true };
-    confirmSpy = jest.spyOn(window, 'confirm');
-    mockPut.mockResolvedValue({ data: {} });
   });
 
-  afterEach(() => {
-    confirmSpy.mockRestore();
-  });
-
-  it('shows the button for an update notification, read or unread', async () => {
+  it('links to the Models page for an update notification, read or unread', async () => {
     await openNotification(notification('llm_catalog_update', 'read'));
 
-    expect(screen.getByTestId(BUTTON)).toHaveTextContent('Update model list');
+    const link = screen.getByTestId(LINK);
+    expect(link).toHaveTextContent('Go to Models page');
+    expect(link).toHaveAttribute('href', '/llm-providers?tab=built-in');
   });
 
-  it('hides the button from a user without llm_catalog.edit', async () => {
-    mockPermissions = {};
+  it('shows no update button and never refreshes', async () => {
     await openNotification(notification('llm_catalog_update'));
 
-    expect(screen.queryByTestId(BUTTON)).not.toBeInTheDocument();
-  });
-
-  it('hides the button for other notifications', async () => {
-    await openNotification(notification('user_approval'));
-
-    expect(screen.queryByTestId(BUTTON)).not.toBeInTheDocument();
-  });
-
-  it('does not refresh when the confirm dialog is cancelled', async () => {
-    confirmSpy.mockReturnValue(false);
-    await openNotification(notification('llm_catalog_update'));
-
-    fireEvent.click(screen.getByTestId(BUTTON));
-
-    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('notification-update-model-list-button')).not.toBeInTheDocument();
+    expect(screen.queryByText('Update model list')).not.toBeInTheDocument();
     expect(mockPost).not.toHaveBeenCalled();
   });
 
-  it('confirms, refreshes, shows the result and marks the notification read', async () => {
-    confirmSpy.mockReturnValue(true);
-    mockPost.mockResolvedValue({
-      data: {
-        outcome: 'updated',
-        version: '1.0.3',
-        publication_sequence: 3,
-        providers: 12,
-        added: 1,
-        skipped: [],
-        backup: true,
-      },
-    });
+  it('hides the link from a user without llm_catalog.edit', async () => {
+    mockPermissions = {};
     await openNotification(notification('llm_catalog_update'));
 
-    fireEvent.click(screen.getByTestId(BUTTON));
-
-    expect(
-      await screen.findByText(
-        'Built-in models refreshed to catalog 1.0.3 — 12 providers, 1 added disabled.'
-      )
-    ).toBeInTheDocument();
-    expect(confirmSpy.mock.invocationCallOrder[0]).toBeLessThan(
-      mockPost.mock.invocationCallOrder[0]
-    );
-    expect(mockPost).toHaveBeenCalledWith('/llm-providers/refresh');
-    expect(mockPut).toHaveBeenCalledWith('/notifications/n-1', { status: 'read' });
+    expect(screen.queryByTestId(LINK)).not.toBeInTheDocument();
   });
 
-  it('shows the refusal and leaves the notification unread', async () => {
-    confirmSpy.mockReturnValue(true);
-    mockPost.mockRejectedValue(
-      new Error('Request failed 409 - {"error":"The catalog manifest was refused."}')
-    );
-    await openNotification(notification('llm_catalog_update'));
+  it('hides the link for other notifications', async () => {
+    await openNotification(notification('user_approval'));
 
-    fireEvent.click(screen.getByTestId(BUTTON));
-
-    expect(await screen.findByText('The catalog manifest was refused.')).toBeInTheDocument();
-    await waitFor(() => expect(screen.queryByTestId(BUTTON)).not.toBeInTheDocument());
-    expect(mockPut).not.toHaveBeenCalled();
+    expect(screen.queryByTestId(LINK)).not.toBeInTheDocument();
   });
 });

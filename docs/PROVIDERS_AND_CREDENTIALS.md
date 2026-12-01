@@ -168,15 +168,16 @@ space (100.64/10) or the benchmarking range (198.18/15), fails every request unt
 
 A refresh installs a catalog only when a user asks for it. A daily
 [update check](#update-check) tells the holders of `llm_catalog.edit` when a
-newer publication is waiting; it never installs one. In the dashboard, the
-**Update model list** button on that notification is the only way to run a
-refresh; the **Models** page has no refresh button.
+newer publication is waiting; it never installs one. That notification links
+to the **Models** page. In the dashboard, the **Updates available** button on
+the Models page's Built In tab is the only way to run a refresh.
 
 - `llm_catalog.refresh_url` in `agent-stream.json` names a published catalog
   manifest. Absent or blank, the action is unavailable and
   `GET /api/v1/llm-providers/refresh` answers `available: false`. The same
-  call answers `rollback_available`, which is `true` while `llm.json.bak`
-  exists.
+  call answers `update_available`, which is `true` while the last update check
+  recorded a pending publication, and `rollback_available`, which is `true`
+  while `llm.json.bak` exists.
 - The URL is validated at startup (`LlmCatalogConfig::validate` in
   [`src/config/network.rs`](../src/config/network.rs)): it must be absolute,
   carry no credentials, use https and point at a public host. A plain http or
@@ -350,9 +351,8 @@ refresh; the **Models** page has no refresh button.
   `ETag`, so the next refresh downloads and installs the accepted publication
   again instead of reporting `unchanged`. It does so whether or not
   `refresh_url` is set. If the record cannot be read or updated, the rollback
-  fails and the catalog stays as it was. The **Models** page shows
-  **Restore previous model list** on its Built In tab while
-  `rollback_available` is `true`, and asks for confirmation first.
+  fails and the catalog stays as it was. The dashboard has no rollback
+  button; call the endpoint directly.
 - `POST /api/v1/llm-providers/refresh/reset` with
   `{"publication_sequence": N}` recovers an appliance that a wrong or hostile
   publication pinned to a high sequence. N must be positive and lower than
@@ -396,8 +396,10 @@ Standby looks again every five minutes whether it has become Active.
   (`llm_catalog_update`), `version` (trimmed, control characters removed, at
   most 64 characters), `publication_sequence` and `published_at`; no URL or
   hash from the manifest.
-- The notification's **Update model list** button asks for confirmation,
-  then calls `POST /api/v1/llm-providers/refresh`, which reads the manifest
+- The notification links to the **Models** page. Its **Updates available**
+  button, shown to holders of `llm_catalog.edit` while `update_available` is
+  `true`, asks for confirmation, then calls
+  `POST /api/v1/llm-providers/refresh`, which reads the manifest
   again and installs whatever publication is current. When a refresh answers
   `updated` or `unchanged`, the pending publication is cleared and every
   unread update notification at or below the accepted sequence is marked

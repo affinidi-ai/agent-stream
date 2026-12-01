@@ -329,15 +329,15 @@ blocked only, never) and saves exactly the values the backend writes (`true`, `"
 `upstream_pricing` round-trips through the form unedited. The Models page (`/llm-providers`)
 and its sidebar entry need `llm_catalog.edit`.
 
-An `llm_catalog_update` notification, read or unread, shows **Update model list**
-(`notification-update-model-list-button`) in its modal to holders of `llm_catalog.edit`. It
-confirms with `REFRESH_CONFIRM`, calls `POST /llm-providers/refresh`, shows `refreshMessage`
-and marks the notification read. This button is the only way to install a model list; the
-Models page has no refresh button. The Models page's Built In tab shows **Restore previous
-model list** (`llm-refresh-rollback`) while `GET /llm-providers/refresh` answers
-`rollback_available: true`; it confirms with `ROLLBACK_CONFIRM`, then calls
-`POST /llm-providers/refresh/rollback`. The confirm texts, result message and error parsing
-(`apiErrorText`) live in `src/pages/LlmProvidersPage/refreshMessage.ts`.
+An `llm_catalog_update` notification, read or unread, shows a **Go to Models page** link
+(`notification-models-page-link`) in its modal to holders of `llm_catalog.edit`; it does not
+install anything. The Models page's Built In tab shows **Updates available**
+(`llm-refresh-update`) to holders of `llm_catalog.edit` while `GET /llm-providers/refresh`
+answers `update_available: true`. It confirms with `REFRESH_CONFIRM`, calls
+`POST /llm-providers/refresh`, shows `refreshMessage` and hides itself. This button is the
+only way to install a model list. The dashboard has no rollback button. The confirm text,
+result message and error parsing (`apiErrorText`) live in
+`src/pages/LlmProvidersPage/refreshMessage.ts`.
 
 ## Monitoring pages
 

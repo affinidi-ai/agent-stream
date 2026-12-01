@@ -15,6 +15,7 @@ use tracing::info;
 use super::notifications::mark_update_notifications_read;
 use super::refresh::{
     CatalogRefresher, RefreshFailure, RefreshFailureKind, RefreshOutcome, reset_sequence, rollback_catalog,
+    update_available,
 };
 use super::store::{CatalogError, LlmProviderCatalog};
 use crate::auth::storage::PasskeyStorage;
@@ -206,14 +207,17 @@ pub async fn put_custom(
 
 /// GET /api/v1/llm-providers/refresh
 ///
-/// Report whether a refresh is configured (a non-empty `llm_catalog.refresh_url`)
-/// and whether `llm.json.bak` exists, so the dashboard shows the rollback
-/// action only when a click can succeed.
+/// Report whether a refresh is configured (a non-empty `llm_catalog.refresh_url`),
+/// whether the last update check recorded a publication to install, and
+/// whether `llm.json.bak` exists, so the dashboard shows each action only when
+/// a click can succeed.
 pub async fn refresh_status(State(state): State<LlmCatalogState>) -> impl IntoResponse {
+    let available = state.refresher.is_some();
     (
         StatusCode::OK,
         Json(serde_json::json!({
-            "available": state.refresher.is_some(),
+            "available": available,
+            "update_available": available && update_available(&state.catalog),
             "rollback_available": state.catalog.has_backup(),
         })),
     )

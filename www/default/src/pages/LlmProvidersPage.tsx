@@ -8,7 +8,13 @@ import { Badge } from '../components/shared/Badge';
 import type { LlmProviderSummary } from './EditLlmProviderPage/types';
 import ProviderTable from './LlmProvidersPage/ProviderTable';
 import CustomCatalogTab from './LlmProvidersPage/CustomCatalogTab';
-import { ROLLBACK_CONFIRM, apiErrorText } from './LlmProvidersPage/refreshMessage';
+import { usePermissions } from '../context/PermissionsContext';
+import {
+  REFRESH_CONFIRM,
+  apiErrorText,
+  refreshMessage,
+  type RefreshResponse,
+} from './LlmProvidersPage/refreshMessage';
 
 const PAGE = 'llm-providers';
 
@@ -17,6 +23,8 @@ const VALID_TABS: TabKey[] = ['built-in', 'custom', 'json'];
 
 const LlmProvidersPage: React.FC = () => {
   const navigate = useNavigate();
+  const { hasPermission } = usePermissions();
+  const canUpdate = hasPermission('llm_catalog.edit');
   const [searchParams, setSearchParams] = useSearchParams();
   const tabFromUrl = searchParams.get('tab') as TabKey | null;
   const initialTab: TabKey =
@@ -31,8 +39,8 @@ const LlmProvidersPage: React.FC = () => {
   const [builtInFiltered, setBuiltInFiltered] = useState(0);
   const [customFiltered, setCustomFiltered] = useState(0);
 
-  const [rollingBack, setRollingBack] = useState(false);
-  const [canRollback, setCanRollback] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  const [updateAvailable, setUpdateAvailable] = useState(false);
   const [refreshMsg, setRefreshMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
@@ -61,10 +69,10 @@ const LlmProvidersPage: React.FC = () => {
 
   const loadRefreshStatus = useCallback(async () => {
     try {
-      const res = await apiClient.get<{ rollback_available: boolean }>('/llm-providers/refresh');
-      setCanRollback(res.data.rollback_available === true);
+      const res = await apiClient.get<{ update_available: boolean }>('/llm-providers/refresh');
+      setUpdateAvailable(res.data.update_available === true);
     } catch {
-      setCanRollback(false);
+      setUpdateAvailable(false);
     }
   }, []);
 
@@ -99,27 +107,24 @@ const LlmProvidersPage: React.FC = () => {
   const onBuiltInCount = useCallback((filtered: number) => setBuiltInFiltered(filtered), []);
   const onCustomCount = useCallback((filtered: number) => setCustomFiltered(filtered), []);
 
-  const handleRollback = async () => {
-    if (!window.confirm(ROLLBACK_CONFIRM)) {
+  const handleUpdate = async () => {
+    if (!window.confirm(REFRESH_CONFIRM)) {
       return;
     }
-    setRollingBack(true);
+    setUpdating(true);
     setRefreshMsg(null);
     try {
-      const res = await apiClient.post<{ providers: number }>('/llm-providers/refresh/rollback');
-      setRefreshMsg({
-        type: 'success',
-        text: `Restored the previous built-in catalog — ${res.data.providers} providers.`,
-      });
-      setCanRollback(false);
+      const res = await apiClient.post<RefreshResponse>('/llm-providers/refresh');
+      setRefreshMsg({ type: 'success', text: refreshMessage(res.data) });
+      setUpdateAvailable(false);
       await loadProviders();
     } catch (e) {
       setRefreshMsg({
         type: 'error',
-        text: e instanceof Error ? apiErrorText(e.message) : 'Rollback failed',
+        text: e instanceof Error ? apiErrorText(e.message) : 'Failed to update model list',
       });
     } finally {
-      setRollingBack(false);
+      setUpdating(false);
     }
   };
 
@@ -165,18 +170,18 @@ const LlmProvidersPage: React.FC = () => {
                   ariaLabel={`${builtInFiltered}${filterActive ? ` of ${providers.length}` : ''} built-in providers`}
                 />
               </h6>
-              {canRollback && (
+              {canUpdate && updateAvailable && (
                 <AppButton
-                  variant="outline-secondary"
+                  variant="primary"
                   size="sm"
-                  onClick={handleRollback}
-                  loading={rollingBack}
-                  loadingLabel="Restoring…"
-                  iconStart={<i className="fas fa-rotate-left me-1" aria-hidden="true" />}
-                  data-testid="llm-refresh-rollback"
-                  title="Restore the built-in model list from before the last update"
+                  onClick={handleUpdate}
+                  loading={updating}
+                  loadingLabel="Updating…"
+                  iconStart={<i className="fas fa-cloud-arrow-down me-1" aria-hidden="true" />}
+                  data-testid="llm-refresh-update"
+                  title="Install the published built-in model list"
                 >
-                  Restore previous model list
+                  Updates available
                 </AppButton>
               )}
             </div>
