@@ -1238,14 +1238,15 @@ mod tests {
     /// Across surfaces, finished runs newer than a long run in flight push it
     /// past `limit`. Filtered to runs in flight, it is kept, including a run
     /// from another surface that only targets the one being checked. It starts
-    /// later than the other tests' runs in flight, which share the registry.
+    /// far in the future, so it stays newer than the other tests' runs in flight,
+    /// which share the registry.
     #[tokio::test]
     async fn an_in_flight_filter_across_surfaces_keeps_long_runs_and_experiments() {
         let source = fresh_surface();
         let target = fresh_surface();
-        let (experiment, _handle) = InFlight::targeting(&source, Some(&target), "2026-10-21T00:00:00Z");
+        let (experiment, _handle) = InFlight::targeting(&source, Some(&target), "2999-01-01T00:00:00Z");
         let newer: Vec<DriftRun> = (0..3)
-            .map(|n| stored_run(&format!("newer-{n}"), &target, "completed", "2026-11-01T00:00:00Z"))
+            .map(|n| stored_run(&format!("newer-{n}"), &target, "completed", "2999-02-01T00:00:00Z"))
             .collect();
         let (_dir, store) = run_store_with(&newer).await;
 
@@ -1288,6 +1289,42 @@ mod tests {
             .await
             .expect("failed runs");
         assert_eq!(ids(&failed), ["failed"]);
+    }
+
+    /// The in-flight filter skips the stored history, not the tenant check: a
+    /// scoped caller gets their own run in flight and never another tenant's,
+    /// with or without a surface id.
+    #[tokio::test]
+    async fn an_in_flight_filter_keeps_a_scoped_caller_to_their_own_runs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pipes = store_with_two_tenants(dir.path()).await;
+        let (context, scope) = tenant_scope();
+        let (mine, _mine) = InFlight::on("owned-mine-stream");
+        let (theirs, _theirs) = InFlight::on("owned-theirs-stream");
+        let (_runs_dir, store) = run_store_with(&[]).await;
+        let list = |surface_id: Option<&'static str>| {
+            let query = runs_query(surface_id, Some("pending,running"));
+            let (pipes, context, scope, store) = (&pipes, &context, &scope, &store);
+            async move { list_runs_in_scope(&query, store, Some(pipes), Some(context), Some(scope)).await }
+        };
+
+        for surface_id in [None, Some("owned-mine-stream")] {
+            let runs = list(surface_id)
+                .await
+                .expect("the caller's own runs");
+            assert!(ids(&runs).contains(&mine.0.as_str()), "{surface_id:?}: {:?}", ids(&runs));
+            assert!(!ids(&runs).contains(&theirs.0.as_str()), "{surface_id:?}: {:?}", ids(&runs));
+            assert!(
+                runs.iter()
+                    .all(|run| run.surface_id == "owned-mine-stream"),
+                "{surface_id:?}: no other surface's run may appear"
+            );
+        }
+
+        let refused = list(Some("owned-theirs-stream"))
+            .await
+            .expect_err("another tenant's surface");
+        assert_eq!(refused.0, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
