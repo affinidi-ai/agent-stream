@@ -143,6 +143,15 @@ changes:
         1024) now run at once; an event raised while all of them run is not delivered, logged
         once as a warning without its content, and counted in the new
         `agent_stream_integration_deliveries_dropped_total`. The request never waits.
+    - timestamp: '2026-12-01T16:00:00.000Z'
+      title: Report audit log rows that cannot be read instead of hiding them
+      description: >-
+        `GET /api/v1/audit` and `GET /api/v1/delegation-audit` left out an audit log row that
+        did not parse, such as one with neither `occurred_at` nor `timestamp`, without saying
+        so, so a corrupt or edited row vanished from every view. Both pages now carry
+        `unreadable_rows` with the number of such rows (absent when there are none), the read
+        logs one warning with the count and never the row, and the dashboard's Audit Log and
+        Credential Delegation Audit Log show a notice with it.
   changed:
     - timestamp: '2026-11-29T12:30:00.000Z'
       title: Export the span around each model call of a Surface request by default

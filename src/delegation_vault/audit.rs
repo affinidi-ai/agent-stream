@@ -593,6 +593,28 @@ pub struct AuditLogPage {
     /// each category holds regardless of which one is currently selected.
     #[serde(default)]
     pub category_counts: std::collections::BTreeMap<String, usize>,
+    /// Rows of the log read for this page that could not be parsed, such as a
+    /// row with neither `occurred_at` nor `timestamp`; left out of `events` and
+    /// answered only when there is at least one.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub unreadable_rows: usize,
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
+}
+
+/// The rows [`rows_newest_first`] read, and how many of them did not parse.
+struct AuditRows {
+    events: Vec<DelegationAuditEvent>,
+    unreadable: usize,
+}
+
+/// Rows that all parsed.
+impl From<Vec<DelegationAuditEvent>> for AuditRows {
+    fn from(events: Vec<DelegationAuditEvent>) -> Self {
+        Self { events, unreadable: 0 }
+    }
 }
 
 /// Return the stable category string for an audit action.
@@ -669,7 +691,15 @@ pub async fn read_audit_log(
         .await
         .unwrap_or_default();
 
-    Ok(filter_and_paginate(rows_newest_first(&content, opts.text), page, page_size, opts))
+    let rows = rows_newest_first(&content, opts.text);
+    if rows.unreadable > 0 {
+        warn!(
+            target: "credential_delegation",
+            unreadable_rows = rows.unreadable,
+            "Audit log rows that cannot be read were left out of the answer"
+        );
+    }
+    Ok(filter_and_paginate(rows, page, page_size, opts))
 }
 
 /// The rows of the audit log's `content` that parse, most recent first, keeping
@@ -677,10 +707,11 @@ pub async fn read_audit_log(
 fn rows_newest_first(
     content: &str,
     text: Option<&str>,
-) -> Vec<DelegationAuditEvent> {
+) -> AuditRows {
     let filter_lower = text.map(|f| f.to_lowercase());
 
-    content
+    let mut unreadable = 0;
+    let events = content
         .lines()
         .rev()
         .filter_map(|line| {
@@ -696,9 +727,14 @@ fn rows_newest_first(
             {
                 return None;
             }
-            serde_json::from_str::<DelegationAuditEvent>(line).ok()
+            let parsed = serde_json::from_str::<DelegationAuditEvent>(line).ok();
+            if parsed.is_none() {
+                unreadable += 1;
+            }
+            parsed
         })
-        .collect()
+        .collect();
+    AuditRows { events, unreadable }
 }
 
 /// Apply the [`AuditLogFilter`] (excluding the text filter, which is applied at
@@ -706,11 +742,12 @@ fn rows_newest_first(
 /// Extracted from [`read_audit_log`] so the filtering/pagination/tally logic is
 /// unit-testable without a live audit file.
 fn filter_and_paginate(
-    mut events: Vec<DelegationAuditEvent>,
+    rows: impl Into<AuditRows>,
     page: usize,
     page_size: usize,
     opts: AuditLogFilter<'_>,
 ) -> AuditLogPage {
+    let AuditRows { mut events, unreadable } = rows.into();
     // Drop policy-decision events up front so the count, pagination, and
     // category tally all reflect the same filtered set.
     if opts.exclude_vp_audit {
@@ -778,6 +815,7 @@ fn filter_and_paginate(
         page_size,
         total_pages,
         category_counts,
+        unreadable_rows: unreadable,
     }
 }
 
@@ -1170,6 +1208,13 @@ mod tests {
                 .is_none(),
             "{answered:?}"
         );
+        assert!(
+            serde_json::to_value(&page)
+                .unwrap()
+                .get("unreadable_rows")
+                .is_none(),
+            "a page whose rows all parse names no unreadable rows"
+        );
     }
 
     /// Reads `OLD_ROW`, then `unreadable`, then `NEW_ROW` and checks that the
@@ -1180,6 +1225,7 @@ mod tests {
         let page = filter_and_paginate(rows_newest_first(&content, None), 1, 50, AuditLogFilter::default());
 
         assert_eq!(page.total, 2, "the unreadable row is left out");
+        assert_eq!(serde_json::to_value(&page).unwrap()["unreadable_rows"], 1, "the unreadable row is counted");
         assert_eq!(
             page.category_counts
                 .get("token_injected"),

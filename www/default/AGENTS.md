@@ -344,6 +344,11 @@ and its sidebar entry need `llm_catalog.edit`.
 
 ## Monitoring pages
 
+- **Audit views**: the Audit Log page (`src/pages/AuditPage/`) and the Credential Delegation
+  Audit Log (`CredentialAuditTab.tsx`) show `UnreadableAuditRowsNotice`
+  (`components/shared/`, `audit-unreadable-rows` and `credential-audit-unreadable-rows`), a
+  `role="status"` warning with the page's `unreadable_rows`, only when the server reports
+  rows it could not read.
 - **Governance Records** (`src/pages/GovernanceRecordsPage/`, route `/governance`, sidebar
   under Monitoring, gated by `governance.view`): pick a recorded Surface by name, scan its
   signed records (cards show Surface name, description, id, and interaction time), inspect

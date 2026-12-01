@@ -6,6 +6,7 @@ import { formatDateTime, timeAgo } from '../../utils/stringUtils';
 import SearchInput from '../../components/shared/SearchInput';
 import { Badge } from '../../components/shared/Badge';
 import { EmptyState } from '../../components/shared/EmptyState';
+import { UnreadableAuditRowsNotice } from '../../components/shared/UnreadableAuditRowsNotice';
 
 interface AuditCallerContext {
   auth_method: string;
@@ -45,6 +46,7 @@ interface AuditLogPage {
   page: number;
   page_size: number;
   total_pages: number;
+  unreadable_rows?: number;
 }
 
 interface CredentialAuditTabProps {
@@ -679,6 +681,10 @@ const CredentialAuditTab: React.FC<CredentialAuditTabProps> = ({
             pipeline, such as when a token is injected or refreshed.
           </div>
         </div>
+        <UnreadableAuditRowsNotice
+          count={data?.unreadable_rows}
+          data-testid="credential-audit-unreadable-rows"
+        />
         {loading && !data ? (
           <div
             style={{

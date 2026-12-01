@@ -110,6 +110,8 @@ export interface AuditResponse {
   page: number;
   limit: number;
   category_counts?: Record<string, number>;
+  /** Rows the server could not read for this page; absent when every row was read. */
+  unreadable_rows?: number;
 }
 
 export interface WorkloadIntent {

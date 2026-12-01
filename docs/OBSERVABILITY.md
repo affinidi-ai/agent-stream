@@ -504,7 +504,11 @@ by an earlier release keeps its time as `timestamp` and has no `event_id`, and i
 that time as `occurred_at`. `GET /api/v1/audit` reads every category with `category`, `flow`,
 `scope` and `decision` filters; `GET /api/v1/delegation-audit` reads only credential-delegation
 records. Both answer every row with `occurred_at` and never `timestamp`, and both require
-`audit.view`. Each record written is also forwarded to Governance Audit
+`audit.view`. A row they read that does not parse, such as one with neither `occurred_at` nor
+`timestamp`, is left out of the page, its total and its category counts; the page then
+carries `unreadable_rows`, the number of such rows (absent when there are none), the read
+logs one warning with that count and never the row, and the dashboard's audit views show it.
+A row a text `filter` skips is never parsed, so it is not counted. Each record written is also forwarded to Governance Audit
 integrations (see [`INTEGRATIONS.md`](INTEGRATIONS.md#governance-audit-forwarding)).
 
 ## Usage telemetry
