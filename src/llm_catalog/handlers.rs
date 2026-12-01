@@ -58,7 +58,7 @@ async fn settle_update_notifications(
     let Some(store) = state.notifications.as_ref() else {
         return;
     };
-    match mark_update_notifications_read(store.as_ref(), &state.users, accepted_sequence).await {
+    match mark_update_notifications_read(store.as_ref(), accepted_sequence).await {
         Ok(marked) => info!(marked, accepted_sequence, "Model list update notifications marked read"),
         Err(e) => tracing::warn!(error = %e, "Model list update notifications could not be marked read"),
     }

@@ -425,12 +425,14 @@ impl LLMHandler {
         catalog: &crate::llm_catalog::LlmProviderCatalog,
     ) -> Result<(), String> {
         if let PipeType::LLM { provider, .. } = &pipe_config.pipe_type {
-            ensure_model_enabled(catalog, provider.provider_type(), provider.model_name())?;
+            ensure_model_enabled(catalog, provider.provider_type(), provider.model_name())
+                .map_err(|e| format!("primary model: {e}"))?;
         }
+        let mut targets = Vec::new();
         if let Some(judge) = &pipe_config.judge
             && judge.enabled
         {
-            ensure_model_enabled(catalog, &judge.llm.provider_type, &judge.llm.model)?;
+            targets.push(("Judge".to_string(), &judge.llm));
         }
         if let Some(jury) = &pipe_config.jury
             && jury.enabled
@@ -440,7 +442,7 @@ impl LLMHandler {
                 .iter()
                 .filter(|j| j.enabled)
             {
-                ensure_model_enabled(catalog, &juror.llm.provider_type, &juror.llm.model)?;
+                targets.push((format!("juror '{}'", juror.name), &juror.llm));
             }
         }
         if let Some(decider) = &pipe_config.decider
@@ -450,16 +452,16 @@ impl LLMHandler {
             if decider.strategy == DeciderStrategy::Route
                 && let Some(llm) = &decider.llm
             {
-                ensure_model_enabled(catalog, &llm.provider_type, &llm.model)?;
+                targets.push(("Decider router".to_string(), llm));
             }
             for candidate in &decider.candidates {
-                ensure_model_enabled(catalog, &candidate.llm.provider_type, &candidate.llm.model)?;
+                targets.push((format!("Decider candidate '{}'", candidate.id), &candidate.llm));
             }
             if decider.strategy == DeciderStrategy::Mirror
                 && decider.mirror.mode == MirrorMode::Merge
                 && let Some(merger) = &decider.mirror.merger
             {
-                ensure_model_enabled(catalog, &merger.provider_type, &merger.model)?;
+                targets.push(("Mirror merger".to_string(), merger));
             }
         }
         let failover = pipe_config
@@ -477,6 +479,7 @@ impl LLMHandler {
         let routing = pipe_config
             .routing_rules
             .iter()
+            .filter(|_| pipe_config.routing_enabled)
             .enumerate()
             .filter(|(_, rule)| {
                 rule.target
@@ -489,7 +492,9 @@ impl LLMHandler {
                     .as_ref()
                     .map(|llm| (format!("routing rule {}", idx + 1), llm))
             });
-        for (label, llm) in failover
+        for (label, llm) in targets
+            .into_iter()
+            .chain(failover)
             .chain(load_balancing)
             .chain(routing)
         {
@@ -669,6 +674,7 @@ mod tests {
     fn rejects_disabled_primary_model() {
         let catalog = temp_catalog("primary_off", json!([{ "value": "off", "enabled": false }]));
         let err = LLMHandler::reject_disabled_models(&llm_pipe("off"), &catalog).unwrap_err();
+        assert!(err.starts_with("primary model: "), "the error must name the target, got: {err}");
         assert!(err.contains("off"), "unexpected message: {err}");
         assert!(err.contains("disabled"), "unexpected message: {err}");
     }
@@ -1370,6 +1376,7 @@ mod tests {
                 (
                     "routing rule 1",
                     Box::new(|p| {
+                        p.routing_enabled = true;
                         p.routing_rules = vec![
                             serde_json::from_value(json!({
                                 "match": { "kind": "header", "name": "x-route", "equals": "acme" },
@@ -1382,6 +1389,7 @@ mod tests {
                 (
                     "routing rule 1",
                     Box::new(|p| {
+                        p.routing_enabled = true;
                         p.routing_rules = vec![
                             serde_json::from_value(json!({
                                 "match": { "kind": "header", "name": "x-route", "equals": "acme" },
@@ -1394,6 +1402,7 @@ mod tests {
                 (
                     "routing rule 1",
                     Box::new(|p| {
+                        p.routing_enabled = true;
                         p.routing_rules = vec![
                             serde_json::from_value(json!({
                                 "match": { "kind": "header", "name": "x-route", "equals": "acme" },
@@ -1404,7 +1413,7 @@ mod tests {
                     }),
                 ),
                 (
-                    "variant 'strict': Model",
+                    "variant 'strict': primary model",
                     Box::new(|p| {
                         p.variants = vec![enabled_variant(crate::pipes::pipe_variants::PipeVariantOverrides {
                             pipe_type: Some(acme_primary(model)),
@@ -1413,7 +1422,7 @@ mod tests {
                     }),
                 ),
                 (
-                    "variant 'strict': Model",
+                    "variant 'strict': Judge",
                     Box::new(|p| {
                         p.variants = vec![enabled_variant(crate::pipes::pipe_variants::PipeVariantOverrides {
                             judge: Some(serde_json::from_value(json!({ "enabled": true, "llm": target })).unwrap()),
@@ -1444,6 +1453,19 @@ mod tests {
                         serde_json::from_value(json!({
                             "match": { "kind": "header", "name": "x-route", "equals": "acme" },
                             "target": { "variant": "strict", "llm": target }
+                        }))
+                        .unwrap(),
+                    ]
+                }),
+            ),
+            (
+                "routing rule while the Router is off",
+                Box::new(|p| {
+                    p.routing_enabled = false;
+                    p.routing_rules = vec![
+                        serde_json::from_value(json!({
+                            "match": { "kind": "header", "name": "x-route", "equals": "acme" },
+                            "target": { "llm": target }
                         }))
                         .unwrap(),
                     ]
@@ -1486,6 +1508,7 @@ mod tests {
             .unwrap(),
         );
         let err = LLMHandler::reject_disabled_models(&pipe, &catalog).unwrap_err();
+        assert!(err.starts_with("Judge: "), "the error must name the target, got: {err}");
         assert!(err.contains("off"), "unexpected message: {err}");
     }
 
@@ -1531,6 +1554,7 @@ mod tests {
             .unwrap(),
         );
         let err = LLMHandler::reject_disabled_models(&pipe, &catalog).unwrap_err();
+        assert!(err.starts_with("juror 'J': "), "the error must name the target, got: {err}");
         assert!(err.contains("off"), "unexpected message: {err}");
     }
 
@@ -1580,6 +1604,7 @@ mod tests {
             .unwrap(),
         );
         let err = LLMHandler::reject_disabled_models(&pipe, &catalog).unwrap_err();
+        assert!(err.starts_with("Decider candidate 'a': "), "the error must name the target, got: {err}");
         assert!(err.contains("off"), "unexpected message: {err}");
     }
 

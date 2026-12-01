@@ -369,6 +369,15 @@ right, `min(720px, 100vw)` wide) built from `GET /llm-providers/refresh/review`:
 
 Review types and helpers live in `src/pages/LlmProvidersPage/updateReview.ts`.
 
+The provider page (`/llm-providers/:enumValue`, `EditLlmProviderPage`) is read-only, except
+for a provider a model list install added that no one has enabled yet (`added_by_refresh`
+and not `enabled`). It then shows a warning (`edit-llm-provider-approval`) with **Enable
+provider and models** (`edit-llm-provider-approve-button`). That button sends
+`PUT /llm-providers/{enum_value}` with the stored provider, `enabled: true` and every model
+switched on, then shows the saved provider. An error stays in the warning
+(`edit-llm-provider-approve-error`). The helpers `awaitsApproval` and `approvedProvider` are in
+`src/pages/EditLlmProviderPage/helpers.ts`.
+
 Every model picker goes through `src/utils/modelVisibility.ts`: `selectableModels` hides
 disabled and `retired` models except the current selection, `firstEnabledModelValue` and
 `isModelSelectable` never default to a retired model, and option text comes from

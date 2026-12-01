@@ -184,11 +184,13 @@ directly. The manifest names the catalog's URL, SHA-256 and size.
    "llm_catalog": { "refresh_url": "https://models.example.com/llm/current.json" }
    ```
 
-4. On the appliance's **Models** page, click **Refresh Builtin Models**. The
-   backend downloads the manifest, checks it, downloads the catalog, verifies
-   its size and SHA-256, re-validates it against the same schema, and merges it
-   into the built-in catalog, keeping the previous file as `llm.json.bak`. (The
-   button is hidden when `refresh_url` is unset.) The full rules are in
+4. Once the appliance's daily check finds the new manifest, model catalog
+   editors get a model list notification. On the appliance's **Models** page,
+   click **Update available**, review the drawer, then click **Install model
+   list**. The backend downloads the manifest, checks it, downloads the catalog,
+   verifies its size and SHA-256, re-validates it against the same schema, and
+   merges it into the built-in catalog, keeping the previous file as
+   `llm.json.bak`. The full rules are in
    [`docs/PROVIDERS_AND_CREDENTIALS.md`](../../docs/PROVIDERS_AND_CREDENTIALS.md#refreshing-the-built-in-catalog).
 
 ---

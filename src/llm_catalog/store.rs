@@ -1187,7 +1187,8 @@ pub(crate) fn write_file_atomically(
         .unwrap_or_default();
     name.push(".tmp");
     let temporary = path.with_file_name(name);
-    let written = std::fs::File::create(&temporary)
+    let _ = std::fs::remove_file(&temporary);
+    let written = create_owner_only(&temporary)
         .and_then(|mut file| {
             file.write_all(contents)?;
             file.sync_all()
@@ -1207,6 +1208,27 @@ pub(crate) fn write_file_atomically(
             format!("{} was replaced but its directory could not be synced to disk: {e}", path.display()),
         )
     })
+}
+
+/// Create a new file only its owner can read or write. The refresh record it
+/// replaces can hold a signed catalog URL, so the default umask is not enough.
+#[cfg(unix)]
+fn create_owner_only(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn create_owner_only(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
 }
 
 /// Flush `directory`'s entries to disk, so a rename into it survives a crash.
@@ -3150,6 +3172,33 @@ mod tests {
                 .join("occupied.tmp")
                 .exists()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_file_atomically_leaves_the_file_readable_by_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory
+            .path()
+            .join("record.json");
+        std::fs::write(&path, b"old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let stale = directory
+            .path()
+            .join("record.json.tmp");
+        std::fs::write(&stale, b"stale").unwrap();
+        std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o666)).unwrap();
+
+        write_file_atomically(&path, b"new").unwrap();
+
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        let mode = std::fs::metadata(&path)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[cfg(unix)]

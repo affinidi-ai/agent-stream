@@ -130,7 +130,7 @@ capabilities, parameters and request profile. The catalog feeds:
 | `llm.json` in `[storage_paths] llm_configuration` | The built-in catalog. Seeded once from `config_files.llm` (the example is [`config/examples/llm.example.json`](../config/examples/llm.example.json)); the storage copy is authoritative and never overwritten by the seed. |
 | `custom_llm.json` beside it | Operator-defined providers, merged after the built-in ones. Never seeded. |
 | `llm.json.bak` beside it | The built-in catalog before the last refresh. Written by a refresh, restored by a rollback. |
-| `llm_catalog_refresh.json` beside it | The refresh record: the accepted publication, its `ETag`, every `version_id` seen and the SHA-256 of the installed `llm.json`. Removing it resets rollback protection; see [Refreshing the built-in catalog](#refreshing-the-built-in-catalog). |
+| `llm_catalog_refresh.json` beside it | The refresh record: the accepted publication, its `ETag`, every `version_id` seen and the SHA-256 of the installed `llm.json`. It can hold a signed catalog URL, so each write leaves it, and `llm.json`, readable and writable by the appliance's user only (mode `0600`). Removing it resets rollback protection; see [Refreshing the built-in catalog](#refreshing-the-built-in-catalog). |
 
 `LlmProviderCatalog` reads both from disk through a cache keyed on the two
 files' modification times, so a manual edit or a catalog write takes effect on
@@ -389,13 +389,17 @@ the only way to run a refresh.
        every target that can receive traffic: the primary model, an enabled
        Judge, juror, Decider router, candidate or merger, every failover or
        load-balancing target whether or not that block is turned on (a
-       request can still route to one), and an inline routing target,
-       including one whose rule names a blank Variant, on the base and on
+       request can still route to one), and, while the Router is on, an
+       inline routing target, including one whose rule names a blank
+       Variant, on the base and on
        each enabled Variant. Saving the provider
        with `enabled: true` approves it and clears the marker; from then on an
        unlisted model is allowed as for any other provider, and each listed
        model still needs its own `enabled` switch. The server sets the marker,
-       never the request body. One that lists no models is refused.
+       never the request body. In the dashboard, the provider's page shows
+       **Enable provider and models** while it awaits approval; it saves the
+       provider with `enabled: true` and every listed model switched on. One
+       that lists no models is refused.
      - A provider only in the download whose `enum_value` matches any entry
        of `custom_llm.json` (ignoring case, valid or not) is skipped with a
        warning and named in `skipped`. While `custom_llm.json` exists but

@@ -6,6 +6,8 @@
 //! notification carries only its version (trimmed, without control characters
 //! and capped), publication sequence and publication time.
 
+use std::collections::HashSet;
+
 use anyhow::Result;
 use serde_json::json;
 
@@ -98,14 +100,16 @@ pub(crate) async fn ensure_update_notifications(
     rbac: &RbacConfig,
     pending: &CatalogManifest,
 ) -> Result<usize> {
+    let notified: HashSet<String> = store
+        .list_all(false)
+        .await?
+        .into_iter()
+        .filter(|notification| update_sequence(notification) == Some(pending.publication_sequence))
+        .map(|notification| notification.user_id)
+        .collect();
     let mut created = 0;
     for user_id in catalog_editors(users, rbac).await? {
-        let notified = store
-            .list_for_user(&user_id, false)
-            .await?
-            .iter()
-            .any(|notification| update_sequence(notification) == Some(pending.publication_sequence));
-        if !notified {
+        if !notified.contains(&user_id) {
             store
                 .create(&update_notification(&user_id, pending))
                 .await?;
@@ -119,25 +123,19 @@ pub(crate) async fn ensure_update_notifications(
 /// `accepted_sequence`, for every user. Returns how many were marked.
 pub(crate) async fn mark_update_notifications_read(
     store: &dyn NotificationStore,
-    users: &PasskeyStorage,
     accepted_sequence: u64,
 ) -> Result<usize> {
     let mut marked = 0;
-    for user_id in users.list_users().await? {
-        for mut notification in store
-            .list_for_user(&user_id, false)
-            .await?
-        {
-            let stale = notification.status == NotificationStatus::New
-                && update_sequence(&notification).is_some_and(|sequence| sequence <= accepted_sequence);
-            if stale {
-                notification.status = NotificationStatus::Read;
-                notification.updated_at = chrono::Utc::now();
-                store
-                    .update(&notification)
-                    .await?;
-                marked += 1;
-            }
+    for mut notification in store.list_all(false).await? {
+        let stale = notification.status == NotificationStatus::New
+            && update_sequence(&notification).is_some_and(|sequence| sequence <= accepted_sequence);
+        if stale {
+            notification.status = NotificationStatus::Read;
+            notification.updated_at = chrono::Utc::now();
+            store
+                .update(&notification)
+                .await?;
+            marked += 1;
         }
     }
     Ok(marked)
@@ -431,7 +429,7 @@ pub(super) mod tests {
             .await
             .unwrap();
 
-        let marked = mark_update_notifications_read(&f.store, &f.users, 2)
+        let marked = mark_update_notifications_read(&f.store, 2)
             .await
             .unwrap();
         assert_eq!(marked, 2);
@@ -449,7 +447,7 @@ pub(super) mod tests {
         );
 
         assert_eq!(
-            mark_update_notifications_read(&f.store, &f.users, 3)
+            mark_update_notifications_read(&f.store, 3)
                 .await
                 .unwrap(),
             1

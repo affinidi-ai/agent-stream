@@ -456,14 +456,38 @@ impl CatalogRefresher {
         state.etag = etag;
         state.rolled_back = false;
         state.installed_sha256 = Some(refresh.sha256.clone());
-        if let Err(failure) = save_state(&state_path, &state) {
-            tracing::warn!(
-                error = %failure.message,
-                "Built-in LLM catalog refresh installed the publication but could not complete its record; the next refresh installs it again"
-            );
-        }
+        complete_record(catalog, &state_path, &state).await?;
         Ok(RefreshOutcome::Updated { manifest: candidate, refresh })
     }
+}
+
+/// Save the record of a publication `llm.json` now holds. When it cannot be
+/// saved, restore the previous catalog from `llm.json.bak` and fail: the
+/// pending record on disk, marked rolled back, then matches what is installed,
+/// and the next refresh installs the publication again with the right backup.
+async fn complete_record(
+    catalog: &LlmProviderCatalog,
+    state_path: &Path,
+    state: &RefreshState,
+) -> Result<(), RefreshFailure> {
+    let Err(failure) = save_state(state_path, state) else {
+        return Ok(());
+    };
+    match catalog
+        .rollback_builtin()
+        .await
+    {
+        Ok(_) => tracing::error!(
+            error = %failure.message,
+            "Built-in LLM catalog refresh could not complete its record; the previous catalog was restored"
+        ),
+        Err(e) => tracing::error!(
+            error = %failure.message,
+            restore_error = %e,
+            "Built-in LLM catalog refresh could not complete its record or restore the previous catalog"
+        ),
+    }
+    Err(failure)
 }
 
 /// Restore `llm.json.bak` and mark the accepted publication rolled back,
@@ -1392,6 +1416,77 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(models(&catalog), vec!["gpt-4o"]);
+    }
+
+    #[tokio::test]
+    async fn a_record_that_cannot_be_completed_restores_the_previous_catalog() {
+        let source = Source::start().await;
+        let _allowed = source.allow();
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = store(&directory);
+        let refresher = refresher(&source);
+        source.publish(1, "1.0.3", &catalog_with("gpt-5"), |_| {});
+        refresher
+            .refresh(&catalog)
+            .await
+            .unwrap();
+        let path = catalog.refresh_state_path();
+        let mut pending = load_state(&path).unwrap();
+        pending.rolled_back = true;
+        save_state(&path, &pending).unwrap();
+        let mut completed = pending.clone();
+        completed.rolled_back = false;
+        let blocked = block_record_writes(&catalog);
+
+        let failure = complete_record(&catalog, &path, &completed)
+            .await
+            .unwrap_err();
+        assert_eq!(failure.kind, RefreshFailureKind::Storage, "{}", failure.message);
+        assert_eq!(models(&catalog), vec!["gpt-4o"]);
+        assert!(
+            load_state(&path)
+                .unwrap()
+                .rolled_back
+        );
+
+        std::fs::remove_dir(&blocked).unwrap();
+        let again = refresher
+            .refresh(&catalog)
+            .await
+            .unwrap();
+        assert!(matches!(again, RefreshOutcome::Updated { ref manifest, .. } if manifest.publication_sequence == 1));
+        assert_eq!(models(&catalog), vec!["gpt-5"]);
+        rollback_catalog(&catalog)
+            .await
+            .unwrap();
+        assert_eq!(models(&catalog), vec!["gpt-4o"], "the backup is the catalog from before the publication");
+    }
+
+    #[tokio::test]
+    async fn a_record_that_completes_keeps_the_installed_catalog() {
+        let source = Source::start().await;
+        let _allowed = source.allow();
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = store(&directory);
+        let refresher = refresher(&source);
+        source.publish(1, "1.0.3", &catalog_with("gpt-5"), |_| {});
+        refresher
+            .refresh(&catalog)
+            .await
+            .unwrap();
+        let path = catalog.refresh_state_path();
+        let state = load_state(&path).unwrap();
+
+        complete_record(&catalog, &path, &state)
+            .await
+            .unwrap();
+        assert_eq!(models(&catalog), vec!["gpt-5"]);
+        assert!(
+            directory
+                .path()
+                .join("llm.json.bak")
+                .exists()
+        );
     }
 
     #[tokio::test]

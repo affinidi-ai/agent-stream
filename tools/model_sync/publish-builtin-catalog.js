@@ -4,7 +4,7 @@
  * Publish / re-generate the built-in LLM provider catalog (`llm.json`).
  *
  * Affinidi runs this periodically to produce the master catalog that appliances
- * pull via the dashboard "Refresh Builtin Models" action. It validates the
+ * install from the dashboard's "Update available" drawer. It validates the
  * source catalog against the same contract the appliance enforces
  * (`config/schemas/llm_catalog.schema.json`) plus the semantic rules a JSON
  * schema can't express (unique provider ids), so a broken catalog is caught

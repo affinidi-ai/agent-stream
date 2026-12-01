@@ -127,6 +127,12 @@ changes:
         tools/model_sync/publish-builtin-catalog.js writes a changelog of added, deprecated and retired
         models with every manifest, and with --previous refuses a deprecation with less than 30 days'
         notice or a model retired without an earlier deprecation.
+    - timestamp: '2026-12-01T21:00:00.000Z'
+      title: Enable a provider a model list added from its dashboard page
+      description: >-
+        A provider that a model list install added stays off until someone enables it. Its page
+        on the Models tab shows Enable provider and models, which switches on the provider and
+        each of its models.
   changed:
     - timestamp: '2026-12-01T10:15:00.000Z'
       title: Keep models discovery no longer lists and check catalogs stay additive
@@ -160,7 +166,8 @@ changes:
         when its size and SHA-256 match and the publication is newer than the accepted one, not changed
         under the same sequence, not reusing a version_id and not more than 1,000,000 past the accepted
         sequence. The accepted publication and the SHA-256 of the installed llm.json are kept in
-        llm_catalog_refresh.json; the same publication reports unchanged, and is installed again after a
+        llm_catalog_refresh.json, which, like llm.json, only the appliance's user can read, since it
+        can hold a signed catalog URL; the same publication reports unchanged, and is installed again after a
         rollback or when llm.json no longer matches. A not-modified answer to a request that sent no
         ETag is refused. If the record cannot be saved, nothing changes.
     - timestamp: '2026-11-19T14:00:00.000Z'
@@ -173,6 +180,12 @@ changes:
         longer include the manifest or catalog URL or the address a source host resolves to, and a
         storage failure on any LLM provider route returns a fixed message and logs the file path.
   fixed:
+    - timestamp: '2026-12-01T21:10:00.000Z'
+      title: Stop logging every stored notification when one user's list is read
+      description: >-
+        Reading a user's notifications logged one INFO line per stored notification of every user,
+        with its user ID, so the log grew with users times notifications. It now logs nothing per
+        notification.
     - timestamp: '2026-11-19T16:00:00.000Z'
       title: Keep the built-in LLM catalog readable through a refresh or a crash
       description: >-
@@ -228,8 +241,9 @@ changes:
         and inline routing targets and on each enabled Variant, not only on the primary model, Judge,
         Jury and Decider, so a disabled model can no longer be saved as a backup target. Failover and
         load-balancing targets are checked even when that block is turned off, since per-request
-        routing can still select them, and a routing rule with a blank Variant is checked as the
-        inline target it routes to.
+        routing can still select them. While the Router is on, a routing rule with a blank Variant
+        is checked as the inline target it routes to. Each refusal names the target that uses the
+        model, such as primary model, Judge, juror, Decider candidate or failover target.
   breaking:
     - timestamp: '2026-11-19T05:41:50.000Z'
       title: Point llm_catalog.refresh_url at a catalog manifest, not a catalog file
