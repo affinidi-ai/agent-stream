@@ -512,6 +512,17 @@ mod tests {
         }
     }
 
+    fn test_password() -> String {
+        format!(
+            "kafka-password-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system time before UNIX_EPOCH")
+                .as_nanos()
+        )
+    }
+
     fn scram(password: &str) -> Value {
         json!({
             "brokers": "93.184.216.34:9092",
@@ -591,13 +602,14 @@ mod tests {
             assert_eq!(check_saved_settings(&literal), Err(KafkaSettingsError::LiteralSaslPassword), "{template}");
         }
 
+        let password = test_password();
         let store: Arc<dyn crate::secrets::SecretsStore> =
-            Arc::new(MemorySecretsStore::with(vec![secret("id-kafka", "kafka-password", PASSWORD, None)]));
+            Arc::new(MemorySecretsStore::with(vec![secret("id-kafka", "kafka-password", &password, None)]));
         let mut resolved = saved.clone();
         resolve_secret_references(&mut resolved, None, Some(store))
             .await
             .expect("the reference resolves");
-        assert_eq!(built(&resolved).get("sasl.password"), Some(PASSWORD));
+        assert_eq!(built(&resolved).get("sasl.password"), Some(password.as_str()));
 
         for unsent in [unreferenced, json!({ "auth_type": "sasl", "sasl_username": "svc" })] {
             assert_eq!(
@@ -728,14 +740,7 @@ mod tests {
     async fn the_kafka_password_is_never_logged_or_returned() {
         use crate::observability::log_capture::capture_logs;
 
-        let password = format!(
-            "kafka-password-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("system time before UNIX_EPOCH")
-                .as_nanos()
-        );
+        let password = test_password();
 
         assert!(!format!("{:?}", built(&scram(&password))).contains(&password));
 
@@ -759,11 +764,11 @@ mod tests {
             .await;
             for error in [tested.map(drop).unwrap_err(), delivered.unwrap_err()] {
                 let shown = format!("{error:#} {error:?}");
-                assert!(!shown.contains(PASSWORD), "{shown}");
+                assert!(!shown.contains(&password), "{shown}");
                 assert_eq!(error.downcast_ref::<KafkaSettingsError>(), Some(&refusal), "{shown}");
             }
             assert!(logs.contains("93.184.216.34:9092"), "the capture saw the sends: {logs}");
-            assert!(!logs.contains(PASSWORD), "{logs}");
+            assert!(!logs.contains(&password), "{logs}");
         }
     }
 }
