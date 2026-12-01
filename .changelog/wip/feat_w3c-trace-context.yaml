@@ -186,6 +186,13 @@ changes:
         appliance's own network. A cloud metadata address is refused even when listed. The
         list is read once, so a holder of `integrations.edit` cannot widen it.
   fixed:
+    - timestamp: '2026-12-01T17:00:00.000Z'
+      title: Cap the request fields a policy decision writes to the audit log
+      description: >-
+        A policy-decision audit row stored the request's method, path, caller principal and
+        deny reason as given, so a caller could make every row as long as the request allowed
+        and fill the audit log and its integrations. The method is now kept to 16 characters
+        and the others to 2048; a longer value is cut on a character boundary and ends with `…`.
     - timestamp: '2026-12-01T16:30:00.000Z'
       title: Warn when audit events are dropped because the audit logger is not running
       description: >-

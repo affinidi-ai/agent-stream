@@ -499,7 +499,10 @@ The audit log is `{log_directory}/delegation-audit.jsonl`, or
 credential-delegation events, audit-configuration changes, and, when
 `logging.audit_identity_binding_vp` is `true`, a `vp_injected` row for each identity-binding
 VP injection. Each row carries `event_id`, a random UUID minted when the row is created, and
-`occurred_at`, the time it was created, in RFC 3339. Rows are never rewritten: a row written
+`occurred_at`, the time it was created, in RFC 3339. A policy decision keeps at most 16
+characters of the request's `http_method` and 2048 of its `http_path`, `caller_principal`
+and `deny_reason`; a longer value is cut on a character boundary and ends with `…`. Rows are
+never rewritten: a row written
 by an earlier release keeps its time as `timestamp` and has no `event_id`, and is read with
 that time as `occurred_at`. `GET /api/v1/audit` reads every category with `category`, `flow`,
 `scope` and `decision` filters; `GET /api/v1/delegation-audit` reads only credential-delegation

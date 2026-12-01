@@ -842,6 +842,32 @@ fn filter_and_paginate(
     }
 }
 
+/// The most characters a policy decision keeps of the request's HTTP method.
+const HTTP_METHOD_MAX_CHARS: usize = 16;
+/// The most characters a policy decision keeps of the request path, the caller
+/// principal and the deny reason, all of which the caller can make long.
+const REQUEST_FIELD_MAX_CHARS: usize = 2048;
+
+/// `value` when it is not empty, cut on a character boundary to at most `max`
+/// characters; a cut value ends with `…`, counted in `max`.
+fn capped(
+    value: Option<&str>,
+    max: usize,
+) -> Option<String> {
+    value
+        .filter(|value| !value.is_empty())
+        .map(|value| match value.char_indices().nth(max) {
+            None => value.to_string(),
+            Some(_) => {
+                let kept: String = value
+                    .chars()
+                    .take(max.saturating_sub(1))
+                    .collect();
+                format!("{kept}…")
+            }
+        })
+}
+
 /// Emit a policy-decision audit event. Called from
 /// [`crate::observability::policy_audit::record_policy_decision`] only when
 /// policy-decision recording is enabled. Stores only redacted structured
@@ -886,9 +912,7 @@ pub fn audit_policy_decision(
                 .filter(|h| !h.is_empty())
                 .map(str::to_string),
             decision: decision.to_string(),
-            deny_reason: deny_reason
-                .filter(|r| !r.is_empty())
-                .map(str::to_string),
+            deny_reason: capped(deny_reason, REQUEST_FIELD_MAX_CHARS),
             surface_id: surface_id
                 .filter(|s| !s.is_empty())
                 .map(str::to_string),
@@ -901,16 +925,10 @@ pub fn audit_policy_decision(
             caller_auth_method: caller_auth_method
                 .filter(|m| !m.is_empty())
                 .map(str::to_string),
-            caller_principal: caller_principal
-                .filter(|p| !p.is_empty())
-                .map(str::to_string),
+            caller_principal: capped(caller_principal, REQUEST_FIELD_MAX_CHARS),
             workload_binding_present,
-            http_method: http_method
-                .filter(|m| !m.is_empty())
-                .map(str::to_string),
-            http_path: http_path
-                .filter(|p| !p.is_empty())
-                .map(str::to_string),
+            http_method: capped(http_method, HTTP_METHOD_MAX_CHARS),
+            http_path: capped(http_path, REQUEST_FIELD_MAX_CHARS),
         },
         agent_did: None,
         agent_identity_did: None,
@@ -1730,6 +1748,56 @@ mod tests {
         assert_eq!(decision["policy_name"], "Block unknown callers");
         assert_eq!(decision["caller_principal"], "billing-bot");
         assert_eq!(decision["caller_auth_method"], "api_key");
+    }
+
+    #[tokio::test]
+    async fn a_policy_decision_caps_what_the_caller_can_make_long() {
+        let queue = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let long_method = "X".repeat(100);
+        let long_path = format!("/{}", "é".repeat(3000));
+        let long_text = "a".repeat(5000);
+
+        AUDIT_DEFER_QUEUE
+            .scope(queue.clone(), async {
+                audit_policy_decision(
+                    "pipe",
+                    "deny",
+                    "data.llm.policy.allow",
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(&long_text),
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(&long_text),
+                    false,
+                    Some(&long_method),
+                    Some(&long_path),
+                    None,
+                    "access_point",
+                );
+            })
+            .await;
+
+        let events = queue.lock().unwrap();
+        let json = serde_json::to_value(&events[0]).unwrap();
+        let decision = &json["event"]["policy_decision"];
+        let field = |name: &str| {
+            decision[name]
+                .as_str()
+                .unwrap_or_else(|| panic!("{name} is recorded: {decision}"))
+                .to_string()
+        };
+        for (name, max) in [("http_method", 16), ("http_path", 2048), ("caller_principal", 2048), ("deny_reason", 2048)]
+        {
+            let value = field(name);
+            assert_eq!(value.chars().count(), max, "{name}");
+            assert!(value.ends_with('…'), "{name} ends with an ellipsis");
+        }
+        assert!(field("http_path").starts_with("/é"), "the path is cut on a character boundary");
     }
 
     #[tokio::test]
