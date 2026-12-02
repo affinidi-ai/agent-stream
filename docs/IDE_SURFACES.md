@@ -434,7 +434,12 @@ Authorization: Bearer {sign-in token}
 
 - The key is returned once, with `Cache-Control: no-store`. It is stored hashed, as every
   managed API key is, and listed with the IDE Surface's API keys with the developer as its
-  `client_id` and `ide_sign_in` as its issuer method.
+  `client_id` and `ide_sign_in` as its issuer method. The dashboard's API key lists mark it
+  **Personal**, show when it expires, and show it as **Expired** once that time passes.
+- A personal key cannot be rotated: rotating it would hand its new secret to whoever rotated
+  it and stop it naming the developer, so `POST /api/v1/api-keys/{agent_id}/{key_id}/rotate`
+  refuses it with 400 and the dashboard offers no Rotate for it. The developer gets a new key
+  by signing in again.
 - `header` names the header to send it in. `projects` lists the developer's Teams by name
   when [project attribution](#project-attribution) is on.
 - Each new key removes the developer's older keys except the newest that is still valid, so

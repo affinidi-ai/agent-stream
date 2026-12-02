@@ -42,6 +42,12 @@ impl ApiKeyIssuer {
             method: method.to_string(),
         }
     }
+
+    /// Whether this issued a personal key: one an IDE Surface issued to a
+    /// developer who signed in.
+    pub fn is_personal_key(&self) -> bool {
+        self.method == PERSONAL_KEY_METHOD
+    }
 }
 
 /// Full API key record stored in backend.
@@ -155,7 +161,7 @@ pub struct ApiKeyMeta {
 impl ApiKeyMeta {
     /// Whether an IDE Surface issued this key to a developer who signed in.
     pub fn is_personal_key(&self) -> bool {
-        self.issuer.method == PERSONAL_KEY_METHOD
+        self.issuer.is_personal_key()
     }
 
     /// The name this key authenticates its caller as: the identity a personal
