@@ -1,0 +1,17 @@
+branch: fix/curve25519-dalek-audit
+changes:
+  added: []
+  changed: []
+  fixed: []
+  removed: []
+  security:
+    - timestamp: '2026-11-30T14:00:00.000Z'
+      title: Update curve25519-dalek 5 to 5.1.0 for RUSTSEC-2026-0620
+      description: >-
+        Versions up to and including 1.0.2 resolve curve25519-dalek 5.0.0 and 4.1.3, which
+        have an arithmetic bug in the AVX-512 scalar multiplication backend
+        (RUSTSEC-2026-0620). The lockfile now pins 5.1.0 for the 5.x copy. The 4.1.3 copy
+        comes through ed25519-dalek 2.2.0 and has no fixed release in its line, so the
+        advisory stays ignored in the audit configuration with the reason recorded there; no
+        build of this project selects the AVX-512 backend.
+  breaking: []
