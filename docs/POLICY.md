@@ -537,7 +537,7 @@ permissions default to `administrator`.
 | `GET /v1/policy-definitions` | `policies.view` | List definitions |
 | `POST /v1/policy-definitions` | `policies.edit` | Create; answers with the stored definition, with its `created_at`, `version` and `content_hash` |
 | `GET /v1/policy-definitions/{policy_id}` | `policies.view` | Read the current version |
-| `PUT /v1/policy-definitions/{policy_id}` | `policies.edit` | Append a version or change metadata; answers with the stored definition, with its new `version` and `content_hash` |
+| `PUT /v1/policy-definitions/{policy_id}` | `policies.edit` | Append a version or change metadata; answers with the stored definition, with its current `version` and `content_hash` (a new version when the Rego changed) |
 | `DELETE /v1/policy-definitions/{policy_id}` | `policies.delete` | Delete |
 | `GET /v1/policy-definitions/{policy_id}/versions` | `policies.view` | Version history, newest first, with author, time, hash, and note |
 | `POST /v1/policy-definitions/{policy_id}/simulate` | `policies.view` | Dry run |

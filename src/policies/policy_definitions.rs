@@ -451,10 +451,12 @@ impl FileSystemPolicyDefinitionStore {
     }
 
     /// Save a policy, recording the authoring principal and an optional change
-    /// note on any newly appended version. Returns the definition as saved,
-    /// with its `created_at`, `version` and `content_hash`, taken from the
-    /// document this call wrote rather than read back, so a concurrent write
-    /// to the same id can't put another caller's definition in the answer.
+    /// note on any newly appended version. A `version` or `content_hash` in
+    /// `policy`, such as one sent back from a `GET`, is ignored: the store
+    /// sets both. Returns the definition as saved, with its `created_at`,
+    /// `version` and `content_hash`, taken from the document this call wrote
+    /// rather than read back, so a concurrent write to the same id can't put
+    /// another caller's definition in the answer.
     pub async fn save_authored(
         &self,
         policy: PolicyDefinition,
