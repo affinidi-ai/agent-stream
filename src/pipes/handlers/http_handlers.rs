@@ -2503,9 +2503,6 @@ async fn handle_chat_completions_inner(
                 .into_response();
         }
     };
-    if let Err(retired) = crate::pipes::model_lifecycle::check_request_models(&resolved_pipe) {
-        return crate::pipes::model_lifecycle::retired_model_response(&retired);
-    }
 
     // The caller's own key or token goes only to the surface's default
     // upstream. A routing rule's inline target, and a variant (a canary split,
@@ -2712,6 +2709,10 @@ async fn handle_chat_completions_inner(
         {
             return denied;
         }
+    }
+
+    if let Err(retired) = crate::pipes::model_lifecycle::check_request_models(&resolved_pipe) {
+        return crate::pipes::model_lifecycle::retired_model_response(&retired);
     }
 
     // ── Team quota gate ──────────────────────────────────────────────────────

@@ -20,6 +20,7 @@ use crate::auth_manager::pat::PatResourceScope;
 use crate::identity::state::IdentityApiState;
 use crate::llm_catalog::store::{ModelLifecycle, ModelStatus, model_lifecycle};
 use crate::pipes::PipeConfig;
+use crate::pipes::config::CacheMode;
 use crate::pipes::model_usage::{ModelReference, ModelReferenceKind, ModelUsageIndex, scan, visible_pipes};
 use crate::tenancy::PatTenantContext;
 
@@ -51,8 +52,9 @@ pub(crate) struct ModelLifecycleUsage {
 /// Lifecycle of every catalog model that is not `active`.
 struct CatalogLifecycles {
     by_provider: HashMap<(String, String), ModelLifecycle>,
-    /// Keyed by model value alone, for references without a provider type;
-    /// `None` when providers disagree on the lifecycle of that value.
+    /// Keyed by model value alone, for references without a provider type,
+    /// active entries included; `None` when providers disagree on the
+    /// lifecycle of that value.
     by_model: HashMap<String, Option<ModelLifecycle>>,
 }
 
@@ -82,9 +84,6 @@ impl CatalogLifecycles {
                 let Ok(lifecycle) = model_lifecycle(model) else {
                     continue;
                 };
-                if lifecycle.status == ModelStatus::Active {
-                    continue;
-                }
                 by_model
                     .entry(value.to_string())
                     .and_modify(|known| {
@@ -93,6 +92,9 @@ impl CatalogLifecycles {
                         }
                     })
                     .or_insert_with(|| Some(lifecycle.clone()));
+                if lifecycle.status == ModelStatus::Active {
+                    continue;
+                }
                 by_provider.insert((enum_value.to_string(), value.to_string()), lifecycle);
             }
         }
@@ -100,7 +102,7 @@ impl CatalogLifecycles {
     }
 
     fn is_empty(&self) -> bool {
-        self.by_provider.is_empty() && self.by_model.is_empty()
+        self.by_provider.is_empty()
     }
 
     fn lookup(
@@ -115,7 +117,8 @@ impl CatalogLifecycles {
             None => self
                 .by_model
                 .get(model)
-                .and_then(Option::as_ref),
+                .and_then(Option::as_ref)
+                .filter(|lifecycle| lifecycle.status != ModelStatus::Active),
         }
     }
 }
@@ -221,9 +224,11 @@ const WARN_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Whether a request to the resolved Surface `pipe` can dispatch to `reference`.
 /// Variant overrides and routing rule targets are resolved before the
-/// request reaches the Surface, and a switched-off Judge dispatches nothing.
-/// Failover and load-balancing targets count even when switched off, since
-/// per-request routing can still select them.
+/// request reaches the Surface. A switched-off Judge, Prompt Guard, PII
+/// detector or external guardrail dispatches nothing, and neither does a cache
+/// embedder unless the cache is on in semantic mode. Failover and
+/// load-balancing targets count even when switched off, since per-request
+/// routing can still select them.
 fn dispatched(
     pipe: &PipeConfig,
     reference: &ModelReference,
@@ -237,8 +242,37 @@ fn dispatched(
             .judge
             .as_ref()
             .is_some_and(|judge| judge.enabled),
+        ModelReferenceKind::PromptGuardPii => pipe
+            .prompt_guard
+            .as_ref()
+            .filter(|guard| guard.enabled)
+            .and_then(|guard| {
+                guard
+                    .llm_pii
+                    .get(pii_detector_index(&reference.path)?)
+            })
+            .is_some_and(|detector| detector.enabled),
+        ModelReferenceKind::PromptGuardExternal => pipe
+            .prompt_guard
+            .as_ref()
+            .filter(|guard| guard.enabled)
+            .and_then(|guard| guard.external.as_ref())
+            .is_some_and(|external| external.enabled),
+        ModelReferenceKind::CacheEmbedder => pipe
+            .cache
+            .as_ref()
+            .is_some_and(|cache| cache.enabled && cache.mode == CacheMode::Semantic),
         _ => true,
     }
+}
+
+/// Index of the PII detector a `/prompt_guard/llm_pii/{index}/model`
+/// reference points at.
+fn pii_detector_index(path: &str) -> Option<usize> {
+    path.strip_prefix("/prompt_guard/llm_pii/")?
+        .strip_suffix("/model")?
+        .parse()
+        .ok()
 }
 
 fn is_retired(
@@ -672,6 +706,90 @@ mod tests {
         );
 
         assert_eq!(request_models(&pipe, RETIRES_AT), vec![("gpt-gone".to_string(), true)]);
+    }
+
+    fn guarded_pipe(
+        guard_enabled: bool,
+        detector_enabled: bool,
+        external_enabled: bool,
+        cache: Value,
+    ) -> PipeConfig {
+        pipe_from(json!({
+            "id": "p1",
+            "name": "Surface p1",
+            "pipe_type": { "type": "llm", "provider": { "provider_type": "openai", "model": "gpt-new" } },
+            "prompt_guard": {
+                "enabled": guard_enabled,
+                "llm_pii": [{ "enabled": detector_enabled, "provider_type": "openai", "endpoint_url": "https://api.openai.com/v1/chat/completions", "model": "gpt-gone" }],
+                "external": { "enabled": external_enabled, "endpoint_url": "https://guard.example/check", "model": "gpt-gone" },
+            },
+            "cache": cache,
+            "created_at": "2026-01-01T00:00:00Z",
+        }))
+    }
+
+    fn cache(
+        enabled: bool,
+        mode: &str,
+        model: &str,
+    ) -> Value {
+        json!({
+            "enabled": enabled,
+            "mode": mode,
+            "embedder": { "endpoint_url": "https://api.openai.com/v1/embeddings", "model": model },
+        })
+    }
+
+    fn request_paths(pipe: &PipeConfig) -> Vec<String> {
+        request_lifecycles(pipe, &CatalogLifecycles::from_providers(&catalog()), at(RETIRES_AT))
+            .into_iter()
+            .map(|(reference, _)| reference.reference.path)
+            .collect()
+    }
+
+    #[test]
+    fn test_request_ignores_switched_off_guards() {
+        let off = cache(false, "semantic", "embed-x");
+
+        assert!(request_paths(&guarded_pipe(false, true, true, off.clone())).is_empty());
+        assert!(request_paths(&guarded_pipe(true, false, false, off.clone())).is_empty());
+        assert_eq!(
+            request_paths(&guarded_pipe(true, true, false, off.clone())),
+            vec!["/prompt_guard/llm_pii/0/model".to_string()]
+        );
+        assert_eq!(
+            request_paths(&guarded_pipe(true, false, true, off)),
+            vec!["/prompt_guard/external/model".to_string()]
+        );
+    }
+
+    #[test]
+    fn test_request_counts_cache_embedder_only_when_semantic_cache_is_on() {
+        assert!(request_paths(&guarded_pipe(false, false, false, cache(false, "semantic", "embed-x"))).is_empty());
+        assert!(request_paths(&guarded_pipe(false, false, false, cache(true, "exact", "embed-x"))).is_empty());
+        assert_eq!(
+            request_paths(&guarded_pipe(false, false, false, cache(true, "semantic", "embed-x"))),
+            vec!["/cache/embedder/model".to_string()]
+        );
+    }
+
+    #[test]
+    fn test_reference_without_provider_ignores_value_active_on_another_provider() {
+        let mut pipe = llm_pipe("p1", None, "openai", "gpt-new");
+        pipe.cache = match serde_json::from_value(cache(true, "semantic", "gpt-old")) {
+            Ok(cache) => Some(cache),
+            Err(e) => panic!("cache fixture: {e}"),
+        };
+
+        assert_eq!(affected(std::slice::from_ref(&pipe)), ModelLifecycleUsage::default());
+        assert!(request_paths(&pipe).is_empty());
+    }
+
+    #[test]
+    fn test_pii_detector_index_reads_only_detector_paths() {
+        assert_eq!(pii_detector_index("/prompt_guard/llm_pii/3/model"), Some(3));
+        assert_eq!(pii_detector_index("/prompt_guard/external/model"), None);
+        assert_eq!(pii_detector_index("/prompt_guard/llm_pii/x/model"), None);
     }
 
     #[test]

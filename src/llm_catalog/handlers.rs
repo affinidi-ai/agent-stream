@@ -24,8 +24,10 @@ use super::review::{
 use super::store::{CatalogError, LlmProviderCatalog};
 use crate::auth::storage::PasskeyStorage;
 use crate::auth_manager::middleware::AuthGuardOk;
+use crate::auth_manager::pat::PatResourceScope;
 use crate::integrations::FileSystemNotificationStore;
 use crate::pipes::FileSystemPipeStore;
+use crate::tenancy::PatTenantContext;
 
 #[derive(Clone)]
 pub struct LlmCatalogState {
@@ -319,10 +321,12 @@ async fn published_providers(
     Ok(providers)
 }
 
-/// The Surfaces, across every tenant, that use one of the `removed` models.
+/// The Surfaces the caller may list that use one of the `removed` models.
 async fn affected_by(
     state: &LlmCatalogState,
     removed: &[RemovedModel],
+    context: Option<&PatTenantContext>,
+    scope: Option<&PatResourceScope>,
 ) -> Vec<crate::pipes::model_lifecycle::AffectedPipe> {
     let Some(pipe_store) = state.pipe_store.as_ref() else {
         return Vec::new();
@@ -330,7 +334,8 @@ async fn affected_by(
     if removed.is_empty() {
         return Vec::new();
     }
-    let index = crate::pipes::model_usage::scan(&pipe_store.list().await);
+    let pipes = crate::pipes::model_usage::visible_pipes(pipe_store.list().await, context, scope);
+    let index = crate::pipes::model_usage::scan(&pipes);
     crate::pipes::model_lifecycle::affected_pipes(&index, &lifecycle_providers(removed)).pipes
 }
 
@@ -341,8 +346,12 @@ async fn affected_by(
 /// `new_model_count` counts only switched-on providers: a refresh adds the
 /// models of the others disabled. `removed_models` lists the installed models
 /// the publication newly marks deprecated or retired, and `affected_pipes`
-/// the Surfaces that use them.
-pub async fn review_update(State(state): State<LlmCatalogState>) -> impl IntoResponse {
+/// the Surfaces the caller may list that use them.
+pub async fn review_update(
+    State(state): State<LlmCatalogState>,
+    context: Option<Extension<PatTenantContext>>,
+    scope: Option<Extension<PatResourceScope>>,
+) -> impl IntoResponse {
     if state.refresher.is_none() {
         return no_refresh_source();
     }
@@ -360,7 +369,17 @@ pub async fn review_update(State(state): State<LlmCatalogState>) -> impl IntoRes
     };
     let providers = new_models(&stored, &published);
     let removed = removed_models(&stored, &published);
-    let affected = affected_by(&state, &removed).await;
+    let affected = affected_by(
+        &state,
+        &removed,
+        context
+            .as_ref()
+            .map(|Extension(context)| context),
+        scope
+            .as_ref()
+            .map(|Extension(scope)| scope),
+    )
+    .await;
     (
         StatusCode::OK,
         Json(serde_json::json!({
@@ -648,7 +667,14 @@ mod tests {
     }
 
     async fn review(state: &LlmCatalogState) -> (StatusCode, Value) {
-        let response = review_update(State(state.clone()))
+        review_as(state, None).await
+    }
+
+    async fn review_as(
+        state: &LlmCatalogState,
+        context: Option<PatTenantContext>,
+    ) -> (StatusCode, Value) {
+        let response = review_update(State(state.clone()), context.map(Extension), None)
             .await
             .into_response();
         (response.status(), body(response).await)
@@ -832,6 +858,71 @@ mod tests {
         );
         assert_eq!(body["affected_pipes"], json!([]));
         assert_eq!(body["providers"][0]["models"], json!([{ "value": "gpt-5", "name": "gpt-5 name" }]));
+    }
+
+    #[tokio::test]
+    async fn the_review_lists_only_affected_surfaces_the_caller_may_list() {
+        let source = Source::start().await;
+        let _allowed = crate::url_validation::test_service_endpoints::allow(&[source.catalog_url()]);
+        let directory = tempfile::tempdir().unwrap();
+        let pipes_directory = tempfile::tempdir().unwrap();
+        let mut state = state(&directory, catalog(&directory), Some(MANIFEST_URL)).await;
+        let pipe_store = FileSystemPipeStore::new(
+            pipes_directory
+                .path()
+                .to_string_lossy()
+                .into_owned(),
+        )
+        .await
+        .unwrap();
+        for (id, tenant) in [("own", "tenant-a"), ("foreign", "tenant-b")] {
+            let pipe: crate::pipes::PipeConfig = serde_json::from_value(json!({
+                "id": id,
+                "name": format!("Surface {id}"),
+                "tenant_id": tenant,
+                "pipe_type": { "type": "llm", "provider": { "provider_type": "openai", "model": "gpt-4o" } },
+                "created_at": "2026-01-01T00:00:00Z",
+            }))
+            .unwrap();
+            pipe_store
+                .save(pipe)
+                .await
+                .unwrap();
+        }
+        state.pipe_store = Some(Arc::new(pipe_store));
+        let mut openai = provider("openai", &["gpt-4o", "gpt-5"], json!({}));
+        openai["models"][0]["status"] = json!("deprecated");
+        openai["models"][0]["retires_at"] = json!("2027-01-15T00:00:00Z");
+        openai["models"][0]["replacement"] = json!("gpt-5");
+        let published = source.publish(2, &json!({ "providers": [openai] }));
+        write_publications(&state.catalog, None, Some(&published), false);
+        let pipe_ids = |body: &Value| -> Vec<String> {
+            body["affected_pipes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|pipe| {
+                    pipe["pipe_id"]
+                        .as_str()
+                        .unwrap()
+                        .to_string()
+                })
+                .collect()
+        };
+
+        let (status, appliance) = review_as(&state, None).await;
+        let (_, scoped) = review_as(
+            &state,
+            Some(PatTenantContext {
+                token_id: "token-a".to_string(),
+                tenant_id: "tenant-a".to_string(),
+            }),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK, "{appliance}");
+        assert_eq!(pipe_ids(&appliance), vec!["own".to_string(), "foreign".to_string()]);
+        assert_eq!(pipe_ids(&scoped), vec!["own".to_string()]);
     }
 
     #[tokio::test]

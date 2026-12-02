@@ -257,11 +257,15 @@ carries the catalog's replacement for API callers:
 ```
 
 The check covers the resolved Surface: the primary model, an enabled Judge,
-jurors, Decider, Prompt Guard and cache embedder models, and failover and
-load-balancing targets even when switched off, since per-request routing can
-still select them. A Variant is checked when a request selects it, and a routing
-rule's inline target once it is chosen. The Sandbox refuses such a request the
-same way.
+jurors, Decider, the models of a switched-on Prompt Guard's switched-on PII
+detectors and external guardrail, the cache embedder while the cache is on in
+semantic mode, and failover and load-balancing targets even when switched off,
+since per-request routing can still select them. A Variant is checked when a
+request selects it, and a routing rule's inline target once it is chosen. The
+check runs after source authentication and inbound policy, so a caller that
+fails them gets that refusal, not the model's retirement details. The Sandbox
+refuses such a request the same way, and a realtime voice session is closed
+with an `error` event carrying code `model_retired` and the same message.
 
 ### Model usage
 
@@ -543,8 +547,9 @@ Standby looks again every five minutes whether it has become Active.
   fields) lists the installed models the publication marks `deprecated` or
   `retired` with a lifecycle the installed entry does not already have,
   earliest `retires_at` first. `affected_pipes[]`, in the shape of
-  `GET /v1/pipes-model-lifecycle`, lists every Surface of every tenant that uses
-  one of them. It answers `404` when nothing is pending, `400` without
+  `GET /v1/pipes-model-lifecycle`, lists the Surfaces that use one of them,
+  limited like that route to the Surfaces the caller may list, so a token
+  narrowed to a tenant or resource pattern sees only its own. It answers `404` when nothing is pending, `400` without
   `refresh_url` and `502` when the source fails.
 - `POST /api/v1/llm-providers/refresh/later` with `{"version_id"}` stores
   `later_version_id` in `llm_catalog_review.json` and logs the caller; the

@@ -46,7 +46,7 @@ changes:
         opens a review drawer built from GET /api/v1/llm-providers/refresh/review: new models per
         switched-on provider, folded new models for providers that are off, new providers, which
         arrive disabled, the installed models the list newly marks deprecated or retired, and the
-        Surfaces of every tenant that use them, each with a link that opens its canvas, on the
+        Surfaces the caller may list that use them, each with a link that opens its canvas, on the
         Variant that uses the model, with the LLM node marked. The route
         answers these as removed_models and affected_pipes. The drawer states what installing
         replaces and offers Not now and Install;
@@ -106,9 +106,13 @@ changes:
       title: ⭐ Refuse requests to retired models and warn about deprecated ones
       description: >-
         From a model's retires_at on, a request to a Surface that can dispatch to it is refused with
-        410 Gone and code model_retired; the message asks for another model, without suggesting one,
-        and gives the config_url to change it, while the replacement field still carries the catalog's
-        replacement. Agent Stream never switches the model itself. Saving a Surface that uses a deprecated model
+        410 Gone and code model_retired once it passes source authentication and inbound policy, and
+        a realtime voice session is closed with the same code; the message asks for another model,
+        without suggesting one, and gives the config_url to change it, while the replacement field
+        still carries the catalog's replacement. A switched-off Prompt Guard, PII detector or external
+        guardrail, and a cache embedder while the cache is off or exact, never cause a refusal, nor
+        does a model named without a provider when another provider lists it as active. Agent Stream
+        never switches the model itself. Saving a Surface that uses a deprecated model
         shows a warning in the dashboard, and requests to it log a daily warning on the Surface.
     - timestamp: '2026-12-01T17:00:00.000Z'
       title: Send model lifecycle notices to Surface webhooks and integrations
