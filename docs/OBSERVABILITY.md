@@ -58,7 +58,12 @@ event `integration_credential_migrated` with `integration_id`, `tenant_id`, `fie
 `POST /api/v1/llm-providers/refresh/reset` logs a `WARN` event `llm_catalog_sequence_reset`
 with `actor_id`, `outcome` (`reset` or `refused`) and `publication_sequence`, plus
 `previous_sequence` on a reset and `reason` on a refusal
-([PROVIDERS_AND_CREDENTIALS.md](PROVIDERS_AND_CREDENTIALS.md#refreshing-the-built-in-catalog)). An `oidc.json` that opts out of the
+([PROVIDERS_AND_CREDENTIALS.md](PROVIDERS_AND_CREDENTIALS.md#refreshing-the-built-in-catalog)).
+Each automatic model list install and each guard refusal logs a `WARN` event
+`llm_catalog_auto_install` with `outcome` (`installed` or
+`retirement_guard`), `version_id`, `publication_sequence`, `catalog_sha256` and
+`actor_id` `system:auto-install`
+([PROVIDERS_AND_CREDENTIALS.md](PROVIDERS_AND_CREDENTIALS.md#update-check)). An `oidc.json` that opts out of the
 tenant binding with `allow_any_account` logs a `WARN` event `oidc_tenant_binding_disabled` with
 `issuer` and `unmapped` at startup. At startup it also
 logs one `stored_secret_binding` line per stored secret binding (see

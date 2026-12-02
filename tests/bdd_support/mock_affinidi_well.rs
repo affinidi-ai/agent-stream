@@ -15,6 +15,8 @@ struct State {
     request_count: Mutex<usize>,
     /// Model list files by path below [`MODEL_LIST_PATH`].
     model_list_files: Mutex<HashMap<String, Vec<u8>>>,
+    /// Sequence of the last model list published.
+    model_list_sequence: Mutex<u64>,
 }
 
 #[derive(Debug)]
@@ -34,6 +36,7 @@ impl MockAffinidiWell {
             available: Mutex::new(available),
             request_count: Mutex::new(0),
             model_list_files: Mutex::new(HashMap::new()),
+            model_list_sequence: Mutex::new(0),
         });
         let app = Router::new()
             .route("/terms/v1/current.json", get(current_metadata))
@@ -104,13 +107,38 @@ impl MockAffinidiWell {
         format!("{}{MODEL_LIST_PATH}/catalogue.json", self.base_url)
     }
 
-    /// Publish `catalogue` as model list `version` with a manifest describing it.
+    /// A one-provider catalogue listing `gpt-4o` and each of `models`.
+    pub fn model_list_catalogue(models: &[&str]) -> Value {
+        let mut entries = vec![json!({ "name": "gpt-4o", "value": "gpt-4o" })];
+        entries.extend(
+            models
+                .iter()
+                .map(|model| json!({ "name": model, "value": model })),
+        );
+        json!({ "providers": [{
+            "enum_value": "openai",
+            "name": "OpenAI",
+            "default_base_url": "https://api.openai.com/v1",
+            "models": entries,
+        }] })
+    }
+
+    /// Publish `catalogue` as model list `version`, with a manifest describing
+    /// it and a publication sequence one above the last.
     pub async fn publish_model_list(
         &self,
-        sequence: u64,
         version: &str,
         catalogue: &Value,
     ) {
+        let sequence = {
+            let mut sequence = self
+                .state
+                .model_list_sequence
+                .lock()
+                .await;
+            *sequence += 1;
+            *sequence
+        };
         let bytes = serde_json::to_vec(catalogue).expect("model list catalogue should serialize");
         let manifest = json!({
             "schema_version": 1,

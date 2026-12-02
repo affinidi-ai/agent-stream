@@ -1,6 +1,12 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { catalogChanges, renderChangelog, validateNotice } = require("./publish-builtin-catalog");
+const {
+  catalogChanges,
+  renderChangelog,
+  validateAdditive,
+  validateManifestArgs,
+  validateNotice,
+} = require("./publish-builtin-catalog");
 
 const PUBLISHED = new Date("2026-12-01T00:00:00Z");
 
@@ -8,6 +14,59 @@ const catalog = (models) => ({ providers: [{ enum_value: "openai", name: "OpenAI
 const model = (value, extra = {}) => ({ name: value, value, ...extra });
 const deprecated = (value, retiresAt, extra = {}) =>
   model(value, { status: "deprecated", retires_at: retiresAt, replacement: "gpt-new", ...extra });
+
+test("an additive catalog keeps every provider and model of the previous one", () => {
+  const previous = catalog([model("gpt-old")]);
+
+  assert.deepEqual(validateAdditive(catalog([model("gpt-old"), model("gpt-new")]), previous), []);
+  assert.deepEqual(
+    validateAdditive({ providers: [{ enum_value: "OpenAI", name: "OpenAI", models: [model("gpt-old")] }] }, previous),
+    []
+  );
+});
+
+test("a catalog that drops a provider or a model is refused", () => {
+  const previous = catalog([model("gpt-old"), model("gpt-new")]);
+
+  const droppedModel = validateAdditive(catalog([model("gpt-new")]), previous);
+  assert.equal(droppedModel.length, 1);
+  assert.match(droppedModel[0], /"openai" model "gpt-old".*missing/);
+
+  const droppedProvider = validateAdditive(
+    { providers: [{ enum_value: "anthropic", name: "Anthropic", models: [] }] },
+    previous
+  );
+  assert.equal(droppedProvider.length, 1);
+  assert.match(droppedProvider[0], /Provider "openai".*never removed/);
+});
+
+const manifestArgs = (extra = {}) => ({
+  catalogueUrl: "https://well.example/agent-stream/llm/v1/catalogues/1.0.3.json",
+  sequence: "3",
+  version: "1.0.3",
+  ...extra,
+});
+
+test("a manifest needs --previous unless it is the first publication", () => {
+  assert.deepEqual(validateManifestArgs(manifestArgs({ previous: "/dist/previous.json" })), []);
+  assert.deepEqual(validateManifestArgs(manifestArgs({ firstPublication: true })), []);
+  assert.deepEqual(validateManifestArgs({}), [], "no manifest requested");
+
+  const missing = validateManifestArgs(manifestArgs());
+  assert.equal(missing.length, 1);
+  assert.match(missing[0], /--previous is required/);
+
+  const both = validateManifestArgs(manifestArgs({ previous: "/dist/previous.json", firstPublication: true }));
+  assert.equal(both.length, 1);
+  assert.match(both[0], /cannot be combined/);
+});
+
+test("a manifest version and version id are capped and free of control characters", () => {
+  const first = { firstPublication: true };
+  assert.deepEqual(validateManifestArgs(manifestArgs({ ...first, versionId: "v".repeat(128) })), []);
+  assert.match(validateManifestArgs(manifestArgs({ ...first, versionId: "v".repeat(129) }))[0], /--version-id/);
+  assert.match(validateManifestArgs(manifestArgs({ ...first, version: "1.0.3\nforged" }))[0], /--version /);
+});
 
 test("a newly deprecated model needs 30 days' notice", () => {
   const previous = catalog([model("gpt-old"), model("gpt-new")]);

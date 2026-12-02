@@ -5,7 +5,11 @@ import { formatDateTime } from '../utils/stringUtils';
 import { DeleteButton } from '../components/shared/DeleteButton';
 import { type DeleteOutcome, rejectSuccessMessage } from '../utils/userDelete';
 import { usePermissions } from '../context/PermissionsContext';
-import { isModelLifecycleNotification, lifecycleNoticeLink } from '../utils/modelLifecycle';
+import {
+  isDashboardPath,
+  isModelLifecycleNotification,
+  lifecycleNoticeLink,
+} from '../utils/modelLifecycle';
 
 interface Notification {
   id: string;
@@ -16,14 +20,13 @@ interface Notification {
     username?: string;
     user_id?: string;
     action?: string;
-    outcome?: 'installed' | 'held_back' | 'failed';
-    reason?: 'price_change' | 'retirement';
     version?: string;
     publication_sequence?: number;
     published_at?: string;
     pipe_id?: string;
     model?: string;
     config_url?: string;
+    link?: string;
   };
   status: 'new' | 'read' | 'deleted';
   created_at: string;
@@ -144,12 +147,15 @@ const NotificationsPage: React.FC = () => {
     }
   };
 
-  const isModelListUpdateNotification = (notification: Notification): boolean =>
-    notification.notification_type === 'system' &&
-    notification.metadata?.action === 'llm_catalog_update';
-
-  const awaitsOperator = (notification: Notification): boolean =>
-    notification.metadata?.outcome === 'held_back' || notification.metadata?.outcome === 'failed';
+  const modelListLink = (notification: Notification): string | null => {
+    const link = notification.metadata?.link;
+    return notification.notification_type === 'system' &&
+      notification.metadata?.action === 'llm_catalog_update' &&
+      typeof link === 'string' &&
+      isDashboardPath(link)
+      ? link
+      : null;
+  };
 
   const formatDate = (dateString: string) => {
     return formatDateTime(dateString, true);
@@ -303,7 +309,20 @@ const NotificationsPage: React.FC = () => {
                 <div className="modal-body">
                   <div className="mb-3">
                     <label className="form-label fw-bold">Message:</label>
-                    <p className="border rounded p-3 bg-light">{selectedNotification.message}</p>
+                    <p className="border rounded p-3 bg-light">
+                      {selectedNotification.message}
+                      {modelListLink(selectedNotification) && (
+                        <>
+                          {' '}
+                          <Link
+                            to={modelListLink(selectedNotification) ?? '/llm'}
+                            data-testid="notification-model-list-link"
+                          >
+                            Go to LLM Surfaces
+                          </Link>
+                        </>
+                      )}
+                    </p>
                   </div>
 
                   {/* Approve/reject actions from the modal for new user notifications */}
@@ -341,27 +360,6 @@ const NotificationsPage: React.FC = () => {
                             )}
                           </button>
                         </div>
-                      </div>
-                    )}
-
-                  {isModelListUpdateNotification(selectedNotification) &&
-                    hasPermission('llm_catalog.edit') && (
-                      <div className="d-flex align-items-center gap-3 border rounded p-3 mb-3 bg-light">
-                        {awaitsOperator(selectedNotification) && (
-                          <span
-                            className="text-muted"
-                            data-testid="notification-model-list-operator-note"
-                          >
-                            An operator decides whether to install this model list.
-                          </span>
-                        )}
-                        <Link
-                          className="ms-auto"
-                          to="/llm-providers?tab=built-in"
-                          data-testid="notification-models-page-link"
-                        >
-                          Go to Models page
-                        </Link>
                       </div>
                     )}
 

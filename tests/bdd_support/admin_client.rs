@@ -196,16 +196,6 @@ impl AdminClient {
             .await
     }
 
-    /// POST to a route mounted under `/api` whatever the admin prefix.
-    pub async fn post_api_json(
-        &self,
-        path: &str,
-        body: Value,
-    ) -> RecordedResponse {
-        self.request_at_base("POST", &format!("/api{path}"), Some(body))
-            .await
-    }
-
     pub async fn accept_current_terms(&self) -> RecordedResponse {
         let status = self
             .get_admin_json("/v1/terms/status")

@@ -153,7 +153,12 @@ to their native wire formats.
 
 The **Model catalog** is the editable list of providers, models, capabilities, and prices
 used for routing and cost. It is shown on the Models page and reloads without a restart,
-so a new model is added by configuration.
+so a new model is added by configuration. With `llm_catalog.refresh_url` set, the appliance
+installs each newer published model list by itself, held back only when it would soon retire
+a model a Surface uses ([PROVIDERS_AND_CREDENTIALS.md](PROVIDERS_AND_CREDENTIALS.md#update-check)).
+Models move from active to deprecated to retired; a request to a Surface that uses a retired
+model is refused with `410 Gone`, and users get notices before that day
+([MODEL_LIFECYCLE.md](MODEL_LIFECYCLE.md)).
 
 ### Where the provider key comes from
 

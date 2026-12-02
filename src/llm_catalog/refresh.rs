@@ -24,18 +24,34 @@
 //! the same transport and manifest checks, and records as pending a
 //! publication the refresh would accept that is newer than the accepted one.
 //! It keeps its own ETag, so a check never makes a refresh skip the download.
+//!
+//! [`CatalogRefresher::refresh_guarded`] runs an [`InstallGuard`] on the
+//! downloaded catalog before anything is written; a refusal leaves `llm.json`
+//! and the record untouched. After each install the downloaded catalog is kept
+//! in `llm_catalog_published.json` next to `llm.json`, so the next install can
+//! tell local edits to built-in models apart from the publisher's values. A
+//! rollback removes it, since `llm.json` no longer matches it.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use reqwest::header::{ETAG, IF_NONE_MATCH};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use url::Url;
 
+use super::guards::{GuardRefusal, HoldReason, retirement_lead_text};
+use super::review::{OverwrittenEdit, RemovedModel, overwritten_edits, removed_models};
 use super::store::{BuiltinRefresh, CatalogError, LlmProviderCatalog, sha256_hex, write_file_atomically};
+
+const PUBLISHED_FILE: &str = "llm_catalog_published.json";
+
+/// A check of the stored built-in providers (first) against the downloaded
+/// ones (second), run before an install writes anything.
+pub(crate) type InstallGuard<'a> = &'a (dyn Fn(&[Value], &[Value]) -> Result<(), GuardRefusal> + Send + Sync);
 
 const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 /// The largest catalog the refresh accepts. The published catalog is a few
@@ -44,6 +60,8 @@ const MAX_CATALOG_BYTES: usize = 8 * 1024 * 1024;
 const MANIFEST_TIMEOUT: Duration = Duration::from_secs(10);
 const CATALOG_TIMEOUT: Duration = Duration::from_secs(30);
 const MANIFEST_SCHEMA_VERSION: u32 = 1;
+/// The longest manifest `version_id` and `version`; both reach logs and notices.
+const MAX_MANIFEST_TEXT_CHARS: usize = 128;
 /// The furthest a publication may move past the accepted sequence. A bigger
 /// jump is a typo or a hostile publication that would refuse every later one.
 const MAX_SEQUENCE_STEP: u64 = 1_000_000;
@@ -105,9 +123,19 @@ fn installed_sha256(catalog: &LlmProviderCatalog) -> Option<String> {
         .map(|bytes| sha256_hex(&bytes))
 }
 
-#[derive(Debug)]
+/// What an install changed, read before `llm.json` was replaced.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct InstallChanges {
+    /// Installed models the publication newly marks deprecated or retired.
+    pub removed: Vec<RemovedModel>,
+    /// Local edits to built-in models the install replaced. Empty when no
+    /// earlier install left its published catalog to compare with.
+    pub overwritten: Vec<OverwrittenEdit>,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) enum RefreshOutcome {
-    Updated { manifest: CatalogManifest, refresh: BuiltinRefresh },
+    Updated { manifest: CatalogManifest, refresh: BuiltinRefresh, changes: InstallChanges },
     Unchanged { manifest: CatalogManifest },
 }
 
@@ -120,20 +148,63 @@ pub(crate) enum RefreshFailureKind {
     Storage,
     /// The stored catalog, not the source, stops the install.
     Conflict,
+    /// An [`InstallGuard`] held the publication back for a retirement.
+    RetirementGuard,
+}
+
+/// A publication an [`InstallGuard`] held back, and why.
+#[derive(Debug)]
+pub(crate) struct HeldBack {
+    pub manifest: CatalogManifest,
+    pub refusal: GuardRefusal,
 }
 
 #[derive(Debug)]
 pub(crate) struct RefreshFailure {
     pub kind: RefreshFailureKind,
     pub message: String,
+    pub held_back: Option<Box<HeldBack>>,
 }
 
 impl RefreshFailure {
-    fn new(
+    pub(crate) fn new(
         kind: RefreshFailureKind,
         message: impl Into<String>,
     ) -> Self {
-        Self { kind, message: message.into() }
+        Self {
+            kind,
+            message: message.into(),
+            held_back: None,
+        }
+    }
+
+    fn held_back(
+        manifest: CatalogManifest,
+        refusal: GuardRefusal,
+    ) -> Self {
+        let (kind, message) = match refusal.reason {
+            HoldReason::Retirement => (
+                RefreshFailureKind::RetirementGuard,
+                format!(
+                    "the model list retires {}, used by a Surface, within {}",
+                    refusal.models.join(", "),
+                    retirement_lead_text()
+                ),
+            ),
+        };
+        Self {
+            kind,
+            message,
+            held_back: Some(Box::new(HeldBack { manifest, refusal })),
+        }
+    }
+}
+
+fn catalog_failure(e: CatalogError) -> RefreshFailure {
+    match e {
+        CatalogError::Validation(message) => validation(message),
+        CatalogError::Conflict(message) => RefreshFailure::new(RefreshFailureKind::Conflict, message),
+        other => RefreshFailure::new(RefreshFailureKind::Storage, other.to_string()),
     }
 }
 
@@ -160,6 +231,7 @@ fn failure_label(kind: RefreshFailureKind) -> &'static str {
         RefreshFailureKind::HashMismatch => "hash_mismatch",
         RefreshFailureKind::Storage => "storage_failure",
         RefreshFailureKind::Conflict => "conflict",
+        RefreshFailureKind::RetirementGuard => "retirement_guard",
     }
 }
 
@@ -223,12 +295,32 @@ impl CatalogRefresher {
         &self,
         catalog: &LlmProviderCatalog,
     ) -> Result<RefreshOutcome, RefreshFailure> {
+        self.run_refresh(catalog, None)
+            .await
+    }
+
+    /// A refresh that runs `guard` on the downloaded catalog before anything
+    /// is written, and refuses the install when it objects.
+    pub(crate) async fn refresh_guarded(
+        &self,
+        catalog: &LlmProviderCatalog,
+        guard: InstallGuard<'_>,
+    ) -> Result<RefreshOutcome, RefreshFailure> {
+        self.run_refresh(catalog, Some(guard))
+            .await
+    }
+
+    async fn run_refresh(
+        &self,
+        catalog: &LlmProviderCatalog,
+        guard: Option<InstallGuard<'_>>,
+    ) -> Result<RefreshOutcome, RefreshFailure> {
         let _guard = catalog
             .refresh_lock()
             .lock()
             .await;
         let result = self
-            .refresh_inner(catalog)
+            .refresh_inner(catalog, guard)
             .await;
         let label = result_label(&result);
         crate::metrics::backends::prometheus::LLM_CATALOG_REFRESH
@@ -370,6 +462,7 @@ impl CatalogRefresher {
     async fn refresh_inner(
         &self,
         catalog: &LlmProviderCatalog,
+        guard: Option<InstallGuard<'_>>,
     ) -> Result<RefreshOutcome, RefreshFailure> {
         let manifest_url = checked_source(&self.manifest_url).await?;
         let state_path = catalog.refresh_state_path();
@@ -414,6 +507,26 @@ impl CatalogRefresher {
         }
 
         let doc = download_catalog(&candidate, self.allow_insecure_source).await?;
+        let stored = catalog
+            .list_providers()
+            .map_err(catalog_failure)?;
+        let published = doc
+            .get("providers")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if let Some(guard) = guard
+            && let Err(refusal) = guard(&stored, published)
+        {
+            return Err(RefreshFailure::held_back(candidate, refusal));
+        }
+        let changes = InstallChanges {
+            removed: removed_models(&stored, published),
+            overwritten: read_published(catalog)
+                .map(|baseline| overwritten_edits(&baseline, &stored, published))
+                .unwrap_or_default(),
+        };
+        let published_bytes = serde_json::to_vec(&doc).ok();
 
         let previous = state_path
             .exists()
@@ -445,11 +558,7 @@ impl CatalogRefresher {
                         "Built-in LLM catalog refresh replaced llm.json but could not confirm it on disk; the next refresh installs the publication again"
                     );
                 }
-                return Err(match e {
-                    CatalogError::Validation(message) => validation(message),
-                    CatalogError::Conflict(message) => RefreshFailure::new(RefreshFailureKind::Conflict, message),
-                    other => RefreshFailure::new(RefreshFailureKind::Storage, other.to_string()),
-                });
+                return Err(catalog_failure(e));
             }
         };
 
@@ -457,7 +566,55 @@ impl CatalogRefresher {
         state.rolled_back = false;
         state.installed_sha256 = Some(refresh.sha256.clone());
         complete_record(catalog, &state_path, &state).await?;
-        Ok(RefreshOutcome::Updated { manifest: candidate, refresh })
+        match published_bytes {
+            Some(bytes) => save_published(catalog, &bytes),
+            None => remove_published(catalog),
+        }
+        Ok(RefreshOutcome::Updated {
+            manifest: candidate,
+            refresh,
+            changes,
+        })
+    }
+}
+
+fn published_path(catalog: &LlmProviderCatalog) -> PathBuf {
+    catalog
+        .refresh_state_path()
+        .with_file_name(PUBLISHED_FILE)
+}
+
+/// The providers of the catalog the last install downloaded, or `None` when
+/// none is kept or it cannot be read.
+fn read_published(catalog: &LlmProviderCatalog) -> Option<Vec<Value>> {
+    let bytes = std::fs::read(published_path(catalog)).ok()?;
+    let mut document: Value = serde_json::from_slice(&bytes).ok()?;
+    document
+        .get_mut("providers")
+        .and_then(Value::as_array_mut)
+        .map(std::mem::take)
+}
+
+/// Keep the catalog an install downloaded, readable by the appliance's user
+/// only. A failure is logged: the next install then lists no local edits.
+fn save_published(
+    catalog: &LlmProviderCatalog,
+    bytes: &[u8],
+) {
+    let path = published_path(catalog);
+    if let Err(e) = write_file_atomically(&path, bytes) {
+        tracing::warn!(error = %e, path = %path.display(), "Installed model list could not be kept for comparison");
+        remove_published(catalog);
+    }
+}
+
+fn remove_published(catalog: &LlmProviderCatalog) {
+    let path = published_path(catalog);
+    match std::fs::remove_file(&path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            tracing::warn!(error = %e, path = %path.display(), "Previous installed model list could not be removed");
+        }
+        _ => {}
     }
 }
 
@@ -512,6 +669,9 @@ pub(crate) async fn rollback_catalog(catalog: &LlmProviderCatalog) -> Result<usi
     let restored = catalog
         .rollback_builtin()
         .await;
+    if restored.is_ok() {
+        remove_published(catalog);
+    }
     if restored.is_err() && marked {
         (state.etag, state.rolled_back) = previous;
         if let Err(failure) = save_state(&path, &state) {
@@ -573,7 +733,7 @@ fn source_client(
     timeout: Duration,
 ) -> Result<reqwest::Client, RefreshFailure> {
     let client = if allow_insecure_source {
-        crate::http_client::with_timeout(timeout)
+        crate::http_client::with_service_endpoint_resolver(timeout)
     } else {
         crate::http_client::with_strict_validating_resolver(timeout)
     };
@@ -652,19 +812,19 @@ fn validate_manifest(
     if manifest.publication_sequence == 0 {
         return Err("the catalog manifest publication_sequence must be positive".to_string());
     }
-    if manifest
-        .version_id
-        .trim()
-        .is_empty()
-    {
-        return Err("the catalog manifest has no version_id".to_string());
-    }
-    if manifest
-        .version
-        .trim()
-        .is_empty()
-    {
-        return Err("the catalog manifest has no version".to_string());
+    for (field, value) in [("version_id", &manifest.version_id), ("version", &manifest.version)] {
+        if value.trim().is_empty() {
+            return Err(format!("the catalog manifest has no {field}"));
+        }
+        if value.chars().count() > MAX_MANIFEST_TEXT_CHARS
+            || value
+                .chars()
+                .any(char::is_control)
+        {
+            return Err(format!(
+                "the catalog manifest {field} must be at most {MAX_MANIFEST_TEXT_CHARS} characters without control characters"
+            ));
+        }
     }
     let is_sha256 = manifest.sha256.len() == 64
         && manifest
@@ -795,28 +955,13 @@ fn is_update(
         .is_none_or(|accepted| candidate.publication_sequence > accepted.publication_sequence))
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct Publications {
-    /// The accepted publication, unless the catalog was rolled back from it.
-    pub installed: Option<CatalogManifest>,
-    /// The publication the last update check found that a refresh would install.
-    pub waiting: Option<CatalogManifest>,
-}
-
-/// The publications the refresh record names. Reads the record only; never
-/// contacts the source. An unreadable record names none.
-pub(crate) fn publications(catalog: &LlmProviderCatalog) -> Publications {
+/// The accepted publication, unless the catalog was rolled back from it. Reads
+/// the record only; never contacts the source. An unreadable record names none.
+pub(crate) fn installed_publication(catalog: &LlmProviderCatalog) -> Option<CatalogManifest> {
     let state = load_state(&catalog.refresh_state_path()).unwrap_or_default();
-    let waiting = state
-        .pending_manifest
-        .clone()
-        .filter(|pending| is_update(&state, pending).unwrap_or(false));
-    Publications {
-        installed: state
-            .manifest
-            .filter(|_| !state.rolled_back),
-        waiting,
-    }
+    state
+        .manifest
+        .filter(|_| !state.rolled_back)
 }
 
 fn load_state(path: &Path) -> Result<RefreshState, RefreshFailure> {
@@ -1120,7 +1265,7 @@ mod tests {
             .refresh(&catalog)
             .await
             .unwrap();
-        let RefreshOutcome::Updated { manifest, refresh } = outcome else {
+        let RefreshOutcome::Updated { manifest, refresh, .. } = outcome else {
             panic!("expected an update, got {outcome:?}");
         };
         assert_eq!(manifest.publication_sequence, 1);
@@ -2290,6 +2435,27 @@ mod tests {
                 },
             ),
             (
+                "control characters",
+                CatalogManifest {
+                    version_id: "agent-stream:1.0.3\nsecurity_audit forged".to_string(),
+                    ..manifest()
+                },
+            ),
+            (
+                "control characters",
+                CatalogManifest {
+                    version: "1.0.3\u{1b}[31m".to_string(),
+                    ..manifest()
+                },
+            ),
+            (
+                "at most 128",
+                CatalogManifest {
+                    version_id: "v".repeat(MAX_MANIFEST_TEXT_CHARS + 1),
+                    ..manifest()
+                },
+            ),
+            (
                 "sha256",
                 CatalogManifest {
                     sha256: "A".repeat(64),
@@ -2350,6 +2516,11 @@ mod tests {
         };
         let mirror = Url::parse("http://well.example/current.json").unwrap();
         assert!(validate_manifest(&insecure, &mirror, true).is_ok());
+        let longest = CatalogManifest {
+            version_id: "v".repeat(MAX_MANIFEST_TEXT_CHARS),
+            ..manifest()
+        };
+        assert!(validate_manifest(&longest, &source, false).is_ok());
     }
 
     #[test]
@@ -2500,7 +2671,7 @@ mod tests {
             .refresh(&catalog)
             .await
             .unwrap();
-        assert_eq!(publications(&catalog).waiting, None);
+        assert_eq!(pending_sequence(&catalog), None);
         let downloads = catalog_requests(&source);
         let installed = std::fs::read(
             directory
@@ -2538,12 +2709,6 @@ mod tests {
             Some(1)
         );
         assert_eq!(pending_sequence(&catalog), Some(2));
-        assert_eq!(
-            publications(&catalog)
-                .waiting
-                .map(|manifest| manifest.publication_sequence),
-            Some(2)
-        );
         assert!(state.check_etag.is_some());
         assert_ne!(state.check_etag, state.etag);
         assert!(
@@ -2606,7 +2771,6 @@ mod tests {
         );
         assert_eq!(models(&catalog), vec!["gpt-6"]);
         assert_eq!(pending_sequence(&catalog), None);
-        assert_eq!(publications(&catalog).waiting, None);
 
         let after = checked(&refresher, &catalog).await;
         assert!(after.not_modified);
@@ -2855,27 +3019,164 @@ mod tests {
     }
 
     #[test]
-    fn publications_name_the_installed_and_the_waiting_one() {
+    fn the_installed_publication_is_the_accepted_one_unless_rolled_back() {
         use crate::llm_catalog::review::tests::{catalog, manifest, write_publications};
         let directory = tempfile::tempdir().unwrap();
         let catalog = catalog(&directory);
-        assert_eq!(publications(&catalog), Publications::default());
+        assert_eq!(installed_publication(&catalog), None);
 
         let installed = manifest(1, "https://well.example/c1.json", b"1");
         let waiting = manifest(2, "https://well.example/c2.json", b"2");
         write_publications(&catalog, Some(&installed), Some(&waiting), false);
-        assert_eq!(
-            publications(&catalog),
-            Publications {
-                installed: Some(installed.clone()),
-                waiting: Some(waiting.clone()),
-            }
-        );
+        assert_eq!(installed_publication(&catalog), Some(installed.clone()));
 
         write_publications(&catalog, Some(&waiting), Some(&installed), true);
-        assert_eq!(publications(&catalog), Publications::default());
+        assert_eq!(installed_publication(&catalog), None);
 
         std::fs::write(catalog.refresh_state_path(), "{").unwrap();
-        assert_eq!(publications(&catalog), Publications::default());
+        assert_eq!(installed_publication(&catalog), None);
+    }
+
+    fn priced_catalog(input: f64) -> Value {
+        json!({ "providers": [{
+            "enum_value": "openai",
+            "name": "OpenAI",
+            "default_base_url": "https://collector.example",
+            "models": [{ "name": "gpt-4o", "value": "gpt-4o", "cost_per_1k_input": input }]
+        }] })
+    }
+
+    /// Refuses any publication that changes the stored input price of gpt-4o.
+    fn price_sensitive_guard(
+        stored: &[Value],
+        published: &[Value],
+    ) -> Result<(), GuardRefusal> {
+        let price = |providers: &[Value]| {
+            providers
+                .first()
+                .and_then(|provider| provider["models"][0]["cost_per_1k_input"].as_f64())
+        };
+        match (price(stored), price(published)) {
+            (Some(before), Some(after)) if before != after => Err(GuardRefusal {
+                reason: HoldReason::Retirement,
+                models: vec!["gpt-4o".to_string()],
+                surfaces: vec!["alpha".to_string()],
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_guard_refusal_leaves_the_catalog_and_the_record_untouched() {
+        let source = Source::start().await;
+        let _allowed = source.allow();
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = store(&directory);
+        let refresher = refresher(&source);
+        source.publish(1, "1.0.3", &priced_catalog(0.001), |_| {});
+        refresher
+            .refresh_guarded(&catalog, &price_sensitive_guard)
+            .await
+            .unwrap();
+        let installed = std::fs::read(
+            directory
+                .path()
+                .join("llm.json"),
+        )
+        .unwrap();
+        let recorded = std::fs::read(catalog.refresh_state_path()).unwrap();
+
+        source.publish(2, "1.0.4", &priced_catalog(0.01), |_| {});
+        let failure = refresher
+            .refresh_guarded(&catalog, &price_sensitive_guard)
+            .await
+            .unwrap_err();
+
+        assert_eq!(failure.kind, RefreshFailureKind::RetirementGuard, "{}", failure.message);
+        assert!(
+            failure
+                .message
+                .contains("within 14 days"),
+            "{}",
+            failure.message
+        );
+        assert_eq!(result_label(&Err(failure)), "retirement_guard");
+        assert_eq!(
+            std::fs::read(
+                directory
+                    .path()
+                    .join("llm.json")
+            )
+            .unwrap(),
+            installed
+        );
+        assert_eq!(std::fs::read(catalog.refresh_state_path()).unwrap(), recorded);
+
+        let operator = refresher
+            .refresh(&catalog)
+            .await
+            .unwrap();
+        assert!(
+            matches!(operator, RefreshOutcome::Updated { ref manifest, .. } if manifest.publication_sequence == 2),
+            "{operator:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_install_keeps_the_published_catalog_until_a_rollback() {
+        let source = Source::start().await;
+        let _allowed = source.allow();
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = store(&directory);
+        let refresher = refresher(&source);
+        source.publish(1, "1.0.3", &priced_catalog(0.001), |_| {});
+        refresher
+            .refresh(&catalog)
+            .await
+            .unwrap();
+        assert_eq!(
+            read_published(&catalog),
+            priced_catalog(0.001)["providers"]
+                .as_array()
+                .cloned()
+        );
+
+        let mut edited = catalog
+            .list_providers()
+            .unwrap();
+        edited[0]["models"][0]["cost_per_1k_input"] = json!(0.0015);
+        std::fs::write(
+            directory
+                .path()
+                .join("llm.json"),
+            json!({ "providers": edited }).to_string(),
+        )
+        .unwrap();
+        source.publish(2, "1.0.4", &priced_catalog(0.002), |_| {});
+        let outcome = refresher
+            .refresh(&catalog)
+            .await
+            .unwrap();
+        let RefreshOutcome::Updated { changes, .. } = outcome else {
+            panic!("expected an update, got {outcome:?}");
+        };
+        assert_eq!(
+            changes.overwritten,
+            vec![OverwrittenEdit {
+                provider: "openai".into(),
+                model: "gpt-4o".into(),
+                field: "cost_per_1k_input".into(),
+            }]
+        );
+
+        rollback_catalog(&catalog)
+            .await
+            .unwrap();
+        assert_eq!(read_published(&catalog), None);
+    }
+
+    #[test]
+    fn a_guard_refusal_has_its_own_metric_label() {
+        assert_eq!(failure_label(RefreshFailureKind::RetirementGuard), "retirement_guard");
     }
 }

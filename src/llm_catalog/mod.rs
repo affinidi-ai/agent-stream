@@ -7,7 +7,9 @@
 //! (`config_files.llm`) on first run. The storage copy is authoritative at
 //! runtime and is never overwritten by the seed once present.
 
+mod guards;
 pub mod handlers;
+mod install;
 mod lifecycle_notices;
 mod notifications;
 mod refresh;
@@ -16,11 +18,13 @@ pub mod router;
 pub mod store;
 mod update_check;
 
+#[cfg(test)]
+pub(crate) use guards::HoldReason;
 pub use lifecycle_notices::spawn_lifecycle_notices;
 pub use store::{LlmProviderCatalog, retain_enabled_models};
-#[cfg(test)]
-pub(crate) use update_check::UpdateCheckTask;
 pub use update_check::spawn_update_check;
+#[cfg(test)]
+pub(crate) use update_check::{AutoInstall, UpdateCheckTask};
 
 use std::sync::{Arc, OnceLock};
 

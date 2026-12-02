@@ -28,6 +28,9 @@ const ref = (path: string, extra: Partial<LifecycleReference> = {}): LifecycleRe
   ...extra,
 });
 
+const BEFORE_RETIREMENT = Date.parse('2026-12-01T00:00:00Z');
+const AFTER_RETIREMENT = Date.parse('2027-01-15T00:00:00Z');
+
 describe('modelLifecycle', () => {
   describe('saveLifecycleWarning', () => {
     const pipes = [
@@ -40,8 +43,14 @@ describe('modelLifecycle', () => {
     ];
 
     it('names each deprecated model of the saved Surface once', () => {
-      expect(saveLifecycleWarning(pipes, 'p1')).toBe(
+      expect(saveLifecycleWarning(pipes, 'p1', BEFORE_RETIREMENT)).toBe(
         'This Surface uses a deprecated model: gpt-old (deprecated, retires on 2027-01-15). Requests fail from the retirement date.'
+      );
+    });
+
+    it('calls a model retired once its retirement date has passed', () => {
+      expect(saveLifecycleWarning(pipes, 'p1', AFTER_RETIREMENT)).toBe(
+        'This Surface uses a retired model: gpt-old (deprecated, retires on 2027-01-15). Requests to a retired model fail.'
       );
     });
 
@@ -124,15 +133,17 @@ describe('modelLifecycle', () => {
     ];
 
     it('badges the base nodes only, skipping Surface settings', () => {
-      expect(nodeLifecycleBadges(references, null)).toEqual({
+      expect(nodeLifecycleBadges(references, null, BEFORE_RETIREMENT)).toEqual({
         'pipe-upstream': 'Deprecated model',
         'pipe-judge': 'Retired model',
       });
     });
 
     it('badges the nodes of the active Variant', () => {
-      expect(nodeLifecycleBadges(references, 0)).toEqual({ 'pipe-upstream': 'Deprecated model' });
-      expect(nodeLifecycleBadges(references, 1)).toEqual({});
+      expect(nodeLifecycleBadges(references, 0, BEFORE_RETIREMENT)).toEqual({
+        'pipe-upstream': 'Deprecated model',
+      });
+      expect(nodeLifecycleBadges(references, 1, BEFORE_RETIREMENT)).toEqual({});
     });
   });
 
@@ -148,6 +159,12 @@ describe('modelLifecycle', () => {
       'Retired model'
     );
     expect(lifecycleBadgeText([{ status: 'deprecated' }])).toBe('Deprecated model');
+  });
+
+  it('badges a deprecated model retired once its retirement date has passed', () => {
+    const deprecated = { status: 'deprecated' as const, retires_at: '2027-01-15T00:00:00Z' };
+    expect(lifecycleBadgeText([deprecated], BEFORE_RETIREMENT)).toBe('Deprecated model');
+    expect(lifecycleBadgeText([deprecated], AFTER_RETIREMENT)).toBe('Retired model');
   });
 
   it('summarises a reference with its date, never its replacement', () => {
@@ -196,6 +213,12 @@ describe('modelLifecycle', () => {
         ['gpt-old', ['a', 'b']],
         ['o3', ['a']],
       ]);
+    });
+
+    it('marks a group retired once its retirement date has passed', () => {
+      const affected = [pipe('a', [ref('/pipe_type/provider/model')])];
+      expect(groupByRemovedModel(affected, NOW)[0].status).toBe('deprecated');
+      expect(groupByRemovedModel(affected, AFTER_RETIREMENT)[0].status).toBe('retired');
     });
 
     it('names the model and its date when one model is being removed', () => {

@@ -3,6 +3,7 @@ use crate::world::SurfaceWorld;
 
 pub(crate) const BASE_USER_ROLE: &str = "user";
 pub(crate) const ADMINISTRATOR_ROLE: &str = "administrator";
+pub(crate) const POWER_USER_ROLE: &str = "poweruser";
 
 /// Sign in `username` with `role` through the test-only authentication
 /// route, keeping the session client for later steps.

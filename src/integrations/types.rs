@@ -18,7 +18,7 @@ pub enum NotificationType {
 pub enum NotificationAction {
     /// New user awaiting approval
     UserApproval,
-    /// A newer built-in model catalog publication is waiting to be installed
+    /// A built-in model catalog publication was installed, held back, or could not be installed
     LlmCatalogUpdate,
     /// A Surface uses a catalog model that is deprecated or retired
     ModelLifecycle,

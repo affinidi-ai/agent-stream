@@ -3727,10 +3727,11 @@ pub async fn run_axum_proxy(
                         catalog_refresh_url.clone(),
                         allow_insecure_source,
                         notif_store.clone(),
+                        pipe_store.clone(),
                         &vault_rbac_guard,
                     )
                 {
-                    info!("✓ Model list update check started");
+                    info!("✓ Model list update check and automatic install started");
                 }
                 if let (Some(notif_store), Some(pipes)) = (&notification_store, &pipe_store) {
                     crate::llm_catalog::spawn_lifecycle_notices(

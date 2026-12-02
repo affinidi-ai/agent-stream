@@ -129,14 +129,17 @@ capabilities, parameters and request profile. The catalog feeds:
 | --- | --- |
 | `llm.json` in `[storage_paths] llm_configuration` | The built-in catalog. Seeded once from `config_files.llm` (the example is [`config/examples/llm.example.json`](../config/examples/llm.example.json)); the storage copy is authoritative and never overwritten by the seed. |
 | `custom_llm.json` beside it | Operator-defined providers, merged after the built-in ones. Never seeded. |
-| `llm.json.bak` beside it | The built-in catalog before the last refresh. Written by a refresh, restored by a rollback. |
+| `llm.json.bak` beside it | The built-in catalog before the last refresh that changed it. Written by a refresh (an install that changes nothing keeps the existing backup), restored by a rollback. |
 | `llm_catalog_refresh.json` beside it | The refresh record: the accepted publication, its `ETag`, every `version_id` seen and the SHA-256 of the installed `llm.json`. It can hold a signed catalog URL, so each write leaves it, and `llm.json`, readable and writable by the appliance's user only (mode `0600`). Removing it resets rollback protection; see [Refreshing the built-in catalog](#refreshing-the-built-in-catalog). |
+| `llm_catalog_published.json` beside it | The catalog the last install downloaded, as published, used to tell local edits to built-in models from the publication's own values. |
+| `llm_catalog_review.json` beside it | When the last update check succeeded. |
+| `model_lifecycle_notices.json` beside it | The [lifecycle notices](MODEL_LIFECYCLE.md) already sent, per Surface, model and stage, so none repeats. |
 
 `LlmProviderCatalog` reads both from disk through a cache keyed on the two
 files' modification times, so a manual edit or a catalog write takes effect on
 the next read without a restart. A custom provider is dropped from the merge
-when it lacks an identity, reuses a built-in `enum_value`, or repeats an
-earlier custom one. A custom file that is not valid JSON is ignored as a whole.
+when it fails provider validation (a warning names it in the log), reuses a
+built-in `enum_value`, or repeats an earlier custom one. A custom file that is not valid JSON is ignored as a whole.
 
 Both files are checked against the embedded schema
 [`config/schemas/llm_catalog.schema.json`](../config/schemas/llm_catalog.schema.json)
@@ -177,10 +180,12 @@ A model may carry four lifecycle fields:
 
 These rules run with the rest of provider validation: on create, update and
 custom save (`400`), and on a refresh, which refuses the whole publication. A
-custom provider that breaks them is dropped from the merge. The catalog never
-deletes a model to retire it; only its status changes. A refresh keeps a stored
-model the download omits when that model is enabled, or is `deprecated` or
-`retired`. `GET /api/v1/llm-providers` returns the fields as stored.
+custom provider that breaks them is dropped from the merge, with a warning
+naming it in the log. The catalog never deletes a model to retire it; only its
+status changes. A refresh keeps a stored model the download omits when that
+model is disabled (`"enabled": false`), or is `deprecated` or `retired`; it
+drops an omitted model that is enabled and `active`.
+`GET /api/v1/llm-providers` returns the fields as stored.
 
 Dashboard model pickers label a deprecated model "deprecated, retires on
 {date}" (the UTC date of `retires_at`). A retired model is not offered for a new
@@ -264,8 +269,12 @@ since per-request routing can still select them. A Variant is checked when a
 request selects it, and a routing rule's inline target once it is chosen. The
 check runs after source authentication and inbound policy, so a caller that
 fails them gets that refusal, not the model's retirement details. The Sandbox
-refuses such a request the same way, and a realtime voice session is closed
-with an `error` event carrying code `model_retired` and the same message.
+refuses such a request with `410 Gone` and the same message as plain text,
+without the JSON body's `code`, `model`, `replacement` or `config_url`
+([`src/pipes/api.rs`](../src/pipes/api.rs)). A drift evaluation of such a Surface
+is refused too: an evaluation started on demand gets the same `410`, and a
+scheduled one is skipped with a warning in the log. A realtime voice session is
+closed with an `error` event carrying code `model_retired` and the same message.
 
 ### Model usage
 
@@ -284,25 +293,30 @@ the `route` strategy and its merger only when mirror mode merges; failover and
 load-balancing targets count even when their block is off. A disabled Judge and a
 disabled Variant are listed too, so a Surface that turns them back on is still
 found. Deleted Surfaces are skipped. It needs `pipes.view` and returns only the Surfaces
-the caller may list. After each refresh that installs a publication, the
-appliance runs the same scan in the background and logs the number of tenants and
+the caller may list. After each install of a publication, automatic or not, the
+appliance runs the same scan over every Surface and logs the number of tenants and
 references.
 
 ### Refreshing the built-in catalog
 
-A refresh installs a catalog only when a user asks for it. A daily
-[update check](#update-check) tells the holders of `llm_catalog.edit` when a
-newer publication is waiting; it never installs one. That notification links
-to the **Models** page. In the dashboard, the **Install** button of the review
-drawer, opened from **Update available** on the Models page's Built In tab, is
-the only way to run a refresh.
+When `llm_catalog.refresh_url` is set, the daily
+[update check](#update-check) installs each newer publication by itself, unless
+the retirement guard holds it back for an operator. Only appliances with
+`refresh_url` set, which by default means Atlas-managed ones, check or install;
+without it, update `llm.json` by hand. An operator can also run a refresh at any
+time with `POST /api/v1/llm-providers/refresh`, which skips the guard. The dashboard
+shows the installed version and offers no install, review or rollback control.
+
+A refresh replaces the models and prices of built-in providers, so keep local
+prices in a Surface's declared price or its `cost_tracking` override, and
+local providers in `custom_llm.json`, which a refresh never touches.
 
 - `llm_catalog.refresh_url` in `agent-stream.json` names a published catalog
   manifest. Absent or blank, the action is unavailable and
   `GET /api/v1/llm-providers/refresh` answers `available: false`. The same
-  call answers `update_available`, which is `true` while the last update check
-  recorded a pending publication, and `rollback_available`, which is `true`
-  while `llm.json.bak` exists.
+  call answers `rollback_available`, which is `true` while `llm.json.bak`
+  exists, `installed_version` (`null` while rolled back) and
+  `last_checked_at`.
 - The URL is validated at startup (`LlmCatalogConfig::validate` in
   [`src/config/network.rs`](../src/config/network.rs)): it must be absolute,
   carry no credentials, use https and point at a public host. A plain http or
@@ -319,9 +333,12 @@ the only way to run a refresh.
   `http_client::with_strict_validating_resolver`, which re-checks every
   resolved address at connect time against the
   [strict outbound policy](INTEGRATIONS.md#strict-outbound-policy). Neither
-  follows a redirect. With `allow_insecure_source`, the address is checked
-  only before each request, not at connect time, and `HTTP_PROXY` /
-  `HTTPS_PROXY` are honoured. Over plain http the refresh also loses its
+  follows a redirect. With `allow_insecure_source`, both downloads go through
+  `http_client::with_service_endpoint_resolver` instead, which re-checks every
+  resolved address at connect time but allows private ranges: loopback,
+  link-local and cloud metadata addresses are still refused. Either way
+  `HTTP_PROXY` and `HTTPS_PROXY` are ignored, so a mirror must be reachable
+  directly. Over plain http the refresh also loses its
   integrity check: the `sha256` and `size_bytes` come from a manifest on the
   same host and channel, so anyone on the network path can serve a catalog of
   their own, or a manifest with a high `publication_sequence` that refuses
@@ -343,8 +360,8 @@ the only way to run a refresh.
      | --- | --- |
      | `schema_version` | `1` |
      | `publication_sequence` | Positive. Lower than the accepted one, or equal with any other field changed: refused. More than 1,000,000 above the accepted one, or above 2^32 for a first publication: refused. Equal and unchanged: `unchanged`, unless the record is marked rolled back or `llm.json` no longer matches the installed SHA-256; then the publication installs again. |
-     | `version_id` | Not empty. One already used by another publication: refused. |
-     | `version` | Not empty. The release the catalog comes from, shown to the administrator. |
+     | `version_id` | Not empty, at most 128 characters, no control characters. One already used by another publication: refused. |
+     | `version` | Not empty, at most 128 characters, no control characters. The release the catalog comes from, shown to the administrator. |
      | `catalogue_url` | https (http only with `allow_insecure_source`), same host and port as `refresh_url`, no credentials |
      | `sha256` | 64 lowercase hex characters |
      | `size_bytes` | 1 to 8 MiB |
@@ -360,7 +377,8 @@ the only way to run a refresh.
   5. It validates the catalog against the schema (at least one provider,
      a `models` array on every provider, `enum_value`s unique ignoring case)
      and merges it into `llm.json`, copying the previous
-     file to `llm.json.bak`. The new `llm.json` is written to a temporary
+     file to `llm.json.bak`. An install whose merge changes nothing keeps the
+     existing backup (and writes one only when none exists). The new `llm.json` is written to a temporary
      file, flushed to disk and renamed into place, so the runtime never sees
      a partial catalog:
      - A provider already stored takes only `models`, `endpoints`,
@@ -374,8 +392,14 @@ the only way to run a refresh.
        `requires_forward_caller_token`, so a published file cannot change
        where or how a provider key is sent. Administrator changes to models
        and prices of a built-in provider are replaced, apart from each
-       model's `enabled` switch; keep them in the custom
-       catalog, which a refresh never touches.
+       model's `enabled` switch; keep local prices in a Surface's declared
+       price or `cost_tracking` override and local providers in the custom
+       catalog, which a refresh never touches. Each install keeps the
+       catalog it downloaded in `llm_catalog_published.json` next to
+       `llm.json` (readable by the appliance's user only); the next install
+       compares the stored models with it and lists the local edits it
+       replaces in the catalog editors' installed notice. A rollback removes
+       the file, so the install after it lists none.
      - Each model keeps the `enabled` switch of the stored model with the
        same `value`, so a refresh never turns on a model that was turned off
        and never turns off one an administrator has. A model new to a
@@ -436,7 +460,8 @@ the only way to run a refresh.
   running refresh. Each attempt counts in
   `agent_stream_llm_catalog_refresh_total` by `result` (`updated`,
   `unchanged`, `transport_failure`, `validation_failure`,
-  `rollback_rejection`, `hash_mismatch`, `storage_failure`, `conflict`);
+  `rollback_rejection`, `hash_mismatch`, `storage_failure`, `conflict`, and
+  for the automatic install `retirement_guard`);
   `agent_stream_llm_catalog_publication_sequence` is the accepted sequence.
   A refusal caused by what the source served, or by what its host resolves
   to, answers `502` with the reason; `hash_mismatch` and `rollback_rejection`
@@ -481,7 +506,8 @@ the only way to run a refresh.
   again instead of reporting `unchanged`. It does so whether or not
   `refresh_url` is set. If the record cannot be read or updated, the rollback
   fails and the catalog stays as it was. The dashboard has no rollback
-  button; call the endpoint directly.
+  button; call the endpoint directly. A rollback holds until the next
+  publication: the daily check installs only a higher sequence.
 - `POST /api/v1/llm-providers/refresh/reset` with
   `{"publication_sequence": N}` recovers an appliance that a wrong or hostile
   publication pinned to a high sequence. N must be positive and lower than
@@ -500,77 +526,96 @@ the only way to run a refresh.
 When `llm_catalog.refresh_url` is set and the notification store is
 available, a background task
 ([`src/llm_catalog/update_check.rs`](../src/llm_catalog/update_check.rs))
-checks the manifest a few minutes after startup, then every 24 hours. Each
-wait adds a random delay of up to an hour (two minutes for the first check),
-so appliances do not reach the source at the same moment. The interval is
-fixed; there is no setting for it. Only the Active instance checks; a
-Standby looks again every five minutes whether it has become Active.
+checks the manifest a few minutes after startup, then every 24 hours, and
+installs a newer publication by itself. Each wait adds a random delay of up to
+an hour (two minutes for the first check), so appliances do not reach the
+source at the same moment. The interval is fixed; there is no setting for it.
+Only the Active instance checks and installs; a Standby looks again every five
+minutes whether it has become Active, so a promoted instance runs its first
+check within five minutes.
 
-- The check downloads the manifest only, never the catalog, with the same
-  transport rules and manifest checks as a refresh. It sends its own `ETag`
-  as `If-None-Match`, kept apart from the refresh's, so a check never makes a
-  refresh skip its download.
-- A valid publication the refresh would accept that is newer than the
-  accepted one, or the first, is recorded as pending in
-  `llm_catalog_refresh.json`. An older, changed or reused publication is
-  refused and logged at `warn`, as by a refresh. After a rollback the
-  accepted sequence is unchanged, so the publication rolled back from is not
-  reported again.
-- While a publication is pending, each check gives a notification to every
-  approved user whose role holds `llm_catalog.edit` under the RBAC
-  configuration and who has no notification for that sequence, read or
-  unread. A user who gains the permission later, or who deleted the
-  notification, gets one on the next check; a user who has one gets no
-  second. The notification has type `system` and metadata `action`
-  (`llm_catalog_update`), `version` (trimmed, control characters removed, at
-  most 64 characters), `publication_sequence` and `published_at`; no URL or
-  hash from the manifest.
-- Each successful check records its time as `last_checked_at` in
-  `llm_catalog_review.json` next to `llm.json`. `GET /api/v1/llm-providers/refresh`
-  also answers `installed_version` (`null` while rolled back), `last_checked_at`,
-  `waiting` (`version`, `version_id`, `published_at` of the pending publication)
-  and `later`.
-- The notification links to the **Models** page. Its **Update available**
-  button, shown to holders of `llm_catalog.edit` while `update_available` is
-  `true`, counts the new models of switched-on providers and opens the review
-  drawer. A provider is switched on when it is not `enabled: false` and is not
-  awaiting approval (`added_by_refresh`). New models are optional: nothing
-  changes on a Surface.
-- `GET /api/v1/llm-providers/refresh/review` downloads the pending catalog with
-  the same transport, size and SHA-256 checks as a refresh, once per
-  publication, without changing `llm.json`. It answers `version`, `version_id`,
-  `new_model_count`, `providers[]` (`enum_value`, `name`, `installed`,
-  `switched_on`, `models[]`), `removed_models[]` and `affected_pipes[]`. A model
-  is new when the installed provider has no model with the same `value`; a new
-  model marked `deprecated` or `retired` is not counted. `removed_models[]`
-  (`provider`, `provider_name`, `value`, `name` and the model's lifecycle
-  fields) lists the installed models the publication marks `deprecated` or
-  `retired` with a lifecycle the installed entry does not already have,
-  earliest `retires_at` first. `affected_pipes[]`, in the shape of
-  `GET /v1/pipes-model-lifecycle`, lists the Surfaces that use one of them,
-  limited like that route to the Surfaces the caller may list, so a token
-  narrowed to a tenant or resource pattern sees only its own. It answers `404` when nothing is pending, `400` without
-  `refresh_url` and `502` when the source fails.
-- `POST /api/v1/llm-providers/refresh/later` with `{"version_id"}` stores
-  `later_version_id` in `llm_catalog_review.json` and logs the caller; the
-  status route reports it as `later`. It answers `409` unless that `version_id`
-  is the pending one. The dashboard does not call it.
-- The drawer's **Install** button calls
-  `POST /api/v1/llm-providers/refresh`, which reads the manifest
-  again and installs whatever publication is current. When a refresh answers
-  `updated` or `unchanged`, the pending publication is cleared and every
-  unread update notification at or below the accepted sequence is marked
-  read for every user.
-- A failed check leaves the catalog and the pending publication as they
-  were and is retried on the next check. Each check counts in
+- The check downloads the manifest only, with the same transport rules and
+  manifest checks as a refresh. It sends its own `ETag` as `If-None-Match`,
+  kept apart from the refresh's, so a check never makes a refresh skip its
+  download. Each successful check records its time as `last_checked_at` in
+  `llm_catalog_review.json` next to `llm.json`.
+- A valid publication the refresh would accept with a higher sequence than
+  the accepted one, or the first, is recorded as pending in
+  `llm_catalog_refresh.json` and installed at once through the refresh path
+  above, with all its checks and merge rules. Without a higher sequence
+  nothing is installed, so a rollback holds until the next publication. An
+  older, changed or reused publication is refused and logged at `warn`, as by
+  a refresh.
+- Before anything is written, the retirement guard runs on the downloaded
+  catalog ([`src/llm_catalog/guards.rs`](../src/llm_catalog/guards.rs)): the
+  install is held back when a model an existing Surface uses becomes retired,
+  or gets a `retires_at` less than 14 days after the install, and the stored
+  catalog had it neither retired nor due within 14 days. The Surfaces are
+  found with the model usage scan. A retirement 14 or more days out installs,
+  and the lifecycle notices then warn the Surface owners. Price changes never
+  hold an install back.
+
+  A held-back publication leaves `llm.json` and the record unchanged and is
+  counted as `retirement_guard` in
+  `agent_stream_llm_catalog_refresh_total`. It stays pending, so the next
+  daily check tries again. An operator installs it on purpose with
+  `POST /api/v1/llm-providers/refresh`, which skips the guard.
+- Every automatic install and every guard refusal logs a `WARN`
+  `security_audit` event `llm_catalog_auto_install` with `outcome`
+  (`installed` or `retirement_guard`), `version_id`,
+  `publication_sequence`, `catalog_sha256` and
+  `actor_id` `system:auto-install` ([OBSERVABILITY.md](OBSERVABILITY.md)).
+- After an install, whether automatic or through
+  `POST /api/v1/llm-providers/refresh`, every unread model list notification
+  below the accepted sequence, and every one at it except its installed
+  notice, is marked read for every user, the installed notice is given, and
+  the model usage scan and lifecycle notices run. A refresh that answers
+  `unchanged` only marks those notifications read, so the installed notice of
+  the accepted publication stays unread.
+- Model list notifications have type `system` and metadata `action`
+  (`llm_catalog_update`), `outcome`, `version` and `version_id` (each trimmed,
+  control characters removed, at most 64 characters), `publication_sequence`,
+  `published_at` and `models`; no URL or hash from the manifest. Each user gets
+  one per publication (`publication_sequence` and `version_id`, so a new
+  publication after a sequence reset gets its own) and outcome; a user who
+  deleted one gets it again on the next check that gives it.
+
+  | `outcome` | Recipients | Content |
+  | --- | --- | --- |
+  | `installed` | Every approved, not deleted dashboard user | Title "Model catalog updated to v{version}"; text "Model catalog v{version}, published {date}, was installed automatically." ("was installed." for `POST /api/v1/llm-providers/refresh`). `models`: installed models the list newly marks deprecated or retired. When Surfaces use one of them, the text adds "You have a Surface that uses a model that will be deprecated. Choose another model for it before {date}." or, for several, "You have {n} Surfaces that use models that will be deprecated. Choose other models for them before {date}.", where {date} is the earliest `retires_at` of those models and "before {date}" is left out when none has one; `link` is `/llm`, the LLM Surfaces list. Holders of `llm_catalog.edit` also get `overwritten` (`provider`, `model`, `field`): local edits to built-in models the install replaced. |
+  | `held_back` | Approved, not deleted holders of `llm_catalog.edit` | `reason` (`retirement`), `models` that tripped the guard and `surfaces`. |
+  | `failed` | Approved, not deleted holders of `llm_catalog.edit` | The text names what stopped the install. |
+
+  `link`, `surfaces` and any mention of Surfaces appear only when the
+  recipient's role holds `pipes.view` under the RBAC configuration. Lists are
+  capped at 20 entries. The installed notice stands in for the deprecated-stage
+  [model lifecycle notice](#model-lifecycle) of the models it reports: the
+  lifecycle run after the install records that stage as given and fires its
+  `model.deprecated` integration event without a notification of its own. The
+  30-day, 7-day and retirement-day notices are unchanged, and a model the
+  install moves straight to one of those stages gets that stage's notice.
+- A failed install (a hash mismatch, a refused publication, a transport
+  error, a storage failure or a conflict) leaves the catalog as it was and is
+  not retried before the next daily check. A failed check leaves the catalog
+  and the pending publication as they were. Each check counts in
   `agent_stream_llm_catalog_check_total` by `result` (`update_available`,
   `up_to_date`, `not_modified`, `transport_failure`, `validation_failure`,
-  `rollback_rejection`, `storage_failure`). `update_available` counts every
-  check that finds a pending publication, whether or not it creates a
-  notification. `agent_stream_llm_catalog_available_sequence` is the newest
-  sequence the source served; compare it with
-  `agent_stream_llm_catalog_publication_sequence` to find appliances that
-  are behind.
+  `rollback_rejection`, `storage_failure`).
+  `agent_stream_llm_catalog_available_sequence` is the newest sequence the
+  source served; compare it with
+  `agent_stream_llm_catalog_publication_sequence` to find appliances that are
+  behind, for example while a publication is held back.
+- Accepted risk: an automatic install trusts the publication host alone. The
+  manifest and catalog are unsigned; TLS to `refresh_url` and the SHA-256 in a
+  manifest served from the same host are the only checks. Whoever controls
+  that host, the account behind it or the publishing CI can change, on every
+  appliance that installs automatically and within about 25 hours (the daily
+  check plus up to an hour of jitter), the models and prices of built-in
+  providers within the price limits, their endpoints, and model retirement
+  dates, subject only to the retirement guard. Recovery is a rollback
+  (`POST /api/v1/llm-providers/refresh/rollback`) on each appliance plus a sequence
+  reset once a good publication is out. Signed publications are not
+  implemented.
 
 ### Routes and permissions
 
@@ -591,10 +636,8 @@ and the dashboard shows the **Models** page only to holders of
 | `PUT`, `DELETE /api/v1/llm-providers/{enum_value}` | Change or remove one | `llm_catalog.edit` |
 | `GET /api/v1/llm-providers/custom` | The raw custom document and its parsed providers | `llm_catalog.edit` |
 | `PUT /api/v1/llm-providers/custom` | Replace the custom document | `llm_catalog.edit` |
-| `GET /api/v1/llm-providers/refresh` | Whether refresh is configured, the installed and pending publications, and whether a backup can be restored | `llm_catalog.edit` |
-| `GET /api/v1/llm-providers/refresh/review` | New and newly deprecated models in the pending publication, and the Surfaces using the deprecated ones | `llm_catalog.edit` |
-| `POST /api/v1/llm-providers/refresh/later` | Record that the pending publication was put off | `llm_catalog.edit` |
-| `POST /api/v1/llm-providers/refresh` | Refresh from `refresh_url` | `llm_catalog.edit` |
+| `GET /api/v1/llm-providers/refresh` | Whether refresh is configured, whether a backup can be restored, the installed publication and the last check | `llm_catalog.edit` |
+| `POST /api/v1/llm-providers/refresh` | Install from `refresh_url` now, without the automatic install's retirement guard | `llm_catalog.edit` |
 | `POST /api/v1/llm-providers/refresh/rollback` | Restore the backup | `llm_catalog.edit` |
 | `POST /api/v1/llm-providers/refresh/reset` | Lower the accepted publication sequence | `llm_catalog.edit` |
 
@@ -1483,6 +1526,8 @@ unpriced, and its Jurors' text usage is billed per turn.
   pattern governs both which secrets it may reference and which it may create,
   so another tenant can re-register a freed public `secret_id`. The
   request-time `can_reference` re-check keeps that from taking effect.
+- **Automatic model list installs trust the publication host.** Publications
+  are unsigned; see the accepted risk under [Update check](#update-check).
 
 ## Related
 

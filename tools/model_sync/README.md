@@ -122,8 +122,9 @@ node tools/model_sync/publish-builtin-catalog.js --check
 # Validate and write the normalized master file.
 node tools/model_sync/publish-builtin-catalog.js --source dist/llm.json --out dist/llm.json
 
-# Also write the manifest (dist/current.json) for publication 42.
+# Also write the manifest (dist/current.json) for publication 42, checked against publication 41.
 node tools/model_sync/publish-builtin-catalog.js --source dist/llm.json --out dist/llm.json \
+  --previous previous/llm.json \
   --catalogue-url https://models.example.com/llm/1.0.3-42.json --sequence 42 --version 1.0.3
 ```
 
@@ -132,11 +133,12 @@ node tools/model_sync/publish-builtin-catalog.js --source dist/llm.json --out di
 | `--source <path>` | `config/examples/llm.example.json` | Catalog to validate. |
 | `--out <path>` | `dist/llm.json` | Normalized output (ignored with `--check`). |
 | `--check` | off | Validate only; write nothing. |
-| `--previous <path>` | — | Last published catalog. Refuses a catalog that drops any of its providers or models. Writing a manifest without it warns. |
+| `--previous <path>` | — | Last published catalog. Refuses a catalog that drops any of its providers or models. Required to write a manifest, unless `--first-publication` is given. |
+| `--first-publication` | off | No catalog was published before, so a manifest is written without `--previous`. Refused together with `--previous`. |
 | `--catalogue-url <url>` | — | https URL the catalog will be served from, on the same host and port as `refresh_url`, no credentials. Setting it writes the manifest. |
 | `--sequence <n>` | — | `publication_sequence`. Higher than the last publication's, and at most 1,000,000 above it. |
-| `--version <v>` | — | Release the catalog comes from, shown to administrators. |
-| `--version-id <id>` | `<version>:<sequence>` | Publication id. Never reuse one; appliances refuse it. |
+| `--version <v>` | — | Release the catalog comes from, shown to administrators. At most 128 characters, no control characters. |
+| `--version-id <id>` | `<version>:<sequence>` | Publication id. Never reuse one; appliances refuse it. At most 128 characters, no control characters. |
 | `--manifest-out <path>` | `current.json` next to `--out` | Manifest output. |
 | `--changelog-out <path>` | `--out` with `.changelog.md` | Changelog of this version, written with the manifest. |
 
@@ -144,7 +146,7 @@ The manifest carries the SHA-256 and byte size of the catalog as written, so
 publish that exact file, unchanged, at `--catalogue-url`.
 
 Writing the manifest also writes the version's changelog: the models added,
-deprecated and retired since `--previous` (every model is added without it),
+deprecated and retired since `--previous` (every model is added with `--first-publication`),
 with each retirement date and replacement. Publish it with the catalog.
 
 With `--previous`, the [model lifecycle policy](../../docs/MODEL_LIFECYCLE.md)
@@ -184,10 +186,9 @@ directly. The manifest names the catalog's URL, SHA-256 and size.
    "llm_catalog": { "refresh_url": "https://models.example.com/llm/current.json" }
    ```
 
-4. Once the appliance's daily check finds the new manifest, model catalog
-   editors get a model list notification. On the appliance's **Models** page,
-   click **Update available**, review the drawer, then click **Install model
-   list**. The backend downloads the manifest, checks it, downloads the catalog,
+4. Once the appliance's daily check finds the new manifest, it installs the
+   list by itself, unless the retirement guard holds it back for an
+   operator, and notifies its users. The backend downloads the manifest, checks it, downloads the catalog,
    verifies its size and SHA-256, re-validates it against the same schema, and
    merges it into the built-in catalog, keeping the previous file as
    `llm.json.bak`. The full rules are in

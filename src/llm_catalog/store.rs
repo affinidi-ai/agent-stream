@@ -279,9 +279,9 @@ impl LlmProviderCatalog {
     }
 
     /// Built-in providers (`llm.json`) followed by every valid custom provider.
-    /// Invalid custom providers (missing identity, colliding with a built-in
-    /// `enum_value`, or duplicated) are silently dropped so a bad custom file
-    /// can never break the runtime catalog.
+    /// Invalid custom providers (failing provider validation, colliding with a
+    /// built-in `enum_value`, or duplicated) are dropped, a failed validation
+    /// with a warning, so a bad custom file can never break the runtime catalog.
     fn merge_custom(
         &self,
         mut builtin: Vec<Value>,
@@ -323,8 +323,16 @@ impl LlmProviderCatalog {
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         for provider in self.read_custom_doc() {
-            let Ok(enum_value) = validate_provider(&provider) else {
-                continue;
+            let enum_value = match validate_provider(&provider) {
+                Ok(enum_value) => enum_value,
+                Err(e) => {
+                    warn!(
+                        provider = ?provider_enum_value(&provider),
+                        error = ?e,
+                        "Ignored a custom LLM provider that is not valid"
+                    );
+                    continue;
+                }
             };
             let lowered = enum_value.to_ascii_lowercase();
             if builtin_enums.contains(&lowered) || !seen.insert(lowered) {
@@ -579,6 +587,20 @@ impl LlmProviderCatalog {
         let backup = self.backup_path();
         let current = std::fs::read(&self.path)
             .map_err(|e| CatalogError::Io(format!("failed to read LLM catalog {}: {}", self.path.display(), e)))?;
+        if current == serialized {
+            // A repeated install keeps the backup of the catalog before the first.
+            if !backup.exists() {
+                write_file_atomically(&backup, &current).map_err(|e| {
+                    CatalogError::Io(format!("failed to back up existing catalog to {}: {}", backup.display(), e))
+                })?;
+            }
+            return Ok(BuiltinRefresh {
+                providers: providers.len(),
+                added,
+                skipped,
+                sha256: sha256_hex(&serialized),
+            });
+        }
         write_file_atomically(&backup, &current).map_err(|e| {
             CatalogError::Io(format!("failed to back up existing catalog to {}: {}", backup.display(), e))
         })?;
@@ -3102,6 +3124,38 @@ mod tests {
         );
         // The backup is consumed by the restore (renamed back into place).
         assert!(!store.backup_path().exists());
+    }
+
+    #[tokio::test]
+    async fn repeating_an_install_keeps_the_backup_of_the_catalog_before_it() {
+        let (store, _custom) = store_with_builtin("refresh_repeat_keeps_backup");
+        let doc = serde_json::json!({ "providers": [listed("anthropic")] });
+        store
+            .refresh_builtin(doc.clone())
+            .await
+            .unwrap();
+        let backup = std::fs::read(store.backup_path()).unwrap();
+        store
+            .refresh_builtin(doc)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(store.backup_path()).unwrap(), backup);
+
+        std::fs::remove_file(store.backup_path()).unwrap();
+        store
+            .refresh_builtin(serde_json::json!({ "providers": [listed("anthropic")] }))
+            .await
+            .unwrap();
+        assert!(store.has_backup(), "an install that changes nothing writes a missing backup");
+        std::fs::write(store.backup_path(), &backup).unwrap();
+
+        assert_eq!(
+            store
+                .rollback_builtin()
+                .await
+                .unwrap(),
+            1
+        );
     }
 
     #[tokio::test]

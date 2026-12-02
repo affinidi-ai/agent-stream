@@ -37,9 +37,20 @@ export async function fetchModelLifecycleUsage(): Promise<AffectedPipe[]> {
 export const isDashboardPath = (url: string): boolean =>
   url.startsWith('/') && !url.startsWith('//') && !url.includes('\\');
 
+const timeOf = (timestamp?: string): number => {
+  const time = timestamp ? new Date(timestamp).getTime() : NaN;
+  return Number.isNaN(time) ? Number.POSITIVE_INFINITY : time;
+};
+
+/** Whether requests to the model are refused at `now`, as the backend decides. */
+const isRetired = (model: ModelLifecycleFields, now: number): boolean =>
+  model.status === 'retired' || timeOf(model.retires_at) <= now;
+
 /** Short badge text for a set of references: retired wins over deprecated. */
-export const lifecycleBadgeText = (references: ModelLifecycleFields[]): string =>
-  references.some(r => r.status === 'retired') ? 'Retired model' : 'Deprecated model';
+export const lifecycleBadgeText = (
+  references: ModelLifecycleFields[],
+  now: number = Date.now()
+): string => (references.some(r => isRetired(r, now)) ? 'Retired model' : 'Deprecated model');
 
 /** One line per reference: `<model> (<lifecycle note>)`. It never suggests a replacement. */
 export const lifecycleSummary = (reference: LifecycleReference): string => {
@@ -60,11 +71,6 @@ export const removalDateText = (timestamp: string): string => {
       });
 };
 
-const timeOf = (timestamp?: string): number => {
-  const time = timestamp ? new Date(timestamp).getTime() : NaN;
-  return Number.isNaN(time) ? Number.POSITIVE_INFINITY : time;
-};
-
 /** Earliest `retires_at` among the references, or `undefined` when none carries one. */
 export const earliestRetirement = (references: ModelLifecycleFields[]): string | undefined =>
   references
@@ -79,7 +85,10 @@ export interface RemovalGroup extends ModelLifecycleFields {
 }
 
 /** Group Surfaces by the model being removed, earliest removal first. */
-export function groupByRemovedModel(affected: AffectedPipe[]): RemovalGroup[] {
+export function groupByRemovedModel(
+  affected: AffectedPipe[],
+  now: number = Date.now()
+): RemovalGroup[] {
   const groups = new Map<string, RemovalGroup>();
   for (const pipe of affected) {
     for (const reference of pipe.references) {
@@ -93,7 +102,7 @@ export function groupByRemovedModel(affected: AffectedPipe[]): RemovalGroup[] {
         };
         groups.set(reference.model, group);
       }
-      if (reference.status === 'retired') group.status = 'retired';
+      if (isRetired(reference, now)) group.status = 'retired';
       group.retires_at = earliestRetirement([group, reference]);
       if (!group.pipes.some(p => p.id === pipe.pipe_id)) {
         group.pipes.push({ id: pipe.pipe_id, name: pipe.pipe_name });
@@ -139,11 +148,20 @@ export function removalStripText(groups: RemovalGroup[], now: number = Date.now(
  * Warning shown after a Surface is saved while it uses deprecated or retired
  * models, one entry per model; `null` when it uses none.
  */
-export function saveLifecycleWarning(pipes: AffectedPipe[], pipeId: string): string | null {
+export function saveLifecycleWarning(
+  pipes: AffectedPipe[],
+  pipeId: string,
+  now: number = Date.now()
+): string | null {
   const references = pipes.find(pipe => pipe.pipe_id === pipeId)?.references ?? [];
   if (references.length === 0) return null;
   const models = [...new Set(references.map(lifecycleSummary))];
-  return `This Surface uses ${models.length === 1 ? 'a deprecated model' : 'deprecated models'}: ${models.join(', ')}. Requests fail from the retirement date.`;
+  const retired = references.some(reference => isRetired(reference, now));
+  const label = retired ? 'retired' : 'deprecated';
+  const consequence = retired
+    ? 'Requests to a retired model fail.'
+    : 'Requests fail from the retirement date.';
+  return `This Surface uses ${models.length === 1 ? `a ${label} model` : `${label} models`}: ${models.join(', ')}. ${consequence}`;
 }
 
 /** Whether a notification is a staged model lifecycle notice. */
@@ -206,7 +224,8 @@ export function modelRefTarget(path: string): ModelRefTarget | null {
 /** Badge text per builder node for the references set on one Variant (`null` = base). */
 export function nodeLifecycleBadges(
   references: LifecycleReference[],
-  variantIndex: number | null
+  variantIndex: number | null,
+  now: number = Date.now()
 ): Record<string, string> {
   const byNode: Record<string, LifecycleReference[]> = {};
   for (const reference of references) {
@@ -217,7 +236,7 @@ export function nodeLifecycleBadges(
     (byNode[target.nodeId] ??= []).push(reference);
   }
   return Object.fromEntries(
-    Object.entries(byNode).map(([nodeId, refs]) => [nodeId, lifecycleBadgeText(refs)])
+    Object.entries(byNode).map(([nodeId, refs]) => [nodeId, lifecycleBadgeText(refs, now)])
   );
 }
 
@@ -248,16 +267,13 @@ export function nodeLifecycleModels(
   return byNode;
 }
 
-const isPast = (model: ModelLifecycleFields, now: number): boolean =>
-  model.retires_at ? timeOf(model.retires_at) <= now : model.status === 'retired';
-
 /** Popover text for a canvas node that uses a model being removed. */
 export function removalAttentionText(
   model: NodeLifecycleModel,
   nodeLabel: string,
   now: number = Date.now()
 ): { title: string; lead: string; emphasis: string; detail: string } {
-  const past = isPast(model, now);
+  const past = isRetired(model, now);
   return {
     title: past ? 'Model removed' : 'Model being removed',
     lead: `This ${nodeLabel} uses `,

@@ -1,16 +1,12 @@
-//! Review of a waiting model list before it is installed.
+//! What a model list publication changes in the installed catalog.
 //!
-//! The review lists, per provider, the models the waiting publication adds
-//! and whether the provider is switched on. Only models of switched-on
-//! providers are counted: a refresh adds the others disabled. It also lists
-//! the installed models the publication newly marks deprecated or retired.
+//! It lists the installed models the publication newly marks deprecated or
+//! retired, and the local edits to built-in models the install replaces.
 //!
 //! `llm_catalog_review.json`, next to `llm.json`, records when the last update
-//! check succeeded and the `version_id` of the publication an administrator
-//! put off with **Later**. The model catalog is appliance-wide, so the record
-//! is too.
+//! check succeeded. The model catalog is appliance-wide, so the record is too.
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -18,10 +14,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::refresh::{CatalogManifest, RefreshFailure, RefreshFailureKind, download_catalog};
 use super::store::{
-    CatalogError, LlmProviderCatalog, ModelLifecycle, ModelStatus, awaits_approval, model_lifecycle,
-    write_file_atomically,
+    CatalogError, LlmProviderCatalog, ModelLifecycle, ModelStatus, model_lifecycle, write_file_atomically,
 };
 
 const RECORD_FILE: &str = "llm_catalog_review.json";
@@ -32,8 +26,6 @@ static RECORD_LOCK: Mutex<()> = Mutex::new(());
 pub(crate) struct ReviewRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_checked_at: Option<DateTime<Utc>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub later_version_id: Option<String>,
 }
 
 fn record_path(catalog: &LlmProviderCatalog) -> PathBuf {
@@ -52,15 +44,15 @@ pub(crate) fn read_record(catalog: &LlmProviderCatalog) -> Result<ReviewRecord, 
     }
 }
 
-fn update_record(
+pub(crate) fn record_check(
     catalog: &LlmProviderCatalog,
-    change: impl FnOnce(&mut ReviewRecord),
+    at: DateTime<Utc>,
 ) -> Result<(), CatalogError> {
     let _guard = RECORD_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut record = read_record(catalog)?;
-    change(&mut record);
+    record.last_checked_at = Some(at);
     let path = record_path(catalog);
     let serialized = serde_json::to_vec_pretty(&record)
         .map_err(|e| CatalogError::Io(format!("failed to serialize the review record: {e}")))?;
@@ -68,37 +60,7 @@ fn update_record(
         .map_err(|e| CatalogError::Io(format!("failed to write {}: {e}", path.display())))
 }
 
-pub(crate) fn record_check(
-    catalog: &LlmProviderCatalog,
-    at: DateTime<Utc>,
-) -> Result<(), CatalogError> {
-    update_record(catalog, |record| record.last_checked_at = Some(at))
-}
-
-pub(crate) fn put_off(
-    catalog: &LlmProviderCatalog,
-    version_id: &str,
-) -> Result<(), CatalogError> {
-    update_record(catalog, |record| record.later_version_id = Some(version_id.to_string()))
-}
-
-#[derive(Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct NewModel {
-    pub value: String,
-    pub name: String,
-}
-
-#[derive(Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct ProviderNewModels {
-    pub enum_value: String,
-    pub name: String,
-    /// Whether `llm.json` holds the provider; a new one is added switched off.
-    pub installed: bool,
-    pub switched_on: bool,
-    pub models: Vec<NewModel>,
-}
-
-fn text<'a>(
+pub(super) fn text<'a>(
     document: &'a Value,
     key: &str,
 ) -> Option<&'a str> {
@@ -107,80 +69,8 @@ fn text<'a>(
         .and_then(Value::as_str)
 }
 
-fn switched_on(provider: &Value) -> bool {
-    provider
-        .get("enabled")
-        .and_then(Value::as_bool)
-        != Some(false)
-        && !awaits_approval(provider)
-}
-
-/// A model published deprecated or retired is not offered as new.
-fn is_offered(model: &Value) -> bool {
-    !matches!(
-        model_lifecycle(model).map(|lifecycle| lifecycle.status),
-        Ok(ModelStatus::Deprecated | ModelStatus::Retired)
-    )
-}
-
-fn model_values(provider: &Value) -> HashSet<&str> {
-    provider
-        .get("models")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|model| text(model, "value"))
-        .collect()
-}
-
-/// The models each `published` provider lists that the `stored` provider with
-/// the same id, compared case-insensitively, does not, leaving out models
-/// published deprecated or retired. Providers adding no model are left out.
-pub(crate) fn new_models(
-    stored: &[Value],
-    published: &[Value],
-) -> Vec<ProviderNewModels> {
-    published
-        .iter()
-        .filter_map(|provider| {
-            let enum_value = text(provider, "enum_value")?;
-            let stored = find_provider(stored, enum_value);
-            let known = stored
-                .map(model_values)
-                .unwrap_or_default();
-            let models: Vec<NewModel> = provider
-                .get("models")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter(|model| is_offered(model))
-                .filter_map(|model| {
-                    let value = text(model, "value").filter(|value| !known.contains(value))?;
-                    Some(NewModel {
-                        value: value.to_string(),
-                        name: text(model, "name")
-                            .unwrap_or(value)
-                            .to_string(),
-                    })
-                })
-                .collect();
-            (!models.is_empty()).then(|| ProviderNewModels {
-                enum_value: enum_value.to_string(),
-                name: stored
-                    .and_then(|stored| text(stored, "name"))
-                    .or_else(|| text(provider, "name"))
-                    .unwrap_or(enum_value)
-                    .to_string(),
-                installed: stored.is_some(),
-                switched_on: stored.is_some_and(switched_on),
-                models,
-            })
-        })
-        .collect()
-}
-
-/// An installed model the waiting publication newly marks deprecated or retired.
-#[derive(Debug, PartialEq, Eq, Serialize)]
+/// An installed model the publication newly marks deprecated or retired.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct RemovedModel {
     /// Id of the stored provider.
     pub provider: String,
@@ -191,7 +81,7 @@ pub(crate) struct RemovedModel {
     pub lifecycle: ModelLifecycle,
 }
 
-fn find_provider<'a>(
+pub(super) fn find_provider<'a>(
     stored: &'a [Value],
     enum_value: &str,
 ) -> Option<&'a Value> {
@@ -200,7 +90,7 @@ fn find_provider<'a>(
         .find(|stored| text(stored, "enum_value").is_some_and(|stored| stored.eq_ignore_ascii_case(enum_value)))
 }
 
-fn find_model<'a>(
+pub(super) fn find_model<'a>(
     provider: &'a Value,
     value: &str,
 ) -> Option<&'a Value> {
@@ -215,7 +105,7 @@ fn find_model<'a>(
 /// The models a `stored` provider holds that the `published` one marks
 /// deprecated or retired with a lifecycle the stored entry does not already
 /// carry, earliest retirement first. Models the appliance does not hold are
-/// left out: a refresh never offers them.
+/// left out.
 pub(crate) fn removed_models(
     stored: &[Value],
     published: &[Value],
@@ -291,96 +181,75 @@ pub(crate) fn lifecycle_providers(removed: &[RemovedModel]) -> Vec<Value> {
     providers
 }
 
-pub(crate) fn counted_new_models(providers: &[ProviderNewModels]) -> usize {
-    providers
-        .iter()
-        .filter(|provider| provider.switched_on)
-        .map(|provider| provider.models.len())
-        .sum()
+/// A field of a stored built-in model that differed from the last installed
+/// publication, a local edit, and that an install replaced.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub(crate) struct OverwrittenEdit {
+    /// Id of the stored provider.
+    pub provider: String,
+    pub model: String,
+    pub field: String,
 }
 
-/// Download the catalog `manifest` names with the checks a refresh applies and
-/// return its providers. Never changes `llm.json`.
-pub(crate) async fn fetch_published(
-    manifest: &CatalogManifest,
-    allow_insecure_source: bool,
-) -> Result<Vec<Value>, RefreshFailure> {
-    let mut document = download_catalog(manifest, allow_insecure_source).await?;
-    document
-        .get_mut("providers")
-        .and_then(Value::as_array_mut)
-        .map(std::mem::take)
-        .ok_or_else(|| RefreshFailure {
-            kind: RefreshFailureKind::Validation,
-            message: "the catalog has no providers array".to_string(),
-        })
+/// The fields of each stored model that differ from the `baseline` (the last
+/// installed publication) and that `published` replaces with another value.
+/// The `enabled` switch carries over an install, so it is never replaced.
+pub(crate) fn overwritten_edits(
+    baseline: &[Value],
+    stored: &[Value],
+    published: &[Value],
+) -> Vec<OverwrittenEdit> {
+    let mut edits = BTreeSet::new();
+    for provider in published {
+        let Some(id) = text(provider, "enum_value") else {
+            continue;
+        };
+        let (Some(stored_provider), Some(baseline_provider)) = (find_provider(stored, id), find_provider(baseline, id))
+        else {
+            continue;
+        };
+        let provider_id = text(stored_provider, "enum_value").unwrap_or(id);
+        for model in provider
+            .get("models")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(value) = text(model, "value") else {
+                continue;
+            };
+            let (Some(stored_model), Some(baseline_model)) =
+                (find_model(stored_provider, value), find_model(baseline_provider, value))
+            else {
+                continue;
+            };
+            let fields: BTreeSet<&String> = [stored_model, baseline_model]
+                .into_iter()
+                .filter_map(Value::as_object)
+                .flat_map(|fields| fields.keys())
+                .filter(|field| field.as_str() != "enabled")
+                .collect();
+            for field in fields {
+                let local = stored_model.get(field);
+                if local != baseline_model.get(field) && model.get(field) != local {
+                    edits.insert(OverwrittenEdit {
+                        provider: provider_id.to_string(),
+                        model: value.to_string(),
+                        field: field.clone(),
+                    });
+                }
+            }
+        }
+    }
+    edits.into_iter().collect()
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::llm_catalog::refresh::CatalogManifest;
     use crate::llm_catalog::store::sha256_hex;
-    use axum::http::StatusCode;
-    use axum::response::IntoResponse;
     use serde_json::json;
-    use std::sync::{Arc, Mutex as StdMutex};
-
-    /// A source serving one catalog at `/llm/v1/catalogues/c.json`.
-    pub(crate) struct Source {
-        pub base: String,
-        catalog: Arc<StdMutex<Vec<u8>>>,
-        server: tokio::task::JoinHandle<()>,
-    }
-
-    impl Drop for Source {
-        fn drop(&mut self) {
-            self.server.abort();
-        }
-    }
-
-    impl Source {
-        pub(crate) async fn start() -> Self {
-            let catalog: Arc<StdMutex<Vec<u8>>> = Arc::default();
-            let served = catalog.clone();
-            let app = axum::Router::new().route(
-                "/llm/v1/catalogues/c.json",
-                axum::routing::get(move || {
-                    let body = served.lock().unwrap().clone();
-                    async move { (StatusCode::OK, body).into_response() }
-                }),
-            );
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-                .await
-                .unwrap();
-            let address = listener.local_addr().unwrap();
-            let server = tokio::spawn(async move {
-                axum::serve(listener, app)
-                    .await
-                    .unwrap()
-            });
-            Self {
-                base: format!("http://{address}/llm/v1"),
-                catalog,
-                server,
-            }
-        }
-
-        pub(crate) fn catalog_url(&self) -> String {
-            format!("{}/catalogues/c.json", self.base)
-        }
-
-        /// Serve `document` and return the manifest that names it.
-        pub(crate) fn publish(
-            &self,
-            sequence: u64,
-            document: &Value,
-        ) -> CatalogManifest {
-            let bytes = serde_json::to_vec(document).unwrap();
-            let manifest = manifest(sequence, &self.catalog_url(), &bytes);
-            *self.catalog.lock().unwrap() = bytes;
-            manifest
-        }
-    }
 
     pub(crate) fn manifest(
         sequence: u64,
@@ -450,69 +319,8 @@ pub(crate) mod tests {
         .unwrap();
     }
 
-    fn values(providers: &[ProviderNewModels]) -> Vec<(&str, bool, bool, Vec<&str>)> {
-        providers
-            .iter()
-            .map(|p| {
-                (
-                    p.enum_value.as_str(),
-                    p.installed,
-                    p.switched_on,
-                    p.models
-                        .iter()
-                        .map(|m| m.value.as_str())
-                        .collect(),
-                )
-            })
-            .collect()
-    }
-
     #[test]
-    fn only_new_models_of_switched_on_providers_are_counted() {
-        let stored = vec![
-            provider("openai", &["gpt-4o"], json!({})),
-            provider("anthropic", &["claude-3"], json!({ "enabled": false })),
-            provider("mistral", &["m1"], json!({ "enabled": false, "added_by_refresh": true })),
-            provider("cohere", &["c1"], json!({ "added_by_refresh": true })),
-            provider("gemini", &["g1"], json!({ "enabled": true })),
-        ];
-        let published = vec![
-            provider("OpenAI", &["gpt-4o", "gpt-5"], json!({})),
-            provider("anthropic", &["claude-3", "claude-4"], json!({})),
-            provider("mistral", &["m1", "m2"], json!({})),
-            provider("cohere", &["c1", "c2"], json!({})),
-            provider("gemini", &["g1"], json!({})),
-            provider("newco", &["x1", "x2"], json!({})),
-        ];
-
-        let review = new_models(&stored, &published);
-
-        assert_eq!(
-            values(&review),
-            vec![
-                ("OpenAI", true, true, vec!["gpt-5"]),
-                ("anthropic", true, false, vec!["claude-4"]),
-                ("mistral", true, false, vec!["m2"]),
-                ("cohere", true, false, vec!["c2"]),
-                ("newco", false, false, vec!["x1", "x2"]),
-            ]
-        );
-        assert_eq!(review[0].name, "OPENAI");
-        assert_eq!(review[0].models[0].name, "gpt-5 name");
-        assert_eq!(counted_new_models(&review), 1);
-    }
-
-    #[test]
-    fn a_switched_on_provider_counts_its_new_models() {
-        let stored = vec![provider("mistral", &["m1"], json!({ "enabled": true }))];
-        let published = vec![provider("mistral", &["m1", "m2", "m3"], json!({}))];
-
-        assert_eq!(counted_new_models(&new_models(&stored, &published)), 2);
-        assert_eq!(counted_new_models(&new_models(&stored, &stored)), 0);
-    }
-
-    #[test]
-    fn the_record_keeps_the_check_and_the_put_off_version_apart() {
+    fn the_record_keeps_the_last_check() {
         let directory = tempfile::tempdir().unwrap();
         let catalog = catalog(&directory);
         assert_eq!(read_record(&catalog).unwrap(), ReviewRecord::default());
@@ -521,15 +329,8 @@ pub(crate) mod tests {
             .parse()
             .unwrap();
         record_check(&catalog, at).unwrap();
-        put_off(&catalog, "agent-stream:5").unwrap();
 
-        assert_eq!(
-            read_record(&catalog).unwrap(),
-            ReviewRecord {
-                last_checked_at: Some(at),
-                later_version_id: Some("agent-stream:5".to_string()),
-            }
-        );
+        assert_eq!(read_record(&catalog).unwrap(), ReviewRecord { last_checked_at: Some(at) });
     }
 
     #[test]
@@ -539,35 +340,7 @@ pub(crate) mod tests {
         std::fs::write(record_path(&catalog), "not json").unwrap();
 
         assert!(matches!(read_record(&catalog), Err(CatalogError::Io(_))));
-        assert!(put_off(&catalog, "agent-stream:5").is_err());
-    }
-
-    #[test]
-    fn a_model_published_deprecated_or_retired_is_not_new() {
-        let stored = vec![provider("openai", &["gpt-4o"], json!({ "enabled": true }))];
-        let mut published = provider("openai", &["gpt-4o", "gpt-5", "gpt-old", "gpt-gone"], json!({}));
-        published["models"][2]["status"] = json!("deprecated");
-        published["models"][3]["status"] = json!("retired");
-
-        let review = new_models(&stored, &[published]);
-
-        assert_eq!(values(&review), vec![("openai", true, true, vec!["gpt-5"])]);
-        assert_eq!(counted_new_models(&review), 1);
-    }
-
-    #[test]
-    fn a_model_published_active_is_new() {
-        let stored = vec![provider("openai", &["gpt-4o"], json!({}))];
-        let mut published = provider("openai", &["gpt-4o", "gpt-5", "gpt-6"], json!({}));
-        published["models"][1]["status"] = json!("active");
-
-        let review = new_models(&stored, &[published.clone()]);
-        assert_eq!(values(&review), vec![("openai", true, true, vec!["gpt-5", "gpt-6"])]);
-        assert_eq!(counted_new_models(&review), 2);
-
-        published["models"][1]["status"] = json!("deprecated");
-        published["models"][2]["status"] = json!("retired");
-        assert!(new_models(&stored, &[published]).is_empty());
+        assert!(record_check(&catalog, Utc::now()).is_err());
     }
 
     #[test]
@@ -657,34 +430,46 @@ pub(crate) mod tests {
         assert!(lifecycle_providers(&[]).is_empty());
     }
 
-    #[tokio::test]
-    async fn the_published_catalog_is_read_only_when_it_matches_the_manifest() {
-        let source = Source::start().await;
-        let _allowed = crate::url_validation::test_service_endpoints::allow(&[source.catalog_url()]);
-        let document = json!({ "providers": [provider("openai", &["gpt-4o", "gpt-5"], json!({}))] });
-        let manifest = source.publish(2, &document);
+    fn priced(
+        input: f64,
+        label: &str,
+    ) -> Vec<Value> {
+        vec![json!({ "enum_value": "openai", "models": [
+            { "value": "gpt-4o", "name": label, "cost_per_1k_input": input, "enabled": true },
+            { "value": "gpt-5", "name": "GPT-5", "cost_per_1k_input": 0.001 },
+        ] })]
+    }
 
-        let providers = fetch_published(&manifest, true)
-            .await
-            .unwrap();
+    #[test]
+    fn local_edits_the_install_replaces_are_listed() {
+        let baseline = priced(0.002, "GPT-4o");
+        let mut stored = priced(0.003, "GPT-4o");
+        stored[0]["models"][0]["enabled"] = json!(false);
+        stored[0]["models"][0]["notes"] = json!("ours");
+        let published = priced(0.0025, "GPT-4o");
+
         assert_eq!(
-            providers,
-            document["providers"]
-                .as_array()
-                .unwrap()
-                .clone()
+            overwritten_edits(&baseline, &stored, &published),
+            vec![
+                OverwrittenEdit {
+                    provider: "openai".into(),
+                    model: "gpt-4o".into(),
+                    field: "cost_per_1k_input".into(),
+                },
+                OverwrittenEdit {
+                    provider: "openai".into(),
+                    model: "gpt-4o".into(),
+                    field: "notes".into(),
+                },
+            ]
         );
+    }
 
-        let mut changed = manifest.clone();
-        changed.sha256 = "0".repeat(64);
-        let refused = fetch_published(&changed, true)
-            .await
-            .unwrap_err();
-        assert_eq!(refused.kind, RefreshFailureKind::HashMismatch);
-
-        let refused = fetch_published(&manifest, false)
-            .await
-            .unwrap_err();
-        assert_eq!(refused.kind, RefreshFailureKind::Validation);
+    #[test]
+    fn an_edit_the_publication_keeps_or_an_unedited_model_is_not_listed() {
+        let baseline = priced(0.002, "GPT-4o");
+        assert!(overwritten_edits(&baseline, &priced(0.003, "GPT-4o"), &priced(0.003, "GPT-4o")).is_empty());
+        assert!(overwritten_edits(&baseline, &baseline, &priced(0.0025, "GPT 4o")).is_empty());
+        assert!(overwritten_edits(&[], &priced(0.003, "GPT-4o"), &priced(0.0025, "GPT-4o")).is_empty());
     }
 }

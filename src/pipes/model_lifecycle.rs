@@ -95,7 +95,7 @@ impl CatalogLifecycles {
                 if lifecycle.status == ModelStatus::Active {
                     continue;
                 }
-                by_provider.insert((enum_value.to_string(), value.to_string()), lifecycle);
+                by_provider.insert((enum_value.to_ascii_lowercase(), value.to_string()), lifecycle);
             }
         }
         Self { by_provider, by_model }
@@ -113,7 +113,7 @@ impl CatalogLifecycles {
         match provider_type {
             Some(provider) => self
                 .by_provider
-                .get(&(provider.to_string(), model.to_string())),
+                .get(&(provider.to_ascii_lowercase(), model.to_string())),
             None => self
                 .by_model
                 .get(model)
@@ -514,6 +514,24 @@ mod tests {
         ]);
 
         assert_eq!(usage, ModelLifecycleUsage::default());
+    }
+
+    #[test]
+    fn test_provider_type_matches_regardless_of_case() {
+        let lifecycles = CatalogLifecycles::from_providers(&[json!({ "enum_value": "OpenAI", "models": [
+            { "name": "Gone", "value": "gpt-gone", "status": "retired", "retires_at": RETIRES_AT },
+        ] })]);
+
+        for provider in ["openai", "OpenAI", "OPENAI"] {
+            assert_eq!(
+                lifecycles
+                    .lookup(Some(provider), "gpt-gone")
+                    .map(|lifecycle| lifecycle.status),
+                Some(ModelStatus::Retired),
+                "{provider}"
+            );
+        }
+        assert!(lifecycles.lookup(Some("anthropic"), "gpt-gone").is_none());
     }
 
     #[test]

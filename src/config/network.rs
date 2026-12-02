@@ -77,10 +77,12 @@ pub struct NetworkConfig {
 /// Built-in LLM catalog refresh configuration (`llm_catalog` in agent-stream.json).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmCatalogConfig {
-    /// URL of the published catalog manifest Affinidi maintains. The model list
-    /// update check reads it, and an install downloads, schema-validates, and
-    /// installs the catalog it names. When unset, both are unavailable. By default it
-    /// must be an https URL on a public host without credentials.
+    /// URL of the published catalog manifest Affinidi maintains. The daily
+    /// model list check reads it and installs a newer catalog it names
+    /// automatically, unless the retirement guard holds it back; an
+    /// operator can also install it through the refresh API. When unset,
+    /// nothing is checked or installed. By default it must be an https URL on
+    /// a public host without credentials.
     #[serde(default)]
     pub refresh_url: Option<String>,
 

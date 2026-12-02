@@ -27,22 +27,24 @@ const mockPost = apiClient.post as jest.Mock;
 
 type Outcome = 'installed' | 'held_back' | 'failed';
 
-const notification = (
-  action: string,
-  { status = 'new', outcome = 'installed' }: { status?: 'new' | 'read'; outcome?: Outcome } = {}
-) => ({
+const SURFACES_LINK = 'notification-model-list-link';
+
+const MESSAGE = 'Model list 1.0.3, published 2026-11-19, was not installed.';
+
+const notification = (outcome: Outcome, link?: string) => ({
   id: 'n-1',
   title: 'Model list 1.0.3',
-  message: 'Model list 1.0.3 was installed.',
+  message: MESSAGE,
   notification_type: 'system',
   metadata: {
-    action,
+    action: 'llm_catalog_update',
     outcome,
     version: '1.0.3',
     publication_sequence: 3,
-    ...(outcome === 'held_back' ? { reason: 'price_change' } : {}),
+    ...(outcome === 'held_back' ? { reason: 'retirement' } : {}),
+    ...(link !== undefined ? { link } : {}),
   },
-  status,
+  status: 'new',
   created_at: '2026-11-30T00:00:00Z',
   updated_at: '2026-11-30T00:00:00Z',
 });
@@ -57,61 +59,101 @@ const openNotification = async (served: ReturnType<typeof notification>) => {
   fireEvent.click(await screen.findByText('Model list 1.0.3'));
 };
 
-const LINK = 'notification-models-page-link';
-const NOTE = 'notification-model-list-operator-note';
-
 describe('NotificationsPage model list update', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockPermissions = { 'llm_catalog.edit': true };
   });
 
-  it('links to the Models page for an update notification, read or unread', async () => {
-    await openNotification(notification('llm_catalog_update', { status: 'read' }));
+  describe.each([
+    ['with llm_catalog.edit', { 'llm_catalog.edit': true }],
+    ['without llm_catalog.edit', {}],
+  ])('a user %s', (_label, permissions: Record<string, boolean>) => {
+    beforeEach(() => {
+      mockPermissions = permissions;
+    });
 
-    const link = screen.getByTestId(LINK);
-    expect(link).toHaveTextContent('Go to Models page');
-    expect(link).toHaveAttribute('href', '/llm-providers?tab=built-in');
-  });
+    it.each<Outcome>(['installed', 'held_back', 'failed'])(
+      'sees only the title and text for outcome %s',
+      async outcome => {
+        await openNotification(notification(outcome));
 
-  it('offers no install action and never refreshes', async () => {
-    await openNotification(notification('llm_catalog_update', { outcome: 'held_back' }));
+        expect(screen.getAllByText(MESSAGE).length).toBeGreaterThan(0);
+        expect(screen.queryByTestId(SURFACES_LINK)).not.toBeInTheDocument();
+        expect(mockPost).not.toHaveBeenCalled();
+      }
+    );
 
-    expect(screen.queryByTestId('notification-update-model-list-button')).not.toBeInTheDocument();
-    expect(screen.queryByText(/Install it from the Models page/)).not.toBeInTheDocument();
-    expect(mockPost).not.toHaveBeenCalled();
-  });
+    it('sees a Go to LLM Surfaces link when the notification carries one', async () => {
+      await openNotification(notification('installed', '/llm'));
 
-  it('shows no operator note for an installed model list', async () => {
-    await openNotification(notification('llm_catalog_update'));
-
-    expect(screen.getByTestId(LINK)).toBeInTheDocument();
-    expect(screen.queryByTestId(NOTE)).not.toBeInTheDocument();
-  });
-
-  it.each<Outcome>(['held_back', 'failed'])(
-    'tells an llm_catalog.edit holder an operator decides for outcome %s',
-    async outcome => {
-      await openNotification(notification('llm_catalog_update', { outcome }));
-
-      expect(screen.getByTestId(NOTE)).toHaveTextContent(
-        'An operator decides whether to install this model list.'
+      const link = screen.getByTestId(SURFACES_LINK);
+      expect(link).toHaveTextContent('Go to LLM Surfaces');
+      expect(link).toHaveAttribute('href', '/llm');
+      const paragraph = screen.getByText(
+        (_, element) =>
+          element?.tagName === 'P' && element.textContent === `${MESSAGE} Go to LLM Surfaces`
       );
+      expect(paragraph).toContainElement(link);
+    });
+  });
+
+  it.each(['//evil', 'https://x'])('renders no link for the off-dashboard link %s', async link => {
+    mockPermissions = {};
+    await openNotification(notification('installed', link));
+
+    expect(screen.queryByTestId(SURFACES_LINK)).not.toBeInTheDocument();
+    expect(screen.queryByText('Go to LLM Surfaces')).not.toBeInTheDocument();
+  });
+});
+
+const LIFECYCLE_LINK = 'notification-model-lifecycle-link';
+
+const lifecycleNotice = (configUrl?: string) => ({
+  id: 'n-2',
+  title: 'Surface Support uses a deprecated model',
+  message: 'Surface Support uses gpt-old, which retires on 2027-01-15.',
+  notification_type: 'system',
+  metadata: {
+    action: 'model_lifecycle',
+    model: 'gpt-old',
+    ...(configUrl !== undefined ? { config_url: configUrl } : {}),
+  },
+  status: 'new',
+  created_at: '2026-11-30T00:00:00Z',
+  updated_at: '2026-11-30T00:00:00Z',
+});
+
+const openLifecycleNotice = async (served: ReturnType<typeof lifecycleNotice>) => {
+  mockGet.mockResolvedValue({ data: [served] });
+  render(
+    <MemoryRouter>
+      <NotificationsPage />
+    </MemoryRouter>
+  );
+  fireEvent.click(await screen.findByText(served.title));
+};
+
+describe('NotificationsPage model lifecycle notice', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockPermissions = {};
+  });
+
+  it('links Open configuration to a dashboard config_url', async () => {
+    await openLifecycleNotice(lifecycleNotice('/llm/p1?model_ref=%2Fjudge%2Fllm%2Fmodel'));
+
+    const link = screen.getByTestId(LIFECYCLE_LINK);
+    expect(link).toHaveTextContent('Open configuration');
+    expect(link).toHaveAttribute('href', '/llm/p1?model_ref=%2Fjudge%2Fllm%2Fmodel');
+  });
+
+  it.each([undefined, '//evil.example/x', 'https://evil.example'])(
+    'renders no Open configuration link for config_url %s',
+    async configUrl => {
+      await openLifecycleNotice(lifecycleNotice(configUrl));
+
+      expect(screen.queryByTestId(LIFECYCLE_LINK)).not.toBeInTheDocument();
+      expect(screen.queryByText('Open configuration')).not.toBeInTheDocument();
     }
   );
-
-  it('shows only the notification text to a user without llm_catalog.edit', async () => {
-    mockPermissions = {};
-    await openNotification(notification('llm_catalog_update', { outcome: 'held_back' }));
-
-    expect(screen.getAllByText('Model list 1.0.3 was installed.').length).toBeGreaterThan(0);
-    expect(screen.queryByTestId(LINK)).not.toBeInTheDocument();
-    expect(screen.queryByTestId(NOTE)).not.toBeInTheDocument();
-  });
-
-  it('hides the link for other notifications', async () => {
-    await openNotification(notification('user_approval'));
-
-    expect(screen.queryByTestId(LINK)).not.toBeInTheDocument();
-  });
 });

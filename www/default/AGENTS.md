@@ -331,10 +331,11 @@ and its sidebar entry need `llm_catalog.edit`.
 
 Model list updates install themselves on the appliance; the dashboard has no update, review
 or install control and never calls `POST /llm-providers/refresh`. An `llm_catalog_update`
-notification, read or unread, shows the backend's title and message in its modal. Holders of
-`llm_catalog.edit` also see a **Go to Models page** link (`notification-models-page-link`)
-and, when `metadata.outcome` is `held_back` or `failed`, a note that an operator decides
-whether to install it (`notification-model-list-operator-note`). The Models page card
+notification shows the backend's title and message and no action. When `metadata.link` is
+a dashboard path (`isDashboardPath`; the backend sends `/llm` when an install affects
+Surfaces using a deprecated model), its modal appends a plain **Go to LLM Surfaces** link
+(`notification-model-list-link`) to that path inline, right after the message text;
+otherwise there is no link. The Models page card
 header shows holders of `llm_catalog.edit` the installed model list and when it was last
 checked, as a relative time (`llm-catalog-version`), from `GET /llm-providers/refresh`. The
 `RefreshStatus` type and `catalogVersionText` live in

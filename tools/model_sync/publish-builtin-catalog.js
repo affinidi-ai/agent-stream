@@ -4,7 +4,7 @@
  * Publish / re-generate the built-in LLM provider catalog (`llm.json`).
  *
  * Affinidi runs this periodically to produce the master catalog that appliances
- * install from the dashboard's "Update available" drawer. It validates the
+ * install automatically from their daily model list check. It validates the
  * source catalog against the same contract the appliance enforces
  * (`config/schemas/llm_catalog.schema.json`) plus the semantic rules a JSON
  * schema can't express (unique provider ids), so a broken catalog is caught
@@ -13,6 +13,8 @@
  * Appliances read the manifest at `llm_catalog.refresh_url`, not the catalog
  * itself. With `--catalogue-url`, `--sequence` and `--version`, the script also
  * writes that manifest, carrying the SHA-256 and size of the written catalog.
+ * A manifest needs `--previous`, or `--first-publication` for the very first
+ * publication, so no publication skips the check below.
  *
  * Model lifecycle fields (`status`, `deprecated_at`, `retires_at`,
  * `replacement`) are checked as the appliance checks them. With `--previous`,
@@ -27,7 +29,7 @@
  *
  * Usage:
  *   node tools/model_sync/publish-builtin-catalog.js [--source <path>] [--out <path>] [--check]
- *     [--previous <path>]
+ *     [--previous <path> | --first-publication]
  *     [--catalogue-url <url> --sequence <n> --version <v> [--version-id <id>] [--manifest-out <path>]
  *      [--changelog-out <path>]]
  *
@@ -35,6 +37,7 @@
  *   --out <path>           Output master file (default: dist/llm.json)
  *   --check                Validate only; do not write output (CI / pre-publish gate)
  *   --previous <path>      Last published catalog; every provider and model in it must be kept
+ *   --first-publication    No catalog was published before; a manifest then needs no --previous
  *   --catalogue-url <url>  https URL the catalog will be served from, on the refresh_url host
  *   --sequence <n>         publication_sequence, higher than the last published one
  *   --version <v>          Release the catalog comes from, shown to administrators
@@ -58,6 +61,7 @@ const ENUM_VALUE_RE = /^[A-Za-z0-9_-]+$/;
 const MANIFEST_SCHEMA_VERSION = 1;
 const MAX_CATALOG_BYTES = 8 * 1024 * 1024;
 const MAX_FIRST_SEQUENCE = 2 ** 32;
+const MAX_MANIFEST_TEXT_CHARS = 128;
 
 function parseArgs(argv) {
   const args = { source: DEFAULT_SOURCE, out: DEFAULT_OUT, check: false };
@@ -67,6 +71,7 @@ function parseArgs(argv) {
     else if (a === "--source") args.source = path.resolve(argv[++i]);
     else if (a === "--out") args.out = path.resolve(argv[++i]);
     else if (a === "--previous") args.previous = path.resolve(argv[++i]);
+    else if (a === "--first-publication") args.firstPublication = true;
     else if (a === "--catalogue-url") args.catalogueUrl = argv[++i];
     else if (a === "--sequence") args.sequence = argv[++i];
     else if (a === "--version") args.version = argv[++i];
@@ -108,7 +113,25 @@ function validateManifestArgs(args) {
   if (args.versionId !== undefined && !nonEmptyString(args.versionId)) {
     errors.push("--version-id must not be empty.");
   }
+  const versionId = args.versionId !== undefined ? args.versionId : `${args.version}:${args.sequence}`;
+  for (const [flag, value] of [["--version", args.version], ["--version-id", versionId]]) {
+    if (typeof value === "string" && !isManifestText(value)) {
+      errors.push(`${flag} must be at most ${MAX_MANIFEST_TEXT_CHARS} characters without control characters.`);
+    }
+  }
+  if (args.previous === undefined && !args.firstPublication) {
+    errors.push("--previous is required with a manifest; pass --first-publication only for the very first publication.");
+  }
+  if (args.previous !== undefined && args.firstPublication) {
+    errors.push("--first-publication cannot be combined with --previous.");
+  }
   return errors;
+}
+
+/** Whether a manifest `version` or `version_id` passes the appliance's check. */
+function isManifestText(value) {
+  // eslint-disable-next-line no-control-regex
+  return [...value].length <= MAX_MANIFEST_TEXT_CHARS && !/[\u0000-\u001f\u007f-\u009f]/.test(value);
 }
 
 /** The manifest describing `catalogBytes` as published at `args.catalogueUrl`. */
@@ -418,8 +441,6 @@ function main() {
     }
     errors.push(...validateAdditive(doc, previous));
     errors.push(...validateNotice(doc, previous, publishedAt));
-  } else if (args.previous === undefined && args.catalogueUrl !== undefined) {
-    console.warn("⚠ No --previous catalog: models the last publication listed are not checked as kept.");
   }
   if (errors.length > 0) {
     console.error(`✖ Catalog validation failed (${errors.length} problem(s)):`);
@@ -478,5 +499,12 @@ function main() {
 if (require.main === module) {
   main();
 } else {
-  module.exports = { catalogChanges, renderChangelog, validateNotice, MIN_NOTICE_DAYS };
+  module.exports = {
+    catalogChanges,
+    renderChangelog,
+    validateAdditive,
+    validateManifestArgs,
+    validateNotice,
+    MIN_NOTICE_DAYS,
+  };
 }

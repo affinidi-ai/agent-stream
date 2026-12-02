@@ -7,7 +7,7 @@ use axum::{
     routing::{delete, get, post, put},
 };
 
-use super::{handlers, refresh::CatalogRefresher, store::LlmProviderCatalog};
+use super::{handlers, install::PostInstall, refresh::CatalogRefresher, store::LlmProviderCatalog};
 use crate::auth_manager::middleware::RbacGuard;
 use crate::integrations::FileSystemNotificationStore;
 use crate::pipes::FileSystemPipeStore;
@@ -18,10 +18,10 @@ use crate::rbac::Feature;
 /// `refresh_url` is the published catalog manifest the refresh installs
 /// (`llm_catalog.refresh_url` in agent-stream.json); `None`
 /// disables that action. `allow_insecure_source` (`llm_catalog.allow_insecure_source`)
-/// lets the downloads reach a plain http or private-network mirror. With
-/// `notifications`, a refresh that accepts a publication marks its update
-/// notifications read. With `pipe_store`, a refresh that installs a
-/// publication scans the Surfaces' model usage in the background.
+/// lets the downloads reach a plain http or private-network mirror. After a
+/// refresh accepts a publication, the [`PostInstall`] steps the daily check
+/// also runs follow: with `notifications`, model list notifications are
+/// settled and given; with `pipe_store`, the Surfaces' model usage is scanned.
 ///
 /// Every route needs `llm_catalog.edit`, reads included: the catalog prices
 /// every call no surface prices itself, so it moves every budget on the
@@ -40,14 +40,17 @@ pub fn create_llm_providers_router(
     let refresher = refresh_url
         .filter(|u| !u.trim().is_empty())
         .map(|url| Arc::new(CatalogRefresher::new(url, allow_insecure_source, &catalog)));
+    let post_install = Arc::new(PostInstall {
+        catalog: catalog.clone(),
+        notifications,
+        users: gate.storage.clone(),
+        rbac: gate.rbac_config.clone(),
+        pipe_store,
+    });
     let state = handlers::LlmCatalogState {
         catalog,
         refresher,
-        users: gate.storage.clone(),
-        notifications,
-        allow_insecure_source,
-        reviewed: Arc::default(),
-        pipe_store,
+        post_install,
     };
     Router::new()
         .route("/api/v1/llm-providers", get(handlers::list_providers))
@@ -55,8 +58,6 @@ pub fn create_llm_providers_router(
         .route("/api/v1/llm-providers/custom", get(handlers::get_custom))
         .route("/api/v1/llm-providers/custom", put(handlers::put_custom))
         .route("/api/v1/llm-providers/refresh", post(handlers::refresh_builtin).get(handlers::refresh_status))
-        .route("/api/v1/llm-providers/refresh/review", get(handlers::review_update))
-        .route("/api/v1/llm-providers/refresh/later", post(handlers::put_off_update))
         .route("/api/v1/llm-providers/refresh/rollback", post(handlers::rollback_builtin))
         .route("/api/v1/llm-providers/refresh/reset", post(handlers::reset_refresh_sequence))
         .route("/api/v1/llm-providers/{enum_value}", get(handlers::get_provider))
@@ -71,7 +72,7 @@ pub fn create_llm_providers_router(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::auth::storage::{PasskeyStorage, UserData};
     use crate::auth::types::{UserRole, UserStatus};
@@ -212,10 +213,10 @@ mod tests {
         (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
     }
 
-    type AuditEvent = std::collections::HashMap<String, String>;
+    pub(crate) type AuditEvent = std::collections::HashMap<String, String>;
 
     /// The `security_audit` events logged on this thread while `run` runs.
-    async fn security_audit_events<T>(run: impl std::future::Future<Output = T>) -> (T, Vec<AuditEvent>) {
+    pub(crate) async fn security_audit_events<T>(run: impl std::future::Future<Output = T>) -> (T, Vec<AuditEvent>) {
         use std::sync::Mutex;
         use tracing::field::{Field, Visit};
         use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
@@ -329,8 +330,6 @@ mod tests {
             (Method::PUT, "/api/v1/llm-providers/custom", Some(json!({ "providers": [] }))),
             (Method::GET, "/api/v1/llm-providers/refresh", None),
             (Method::POST, "/api/v1/llm-providers/refresh", None),
-            (Method::GET, "/api/v1/llm-providers/refresh/review", None),
-            (Method::POST, "/api/v1/llm-providers/refresh/later", Some(json!({ "version_id": "agent-stream:2" }))),
             (Method::POST, "/api/v1/llm-providers/refresh/rollback", None),
             (Method::POST, "/api/v1/llm-providers/refresh/reset", Some(json!({ "publication_sequence": 1 }))),
             (Method::GET, "/api/v1/llm-providers/openai", None),
