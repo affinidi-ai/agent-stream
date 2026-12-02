@@ -211,11 +211,11 @@ guard rejections are mirrored too. So the IDE Surface's own Monitoring and Logs
 show its traffic, and the cost recorded on it equals the member's cost for the
 same execution.
 
-The mirror feeds only the IDE Surface's own series (`surface:{ide}`, its stages
-and `ops:surface:{ide}`). The member's record is the one that counts the call in
-the appliance-wide series (`surfaces:all`, `ops:all`), the Prometheus connection
-counters, and the caller's Member and Team series, so each dispatched call is
-counted there once.
+The mirror feeds only the IDE Surface's own series (`surface:{ide}`, its stages,
+`ops:surface:{ide}` and `rejection:surface:{ide}:*`). The member's record is the one
+that counts the call in the appliance-wide series (`surfaces:all`, `ops:all`,
+`rejection:all:*`), the Prometheus connection counters, and the caller's Member and
+Team series, so each dispatched call is counted there once.
 
 ## Model discovery
 

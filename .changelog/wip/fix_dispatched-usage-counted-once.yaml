@@ -17,10 +17,10 @@ changes:
         A call an IDE Surface dispatched to a member LLM Surface was recorded for both
         Surfaces, and both records added to the caller's Member and Team usage series,
         the appliance-wide spend and operational series, and the Prometheus connection
-        counters, so Team and Member spend, tokens and requests and the Dashboard totals
-        showed it twice. The IDE Surface's copy now feeds only its own series, so it
-        still shows its traffic while every total counts the call once. Enforced budgets
-        were not affected.
+        counters, so Team and Member spend, tokens, requests and guardrail rejections,
+        and the Dashboard totals, showed it twice. The IDE Surface's copy now feeds only
+        its own series, so it still shows its traffic while every total counts the call
+        once. Enforced budgets were not affected.
   removed: []
   security: []
   breaking: []

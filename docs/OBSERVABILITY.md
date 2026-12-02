@@ -479,7 +479,8 @@ tiers are flushed on shutdown.
 
 A call an IDE Surface dispatched to a member LLM Surface is recorded under both
 Surfaces' own keys, but only the member's record adds to `surfaces:all`, `ops:all`,
-and the Member and Team keys, so appliance-wide and attributed totals count it once.
+`rejection:all:*`, and the Member and Team keys, so appliance-wide and attributed totals
+count it once.
 
 ![An LLM Surface's Monitoring view: latency and tokens for the main LLM, Judge and Jury stages, total cost split by stage, cache savings, hits, hit rate and tokens saved, and a traffic chart with range buttons from 30 seconds to one year](assets/diagrams/screenshot-observability-surface-monitoring.png)
 

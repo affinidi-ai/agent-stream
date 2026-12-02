@@ -216,6 +216,37 @@ pub async fn record_rejection(
         .await;
 }
 
+/// The rejection samples for an IDE Surface's copy of a call it dispatched:
+/// its own surface and stage scopes only, since the member LLM Surface's
+/// record counts the rejection appliance-wide and against the member and teams.
+fn build_front_door_rejection_samples(
+    pipe_id: &str,
+    stage_label: &str,
+    categories: &[String],
+) -> Vec<(String, f64, u64)> {
+    let appliance_wide = rejection_all_key("");
+    build_rejection_samples(pipe_id, stage_label, categories, None, &[])
+        .into_iter()
+        .filter(|(key, _, _)| !key.starts_with(&appliance_wide))
+        .collect()
+}
+
+/// Record a rejection on a call an IDE Surface dispatched under the IDE
+/// Surface's own scopes, like [`record_front_door_execution`].
+pub async fn record_front_door_rejection(
+    pipe_id: &str,
+    stage_label: &str,
+    categories: &[String],
+) {
+    let Some(store) = global_telemetry_store() else {
+        return;
+    };
+    let samples = build_front_door_rejection_samples(pipe_id, stage_label, categories);
+    store
+        .record_many(&samples, chrono::Utc::now())
+        .await;
+}
+
 /// Garbage-collect a soft-deleted member's usage series (memory + disk). The
 /// member record is retained as `status: deleted`, but its graph can never
 /// accrue again, so the series is dropped to bound store growth. Removes both
@@ -631,6 +662,32 @@ mod tests {
         assert!(keys.contains(&"rejection:member:m1:_total"));
         assert!(keys.contains(&"rejection:team:t1:pii"));
         assert!(keys.contains(&"rejection:team:t1:_total"));
+    }
+
+    #[test]
+    fn a_front_door_rejection_counts_only_on_the_ide_surface() {
+        let cats = vec!["pii".to_string()];
+        let s = build_front_door_rejection_samples("ide1", "regex_request", &cats);
+        let mut keys: Vec<&str> = s
+            .iter()
+            .map(|(k, _, _)| k.as_str())
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec![
+                "rejection:surface:ide1:_total",
+                "rejection:surface:ide1:pii",
+                "rejection:surface:ide1:stage:regex_request:_total",
+                "rejection:surface:ide1:stage:regex_request:pii",
+            ]
+        );
+        assert!(
+            build_rejection_samples("llm1", "regex_request", &cats, None, &[])
+                .iter()
+                .any(|(k, _, _)| k == "rejection:all:pii"),
+            "the member's record still counts it appliance-wide"
+        );
     }
 
     #[test]

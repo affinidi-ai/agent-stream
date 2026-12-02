@@ -4107,14 +4107,7 @@ async fn handle_chat_completions_inner(
                     )
                     .await;
                     if let Some(ide_id) = front_door_rej {
-                        crate::telemetry::record_rejection(
-                            &ide_id,
-                            stage_label,
-                            &categories,
-                            member_id.as_deref(),
-                            &team_ids,
-                        )
-                        .await;
+                        crate::telemetry::record_front_door_rejection(&ide_id, stage_label, &categories).await;
                     }
                 });
             }
@@ -4758,14 +4751,7 @@ async fn stream_chat_completion(
                     )
                     .await;
                     if let Some(ide_id) = front_door_rej {
-                        crate::telemetry::record_rejection(
-                            &ide_id,
-                            stage_label,
-                            &categories,
-                            member_id.as_deref(),
-                            &team_ids,
-                        )
-                        .await;
+                        crate::telemetry::record_front_door_rejection(&ide_id, stage_label, &categories).await;
                     }
                 });
             }
