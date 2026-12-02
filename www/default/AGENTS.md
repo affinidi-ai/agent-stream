@@ -255,7 +255,16 @@ element shared by LLM and IDE Surfaces. Both use the panels in
 and the wire mapping in `caller-auth/sourceAuthMapping.ts`; `callerAuthIncompleteReason`
 decides when the node is incomplete (no method, or a missing JWT strategy, audience, API
 key secret, or mTLS certificate). The LLM Surface saves it via `sourceAuthFromCanvas`; the
-IDE Surface reads it with `readIdeSourceAuth`.
+IDE Surface reads it with `readIdeSourceAuth`. **API Key (provider)** (`api_key_provider`)
+names the Surface's own id as its `agent_id`, so both editors fix a new Surface's id before
+mapping it (`buildPipePayload` mints it once for the payload and the Caller Context) and the
+first save is never stored without caller authentication. The panel's read-only **Agent
+ID** (`caller-auth-agent-id`) reads the `/llm/:pipeId` or `/ide/:pipeId` route param and
+says the id is assigned on save until then.
+
+The new-Surface starter picker (`EditPipePage/PipeStarterPicker.tsx`) is shared by both
+editors; `surfaceKind` (`llm` by default, `ide` from the IDE editor) names the Surface in its
+heading and dialog label.
 
 ### Judge and Juror confidence
 

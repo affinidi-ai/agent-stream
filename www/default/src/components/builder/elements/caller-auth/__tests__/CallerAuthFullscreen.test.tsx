@@ -1,5 +1,5 @@
 import React from 'react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import CallerAuthFullscreen from '../CallerAuthFullscreen';
 
@@ -122,5 +122,53 @@ describe('CallerAuthFullscreen — API-key secret dropdown', () => {
     expect(screen.queryByRole('option', { name: /not found/i })).not.toBeInTheDocument();
     const select = (await screen.findByTestId('caller-auth-secret-id')) as HTMLSelectElement;
     expect(select.value).toBe('external-inbound-key');
+  });
+});
+
+describe('CallerAuthFullscreen — managed API keys Agent ID', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    apiClient.fetch.mockResolvedValue({ ok: true, json: () => Promise.resolve([]) } as any);
+    apiClient.get.mockResolvedValue({ data: [] });
+  });
+
+  function renderAt(path: string) {
+    const editor = (
+      <CallerAuthFullscreen
+        node={{ id: 'x', type: 'caller-auth', config: { method_type: 'api_key_provider' } } as any}
+        config={{ method_type: 'api_key_provider' }}
+        updateField={jest.fn()}
+        updateFields={jest.fn()}
+        protocol="a2a"
+      />
+    );
+    return render(
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route path="/llm/new" element={editor} />
+          <Route path="/llm/:pipeId" element={editor} />
+          <Route path="/ide/:pipeId" element={editor} />
+        </Routes>
+      </MemoryRouter>
+    );
+  }
+
+  it('shows the saved LLM Surface id as the Agent ID', () => {
+    renderAt('/llm/surface-123');
+    expect((screen.getByTestId('caller-auth-agent-id') as HTMLInputElement).value).toBe(
+      'surface-123'
+    );
+  });
+
+  it('shows the saved IDE Surface id as the Agent ID', () => {
+    renderAt('/ide/ide-456');
+    expect((screen.getByTestId('caller-auth-agent-id') as HTMLInputElement).value).toBe('ide-456');
+  });
+
+  it('says the id is assigned on save for a Surface not yet saved', () => {
+    renderAt('/llm/new');
+    expect((screen.getByTestId('caller-auth-agent-id') as HTMLInputElement).value).toBe(
+      '(assigned when the surface is saved)'
+    );
   });
 });

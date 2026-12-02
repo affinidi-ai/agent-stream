@@ -1122,6 +1122,10 @@ export function buildLlmPipeType(
  */
 export function buildPipePayload(args: BuildPipePayloadArgs): Record<string, any> {
   const { formData, integrations, llmProviders, isNew, pipeId, variantsSlice } = args;
+  // A new Surface's id is minted here, before the Caller Context is mapped,
+  // because managed API keys name the Surface they belong to: the first save
+  // must already carry `agent_id`, or the Surface would be created open.
+  const id = isNew ? crypto.randomUUID() : pipeId;
 
   // When a variant snapshot slice is supplied, the pipe's behavioural
   // fields (upstream / rate limit / cost / policies / canvas) come from
@@ -1180,8 +1184,7 @@ export function buildPipePayload(args: BuildPipePayloadArgs): Record<string, any
   // to the base snapshot when editing a variant so the base's caller-context
   // is preserved.
   const source_auth =
-    sourceAuthFromCanvas(canvas, isNew ? undefined : pipeId) ??
-    (baseSnap ? baseSnap.source_auth : formData.source_auth);
+    sourceAuthFromCanvas(canvas, id) ?? (baseSnap ? baseSnap.source_auth : formData.source_auth);
 
   // Governed server tools (`web_search` / `web_fetch`) are a base-pipe field
   // whose source of truth is the canvas (the two Tools-palette nodes). Derive
@@ -1215,7 +1218,7 @@ export function buildPipePayload(args: BuildPipePayloadArgs): Record<string, any
   const variantsWire = variantsSlice?.variants ?? [];
 
   return {
-    id: isNew ? crypto.randomUUID() : pipeId,
+    id,
     name: formData.name,
     description: formData.description,
     status: formData.enabled ? 'enabled' : 'disabled',
