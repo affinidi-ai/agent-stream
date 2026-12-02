@@ -259,8 +259,10 @@ integration, with exactly four labels:
 | `result` | `delivered`, `failed`, `skipped` |
 | `reason` | Empty for `delivered`; `retries_exhausted`, `deadline_exceeded` or `not_retryable` for `failed`; `inactive`, `integration_not_found`, `storage_unavailable` or `unknown_type` for `skipped` |
 
-Every delivery is counted once, when it ends. `skipped` counts a Surface event that a mapped
-integration did not receive because no delivery started. No label carries the Surface,
+Every delivery is counted once, when it ends. `skipped` counts an event that an integration
+did not receive because no delivery started: a Surface event for a mapped integration, a
+Governance Record export, a manual trigger or any other event trigger. An audit record
+forward is not counted here. No label carries the Surface,
 caller, member, team, tenant, trace id or error text. See
 [`INTEGRATIONS.md`](INTEGRATIONS.md#delivery-and-retries).
 

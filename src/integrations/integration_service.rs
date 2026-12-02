@@ -34,8 +34,29 @@ pub async fn trigger_integration_with_variables(
     message: &str,
     variables: &std::collections::HashMap<String, String>,
 ) -> Result<()> {
-    let integration = load_integration(integration_id).await?;
-    trigger_loaded_integration(&integration, subject, message, variables).await
+    counting_skips(integration_id, variables, async {
+        let integration = load_integration(integration_id).await?;
+        trigger_loaded_integration(&integration, subject, message, variables).await
+    })
+    .await
+}
+
+/// `trigger`'s result, its event counted as skipped for `integration_id` when
+/// the integration is inactive, missing, of an unknown type or the store is
+/// not available.
+async fn counting_skips(
+    integration_id: &str,
+    variables: &std::collections::HashMap<String, String>,
+    trigger: impl std::future::Future<Output = Result<()>>,
+) -> Result<()> {
+    let triggered = trigger.await;
+    if let Err(error) = &triggered {
+        let event_type = variables
+            .get("EVENT_TYPE")
+            .map_or("", String::as_str);
+        super::delivery::record_skip(event_type, integration_id, error);
+    }
+    triggered
 }
 
 /// [`trigger_integration_with_variables`] for an integration already loaded.
@@ -66,8 +87,11 @@ pub async fn trigger_authorized_integration(
     message: &str,
     variables: &std::collections::HashMap<String, String>,
 ) -> Result<()> {
-    let integration = load_integration(integration_id).await?;
-    publish_integration_with_variables(&integration, subject, message, variables).await
+    counting_skips(integration_id, variables, async {
+        let integration = load_integration(integration_id).await?;
+        publish_integration_with_variables(&integration, subject, message, variables).await
+    })
+    .await
 }
 
 /// Load an integration (cache first, then storage) without publishing to it.
@@ -670,6 +694,40 @@ mod tests {
             [1, 1, 1]
         );
         assert!(delivered.is_ok() && refused.is_err() && other.is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_event_skipped_outside_a_surface_mapping_is_counted() {
+        use crate::metrics::backends::prometheus::INTEGRATION_EVENTS;
+        let count = |integration_id: &str, result: &str, reason: &str| {
+            INTEGRATION_EVENTS
+                .with_label_values(&["governance.record", integration_id, result, reason])
+                .get()
+        };
+        let values = HashMap::from([("EVENT_TYPE".to_string(), "governance.record".to_string())]);
+        let (inactive, refused, never_saved) =
+            ("skip-count-inactive", "skip-count-refused", "skip-count-never-saved");
+
+        let skipped = counting_skips(inactive, &values, async {
+            Err(IntegrationError::Inactive(inactive.to_string(), "inactive".to_string()))
+        })
+        .await;
+        let failed =
+            counting_skips(refused, &values, async { Err(IntegrationError::PublisherError(anyhow::anyhow!("401"))) })
+                .await;
+        let missing = trigger_integration_with_variables(never_saved, "subject", "message", &values).await;
+
+        assert_eq!(
+            [
+                count(inactive, "skipped", "inactive"),
+                count(refused, "skipped", "inactive"),
+                count(never_saved, "skipped", "integration_not_found")
+                    + count(never_saved, "skipped", "storage_unavailable"),
+            ],
+            [1, 0, 1],
+            "an inactive integration, a refused delivery, then an integration that was never saved"
+        );
+        assert!(skipped.is_err() && failed.is_err() && missing.is_err());
     }
 
     #[tokio::test(start_paused = true)]

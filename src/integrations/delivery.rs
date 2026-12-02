@@ -176,6 +176,18 @@ pub fn record(
     );
 }
 
+/// Count the event as skipped for `integration_id` when `error` stands for a
+/// skip, and return that outcome.
+pub fn record_skip(
+    event_type: &str,
+    integration_id: &str,
+    error: &crate::integrations::errors::IntegrationError,
+) -> Option<Outcome> {
+    let outcome = Outcome::Skipped(Skipped::of(error)?);
+    record(event_type, integration_id, outcome);
+    Some(outcome)
+}
+
 /// Whether an I/O error in `error`'s chain says the connection could not be
 /// made, was lost before an answer, or timed out.
 pub fn is_connect_failure_or_timeout(error: &(dyn std::error::Error + 'static)) -> bool {

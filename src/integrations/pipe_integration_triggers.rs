@@ -995,10 +995,8 @@ async fn deliver_pipe_event(
             Ok(()) => {
                 info!("[PIPE:{}] Successfully triggered pipe integration: {}", pipe_id, mapping.integration_id)
             }
-            Err(e) => match crate::integrations::delivery::Skipped::of(&e) {
-                Some(skipped) => {
-                    let outcome = crate::integrations::delivery::Outcome::Skipped(skipped);
-                    crate::integrations::delivery::record(event_type, &mapping.integration_id, outcome);
+            Err(e) => match crate::integrations::delivery::record_skip(event_type, &mapping.integration_id, &e) {
+                Some(outcome) => {
                     warn!(
                         surface_id = %pipe_id,
                         integration_id = %mapping.integration_id,

@@ -731,8 +731,8 @@ an HTTP date included, is ignored. One delivery stops after 120 seconds, attempt
 waits included: an attempt still running then is cut off, and a wait that would end past it
 is not started. Each retried attempt logs one warning with the
 integration, the attempt number and the wait, never the error text; the final failure is
-logged once. Every delivery's outcome, and every Surface event a mapped integration did not
-receive because it is inactive, missing, of an unknown type or the integration store is not
+logged once. Every delivery's outcome, and every event an integration did not receive
+because it is inactive, missing, of an unknown type or the integration store is not
 available, is counted in `agent_stream_integration_events_total` (see
 [`OBSERVABILITY.md`](OBSERVABILITY.md#metrics)). A retried delivery can arrive more than once;
 every webhook or stream copy carries the same `event_id`.

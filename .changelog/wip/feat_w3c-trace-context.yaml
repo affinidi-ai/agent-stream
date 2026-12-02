@@ -119,9 +119,10 @@ changes:
       description: >-
         The new Prometheus counter `agent_stream_integration_events_total` counts what became
         of each event for each integration: `delivered`, `failed` (`retries_exhausted`,
-        `deadline_exceeded`, `not_retryable`) or, for a Surface event a mapped integration
-        did not receive, `skipped` (`inactive`, `integration_not_found`,
-        `storage_unavailable`, `unknown_type`). `event_type` is the name selected in an
+        `deadline_exceeded`, `not_retryable`) or, for an event an integration did not
+        receive, such as a Surface event for a mapped integration or a Governance Record
+        export, `skipped` (`inactive`, `integration_not_found`, `storage_unavailable`,
+        `unknown_type`). `event_type` is the name selected in an
         integration mapping, or `other`; no label carries the Surface, caller, member, team,
         tenant, trace id or error text. A lost event was only a log line before. A skipped
         Surface event now logs one warning naming the integration, the event type and the
