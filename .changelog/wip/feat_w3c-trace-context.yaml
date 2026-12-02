@@ -113,7 +113,9 @@ changes:
         One delivery of an event to an integration now stops after 120 seconds, its attempts
         and the waits between them included: an attempt still running then is cut off, and no
         retry starts a wait that would end after it. Before, slow attempts and their retries
-        could hold a delivery for several minutes.
+        could hold a delivery for several minutes. An email's SMTP exchange runs on the
+        blocking thread pool, so it is cut off too and never holds an async worker while a
+        slow mail server answers.
     - timestamp: '2026-11-24T17:30:00.000Z'
       title: Count integration event deliveries and skipped events
       description: >-

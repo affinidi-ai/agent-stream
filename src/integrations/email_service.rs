@@ -203,7 +203,23 @@ pub async fn send_email(
     is_html: bool,
 ) -> Result<()> {
     let address = destinations::smtp(&config.smtp_host, config.smtp_port).await?;
-    deliver(config, &address.ip().to_string(), subject, body, is_html)
+    deliver_off_the_executor(config.clone(), address.ip().to_string(), subject.to_string(), body.to_string(), is_html)
+        .await
+}
+
+/// [`deliver`] on the blocking thread pool, so its SMTP exchange holds no async
+/// worker and a caller's timeout ends the wait for it. A send cut off that way
+/// runs on until lettre's own socket timeout ends it.
+async fn deliver_off_the_executor(
+    config: SmtpConfig,
+    server: String,
+    subject: String,
+    body: String,
+    is_html: bool,
+) -> Result<()> {
+    tokio::task::spawn_blocking(move || deliver(&config, &server, &subject, &body, is_html))
+        .await
+        .context("The SMTP send stopped before it finished")?
 }
 
 /// Build the message and send it through `server`, verifying TLS against
@@ -397,6 +413,34 @@ mod tests {
         let html = "<h1>Hello</h1><p>This is a <strong>test</strong> message.</p>";
         let plain = strip_html(html);
         assert_eq!(plain, "Hello This is a test message.");
+    }
+
+    #[tokio::test]
+    async fn a_send_to_a_server_that_never_answers_can_be_cut_off() {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+        let port = silent
+            .local_addr()
+            .expect("the bound address")
+            .port();
+        let config = SmtpConfig::from_json(&serde_json::json!({
+            "smtp_host": "127.0.0.1",
+            "smtp_port": port,
+            "smtp_username": "user",
+            "smtp_password": "password",
+            "from": "gateway@example.com",
+            "to": ["admin@example.com"],
+            "use_tls": false,
+            "use_starttls": false
+        }))
+        .unwrap();
+
+        let sent = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            deliver_off_the_executor(config, "127.0.0.1".to_string(), "subject".to_string(), "body".to_string(), false),
+        )
+        .await;
+
+        assert!(sent.is_err(), "a send still waiting for the server's greeting is cut off: {sent:?}");
     }
 
     #[test]
