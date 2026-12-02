@@ -9,7 +9,7 @@ use std::sync::Arc;
 use tracing::{error, info};
 
 use super::service::{SamlService, assertion_attributes};
-use super::user_provisioning::{UserNotApproved, UsernameTaken, provision_user_from_saml};
+use super::user_provisioning::{RoleUnmapped, UserNotApproved, UsernameTaken, provision_user_from_saml};
 use crate::auth::session::SessionManager;
 use crate::auth::session_cookie::{
     SAML_CORRELATION_COOKIE_NAME, build_saml_correlation_cookie, clear_saml_correlation_cookie,
@@ -142,6 +142,7 @@ pub async fn saml_acs(
         Ok(user) => user,
         Err(e) => {
             error!("Failed to provision user from SAML: {}", e);
+            end_sessions_of_unmapped_user(&saml_state.session_manager, &e).await;
             return match provisioning_refusal(&e) {
                 Some(response) => Ok(response),
                 None => Err(StatusCode::INTERNAL_SERVER_ERROR.into()),
@@ -325,6 +326,27 @@ pub async fn saml_logout_generic(
     (response_headers, StatusCode::OK).into_response()
 }
 
+/// End the dashboard sessions of an existing user whose sign-in was refused for having no mapped role.
+async fn end_sessions_of_unmapped_user(
+    session_manager: &SessionManager,
+    error: &anyhow::Error,
+) {
+    let Some(user_id) = error
+        .downcast_ref::<RoleUnmapped>()
+        .and_then(|unmapped| {
+            unmapped
+                .existing_user_id
+                .as_deref()
+        })
+    else {
+        return;
+    };
+    let ended = session_manager
+        .remove_sessions_for_user(user_id)
+        .await;
+    info!(user_id, ended, "Ended the sessions of a user whose SAML sign-in has no mapped role");
+}
+
 /// The readable page (403, no session cookie) that answers a sign-in refused
 /// while provisioning, since the browser lands here straight from the IdP. An
 /// unexpected failure has none.
@@ -336,6 +358,9 @@ fn provisioning_refusal(error: &anyhow::Error) -> Option<Response> {
         .is_some()
         || error
             .downcast_ref::<UsernameTaken>()
+            .is_some()
+        || error
+            .downcast_ref::<RoleUnmapped>()
             .is_some()
     {
         "This account is not allowed to sign in.".to_string()
@@ -350,8 +375,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_user_who_is_not_approved_or_whose_username_is_taken_gets_a_403_page_and_no_session() {
-        for refusal in [anyhow::Error::new(UserNotApproved), anyhow::Error::new(UsernameTaken)] {
+    fn a_user_who_is_not_approved_has_a_taken_username_or_no_mapped_role_gets_a_403_page_and_no_session() {
+        for refusal in [
+            anyhow::Error::new(UserNotApproved),
+            anyhow::Error::new(UsernameTaken),
+            anyhow::Error::new(RoleUnmapped { existing_user_id: None }),
+        ] {
             let response = provisioning_refusal(&refusal).expect("a refusal has a page");
 
             assert_eq!(response.status(), StatusCode::FORBIDDEN);
@@ -362,6 +391,56 @@ mod tests {
                     .is_none()
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_refused_returning_user_loses_their_sessions_and_others_keep_theirs() {
+        let sessions = SessionManager::new();
+        let refused = sessions
+            .create_session("bob".into(), "user-b".into())
+            .await;
+        let other = sessions
+            .create_session("carol".into(), "user-c".into())
+            .await;
+
+        end_sessions_of_unmapped_user(
+            &sessions,
+            &anyhow::Error::new(RoleUnmapped {
+                existing_user_id: Some("user-b".into()),
+            }),
+        )
+        .await;
+
+        assert!(
+            sessions
+                .validate_session(&refused)
+                .await
+                .is_none()
+        );
+        assert!(
+            sessions
+                .validate_session(&other)
+                .await
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refusal_with_no_existing_user_or_another_error_ends_no_session() {
+        let sessions = SessionManager::new();
+        let token = sessions
+            .create_session("bob".into(), "user-b".into())
+            .await;
+
+        end_sessions_of_unmapped_user(&sessions, &anyhow::Error::new(RoleUnmapped { existing_user_id: None })).await;
+        end_sessions_of_unmapped_user(&sessions, &anyhow::anyhow!("disk full")).await;
+
+        assert!(
+            sessions
+                .validate_session(&token)
+                .await
+                .is_some()
+        );
     }
 
     #[test]
