@@ -104,6 +104,22 @@ pub fn superseded_keys(
         .collect()
 }
 
+type IssuingLock = Arc<tokio::sync::Mutex<()>>;
+
+/// One lock per developer on each surface, so two sign-ins at once cannot both
+/// keep the same earlier key and leave more than one earlier key valid.
+fn issuing_lock(
+    agent_id: &str,
+    identity: &str,
+) -> IssuingLock {
+    static LOCKS: std::sync::LazyLock<dashmap::DashMap<(String, String), IssuingLock>> =
+        std::sync::LazyLock::new(dashmap::DashMap::new);
+    LOCKS
+        .entry((agent_id.to_string(), identity.to_string()))
+        .or_default()
+        .clone()
+}
+
 /// Issue `identity` a personal key under `agent_id` that stays valid for
 /// `lifetime_days`, first removing the keys it supersedes. Returns the key and
 /// how many keys it superseded.
@@ -114,6 +130,8 @@ pub async fn issue(
     lifetime_days: u32,
     now: DateTime<Utc>,
 ) -> ApiKeyResult<(ApiKeyCreated, usize)> {
+    let lock = issuing_lock(agent_id, identity);
+    let _issuing = lock.lock().await;
     let existing = store.list(agent_id).await?;
     let superseded = superseded_keys(&existing, identity, now);
     for key_id in &superseded {
@@ -489,6 +507,35 @@ mod tests {
                 .is_none(),
             "a personal key opens only the surface it was issued for"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn sign_ins_at_once_still_leave_at_most_two_valid_keys() {
+        let (_dir, store) = key_store().await;
+        let now = Utc::now();
+        let sign_ins: Vec<_> = (0..8)
+            .map(|_| {
+                let store = store.clone();
+                tokio::spawn(async move {
+                    issue(store.as_ref(), "claude-code", "dana@example.com", 30, now)
+                        .await
+                        .unwrap()
+                })
+            })
+            .collect();
+        for sign_in in sign_ins {
+            sign_in.await.unwrap();
+        }
+
+        let valid = store
+            .list("claude-code")
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|key| key.is_personal_key() && key.client_id == "dana@example.com")
+            .filter(|key| key.status == ApiKeyStatus::Active)
+            .count();
+        assert_eq!(valid, 2, "the newest key and one earlier key stay valid");
     }
 
     #[tokio::test]

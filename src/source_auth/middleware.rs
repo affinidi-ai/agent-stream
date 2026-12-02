@@ -531,7 +531,7 @@ mod tests {
     use axum::http::{HeaderMap, HeaderValue};
     use chrono::Utc;
     use dashmap::DashMap;
-    use jsonwebtoken::{Algorithm, EncodingKey, Header as JwtHeader, encode};
+    use jsonwebtoken::{Algorithm, Header as JwtHeader, encode};
     use serde_json::json;
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -1070,7 +1070,7 @@ mod tests {
 
     // ── JWT Bearer tests ────────────────────────────────────────────────────
 
-    use crate::jwt_bearer::test_utils::{ED25519_JWK_X, ED25519_PRIVATE_PEM};
+    use crate::jwt_bearer::test_utils::{ed25519_encoding_key, ed25519_jwk_x};
 
     fn ed25519_jwks_body(
         kid: &str,
@@ -1096,8 +1096,7 @@ mod tests {
     ) -> String {
         let mut header = JwtHeader::new(Algorithm::EdDSA);
         header.kid = Some(kid.to_string());
-        let key = EncodingKey::from_ed_pem(ED25519_PRIVATE_PEM.as_bytes()).unwrap();
-        encode(&header, &claims, &key).unwrap()
+        encode(&header, &claims, &ed25519_encoding_key()).unwrap()
     }
 
     fn bearer(token: &str) -> HeaderMap {
@@ -1112,7 +1111,7 @@ mod tests {
         crate::jwt_bearer::test_utils::TestServer,
     ) {
         let kid = "source-auth-test-key";
-        let (base, server) = start_jwks_server(ed25519_jwks_body(kid, ED25519_JWK_X), Some(3600)).await;
+        let (base, server) = start_jwks_server(ed25519_jwks_body(kid, ed25519_jwk_x()), Some(3600)).await;
 
         let strategy_store = Arc::new(InMemoryStrategyStore::new());
         let strategy = strategy_store
