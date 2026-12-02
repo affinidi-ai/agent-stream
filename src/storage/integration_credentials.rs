@@ -524,9 +524,8 @@ fn kafka_security_changed(
             .get("platform")
             .and_then(JsonValue::as_str)
             .is_none_or(|platform| platform == "kafka");
-    let security = |configuration: &JsonValue| {
-        (kafka_security_protocol(configuration), kafka_sasl_mechanism(configuration))
-    };
+    let security =
+        |configuration: &JsonValue| (kafka_security_protocol(configuration), kafka_sasl_mechanism(configuration));
     is_kafka && security(&JsonValue::Object(entries.clone())) != security(&stored.configuration)
 }
 
@@ -1703,9 +1702,8 @@ mod tests {
             }
             configuration
         };
-        let mechanism = |value: &str| {
-            kafka(serde_json::json!({ "security_protocol": "sasl_plaintext", "sasl_mechanism": value }))
-        };
+        let mechanism =
+            |value: &str| kafka(serde_json::json!({ "security_protocol": "sasl_plaintext", "sasl_mechanism": value }));
         let saved = stored("stream", mechanism("SCRAM-SHA-512"));
 
         assert!(!pairs_secret_with_new_destination("stream", &mechanism("SCRAM-SHA-512"), Some(&saved)));

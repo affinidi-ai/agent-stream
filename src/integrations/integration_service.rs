@@ -705,8 +705,7 @@ mod tests {
                 .get()
         };
         let values = HashMap::from([("EVENT_TYPE".to_string(), "governance.record".to_string())]);
-        let (inactive, refused, never_saved) =
-            ("skip-count-inactive", "skip-count-refused", "skip-count-never-saved");
+        let (inactive, refused, never_saved) = ("skip-count-inactive", "skip-count-refused", "skip-count-never-saved");
 
         let skipped = counting_skips(inactive, &values, async {
             Err(IntegrationError::Inactive(inactive.to_string(), "inactive".to_string()))
