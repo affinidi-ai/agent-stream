@@ -4469,8 +4469,8 @@ async fn mirror_front_door_execution(
         .await;
 
     info!(
-        "[PIPE:{}] Dispatched request completed on member surface '{}' — {} tokens (input {}, output {}, cache write {}, cache read {}), ${:.6}",
-        ide_id, member_pipe_id, total_tokens, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cost
+        "[PIPE:{}] Dispatched request completed on member surface '{}' — {} tokens (input {} with cache write {} and cache read {}, output {}), ${:.6}",
+        ide_id, member_pipe_id, total_tokens, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, cost
     );
 }
 
@@ -5071,9 +5071,10 @@ async fn stream_chat_completion(
             &model,
             outcome.cache,
         );
+        let stream_cache = outcome.cache;
+        let input_tokens = stream_cache.counted_input(input_tokens);
         let cost = stream_llm_cost + judge_cost + decider_cost;
         let total_tokens = input_tokens + output_tokens + judge_tokens + decider_tokens;
-        let stream_cache = outcome.cache;
         let latency_ms = start.elapsed().as_millis() as u64;
         // The streamed call's own usage, billed by the source of its key; the
         // Judge and Decider bill by theirs.
@@ -5393,15 +5394,15 @@ async fn stream_chat_completion(
                         .await;
 
                     info!(
-                        "[PIPE:{}] Dispatched stream completed on member surface '{}' — {} tokens (input {}, output {}, cache write {} of which 1h {}, cache read {}), ${:.6}",
+                        "[PIPE:{}] Dispatched stream completed on member surface '{}' — {} tokens (input {} with cache write {} of which 1h {} and cache read {}, output {}), ${:.6}",
                         ide_id,
                         pipe_id_owned,
                         total_tokens,
                         input_tokens,
-                        output_tokens,
                         stream_cache.write,
                         stream_cache.write_1h,
                         stream_cache.read,
+                        output_tokens,
                         cost
                     );
                 }

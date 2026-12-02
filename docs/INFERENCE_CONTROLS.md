@@ -186,6 +186,14 @@ as `ExecutionMetrics.cached_tokens` and `cache_write_tokens`, returned on
 `cache_read_input_tokens` and `cache_creation_input_tokens` in a converted Anthropic
 response.
 
+Every input token count Agent Stream records includes a call's cached prompt tokens, on
+every provider. OpenAI's `prompt_tokens` already include its cached tokens. Anthropic
+reports cache writes and reads apart from `input_tokens`, so they are added to the call's
+input count (`CacheTokens::counted_input`). The counts feed usage telemetry, Member and
+Team token caps, Surface usage limits, Governance Records, `pipe.executed` and
+`x-agent-stream-input-tokens`. The `usage` a client receives is the provider's own,
+unchanged.
+
 **Price.** Cache tokens are priced apart from ordinary input
 (`CacheTokens::of_response` and the cache-pricing helpers in
 [`src/pipes/types/llm.rs`](../src/pipes/types/llm.rs), `cache_cost_for_tokens` in

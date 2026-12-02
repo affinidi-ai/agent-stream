@@ -173,7 +173,8 @@ and policy decide whether an unrecognised caller reaches the Surface.
 Member and Team budgets count **billed cost** only, recorded after each request
 against the Member's budget period and each Team's calendar month
 ([`src/teams/usage_tracker.rs`](../src/teams/usage_tracker.rs)). Token caps count
-every token on any key.
+every token on any key, including Anthropic prompt-cache writes and reads
+([INFERENCE_CONTROLS.md](INFERENCE_CONTROLS.md#provider-prompt-caching)).
 
 The dashboard's budget bars (the Teams and Members lists, and the Caps & Limits tabs)
 draw billed cost against the budget. A Team's or Member's Usage tab shows both:

@@ -1213,6 +1213,9 @@ async fn execute_pipe_stream_in_context(
             &model,
             outcome.cache,
         );
+        let input_tokens = outcome
+            .cache
+            .counted_input(input_tokens);
         let llm_tokens = input_tokens + output_tokens;
         // Grand total folds in the request-side Judge + Route decider spend so a
         // Judge/decider surface bills them like the buffered path (parity with

@@ -1,0 +1,20 @@
+branch: fix/count-anthropic-cache-tokens
+changes:
+  added: []
+  changed:
+    - timestamp: '2026-12-02T07:10:00.000Z'
+      title: Count Anthropic prompt-cache tokens in every recorded token figure
+      description: >-
+        OpenAI counts cached tokens in its prompt tokens, but Anthropic reports cache
+        writes and reads apart from its input tokens, so an Anthropic call that read or
+        wrote a large cached prompt was recorded with only its handful of uncached input
+        tokens. Its cache writes and reads now count as input in usage telemetry, Member
+        and Team token caps, Surface usage limits, Governance Records, pipe.executed and
+        the x-agent-stream-input-tokens header, so a token figure means every prompt
+        token a call processed on either provider. Prices are unchanged, and the usage a
+        client receives is the provider's own. Token caps on Members, Teams and Surfaces
+        that call Anthropic models with prompt caching are reached sooner.
+  fixed: []
+  removed: []
+  security: []
+  breaking: []

@@ -5292,7 +5292,6 @@ impl PipeExecutor {
         // Main-LLM stage totals = final attempt + any rejected jury-retry attempts.
         let llm_input_tokens = input_tokens + llm_retry_input;
         let llm_output_tokens = output_tokens + llm_retry_output;
-        let llm_total_tokens = llm_input_tokens + llm_output_tokens;
 
         // Provider-side prompt-cache usage reported by the upstream (if any).
         let cached_tokens = llm_parser::parse_cached_tokens(&response_body);
@@ -5370,6 +5369,8 @@ impl PipeExecutor {
         .instrument(cost_span)
         .await;
         info!("[PIPE:{}] Cost calculated: ${:.6}", self.config.id, cost);
+        let llm_input_tokens = llm_cache.counted_input(llm_input_tokens);
+        let llm_total_tokens = llm_input_tokens + llm_output_tokens;
 
         // Total latency: request preparation + target processing
         let latency_ms = start.elapsed().as_millis() as u64;
@@ -6595,7 +6596,7 @@ impl PipeExecutor {
             + self
                 .calculate_cache_cost(pricing, own_price_honoured, endpoint, provider, model, cache)
                 .await;
-        let mut usage = main_call_usage(input, output, cost, 0, source, calls);
+        let mut usage = main_call_usage(cache.counted_input(input), output, cost, 0, source, calls);
         usage.add(mirror);
         usage
     }
@@ -6765,6 +6766,7 @@ impl PipeExecutor {
             };
 
             let (input_tokens, output_tokens, _) = llm_parser::parse_auto(&body).unwrap_or((0, 0, 0));
+            let cache = crate::pipes::types::llm::CacheTokens::of_response(&body);
             let cost = self
                 .calculate_main_llm_cost(
                     candidate.llm.pricing.as_ref(),
@@ -6783,9 +6785,10 @@ impl PipeExecutor {
                         &endpoint,
                         &provider_str,
                         &model_ran,
-                        crate::pipes::types::llm::CacheTokens::of_response(&body),
+                        cache,
                     )
                     .await;
+            let input_tokens = cache.counted_input(input_tokens);
             let content = body
                 .pointer("/choices/0/message/content")
                 .and_then(|v| v.as_str())
@@ -12183,6 +12186,43 @@ mod tests {
                 assert!((metrics.cost - expected).abs() < 1e-9, "{}", metrics.cost);
                 assert_eq!(metrics.billed_cost, metrics.cost, "the operator's key bills it");
                 assert!((metrics.llm_usage.cost - expected).abs() < 1e-9);
+                // Every prompt token the call processed counts, cache included.
+                assert_eq!(metrics.llm_usage.input_tokens, 2_001_000);
+                assert_eq!(metrics.input_tokens, 2_001_000);
+                assert_eq!(metrics.total_tokens, 2_002_000);
+            }
+
+            #[tokio::test]
+            async fn an_openai_calls_cached_tokens_stay_counted_once_in_its_prompt_tokens() {
+                let base = CaptureUpstream::failing_with(
+                    StatusCode::OK,
+                    json!({
+                        "id": "chatcmpl-cached",
+                        "object": "chat.completion",
+                        "choices": [{ "index": 0, "message": { "role": "assistant", "content": "ok" }, "finish_reason": "stop" }],
+                        "usage": {
+                            "prompt_tokens": 1000,
+                            "completion_tokens": 10,
+                            "prompt_tokens_details": { "cached_tokens": 800 }
+                        }
+                    }),
+                )
+                .await;
+                let _allowed = allow(&[&base]);
+                let mut config = key_only_surface(&base.url);
+                config.upstream_pricing = Some(crate::pipes::types::llm::TargetPricing {
+                    input_per_million: 3.0,
+                    output_per_million: 15.0,
+                });
+
+                let (_, metrics) = run(&config)
+                    .await
+                    .expect("answers");
+
+                assert_eq!(metrics.llm_usage.input_tokens, 1000);
+                assert_eq!(metrics.total_tokens, 1010);
+                let expected = 1000.0 * 3.0 / 1e6 + 10.0 * 15.0 / 1e6;
+                assert!((metrics.cost - expected).abs() < 1e-9, "{}", metrics.cost);
             }
 
             #[tokio::test]

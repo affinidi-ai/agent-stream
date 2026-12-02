@@ -1306,6 +1306,20 @@ impl CacheTokens {
         self.write == 0 && self.read == 0
     }
 
+    /// The input tokens a call counts: `uncached` (the provider's reported
+    /// input) plus these cache tokens. OpenAI counts cached tokens in its
+    /// prompt tokens and Anthropic reports them apart, so adding them back
+    /// makes a call's token count mean every prompt token it processed, on
+    /// either provider. Cost still prices `uncached` and these apart.
+    pub fn counted_input(
+        &self,
+        uncached: u64,
+    ) -> u64 {
+        uncached
+            .saturating_add(self.write)
+            .saturating_add(self.read)
+    }
+
     pub fn add(
         &mut self,
         other: CacheTokens,
@@ -1714,6 +1728,28 @@ mod pricing_tests {
         );
         let openai = json!({ "usage": { "prompt_tokens": 100, "prompt_tokens_details": { "cached_tokens": 64 } } });
         assert!(CacheTokens::of_response(&openai).is_empty(), "OpenAI's cached tokens are part of its prompt tokens");
+    }
+
+    #[test]
+    fn counted_input_adds_anthropics_cache_tokens_and_leaves_openais_prompt_alone() {
+        let anthropic = CacheTokens::of_response(&json!({ "usage": {
+            "input_tokens": 2,
+            "cache_creation_input_tokens": 14_486,
+            "cache_creation": { "ephemeral_1h_input_tokens": 14_486 },
+            "cache_read_input_tokens": 13_730
+        }}));
+        assert_eq!(anthropic.counted_input(2), 28_218);
+        let openai = CacheTokens::of_response(&json!({ "usage": {
+            "prompt_tokens": 100,
+            "prompt_tokens_details": { "cached_tokens": 64 }
+        }}));
+        assert_eq!(openai.counted_input(100), 100, "OpenAI's cached tokens are already in its prompt");
+        let huge = CacheTokens {
+            write: u64::MAX,
+            write_1h: 0,
+            read: 1,
+        };
+        assert_eq!(huge.counted_input(1), u64::MAX, "saturates rather than wrapping");
     }
 
     #[test]
