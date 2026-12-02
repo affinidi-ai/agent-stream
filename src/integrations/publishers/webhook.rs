@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use tracing::{debug, error, info};
 
 use super::IntegrationPublisher;
-use crate::integrations::runtime_variables::{substitute_variables, substitute_variables_in_json};
+use crate::integrations::runtime_variables::substitute_variables;
 use crate::storage::Integration;
 
 pub struct WebhookPublisher;
@@ -164,16 +164,7 @@ impl IntegrationPublisher for WebhookPublisher {
             .get("signing_secret")
             .and_then(|v| v.as_str());
 
-        // Build test payload
-        let payload = if !content.is_null() && content.is_object() {
-            substitute_variables_in_json(content, None, variables)
-        } else {
-            serde_json::json!({
-                "test": true,
-                "message": "This is a test webhook",
-                "timestamp": chrono::Utc::now().to_rfc3339(),
-            })
-        };
+        let payload = super::test_body(content, variables, "This is a test webhook");
 
         let signed = signed_request(&payload, signing_secret, chrono::Utc::now())?;
 

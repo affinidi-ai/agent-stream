@@ -5,7 +5,6 @@ use std::collections::HashMap;
 use tracing::{debug, info};
 
 use super::IntegrationPublisher;
-use crate::integrations::runtime_variables::substitute_variables_in_json;
 use crate::integrations::stream_publishers::PUBLISHER_REGISTRY as STREAM_PUBLISHER_REGISTRY;
 use crate::storage::Integration;
 
@@ -100,16 +99,7 @@ impl IntegrationPublisher for StreamPublisher {
             .and_then(|v| v.as_str())
             .context("Stream topic/stream name is required")?;
 
-        // Build test event
-        let event = if !content.is_null() && content.is_object() {
-            substitute_variables_in_json(content, None, variables)
-        } else {
-            serde_json::json!({
-                "test": true,
-                "message": "This is a test stream event",
-                "timestamp": chrono::Utc::now().to_rfc3339(),
-            })
-        };
+        let event = super::test_body(content, variables, "This is a test stream event");
 
         // Get the stream publisher from the registry
         let publisher = STREAM_PUBLISHER_REGISTRY

@@ -187,6 +187,24 @@ pub(crate) fn delivery_body(
     crate::integrations::event_stamp::delivered(body, variables)
 }
 
+/// The body a webhook or stream test sends, shaped as an event's delivery is:
+/// `content` over `variables`, or a test `message` when it has no template,
+/// stamped as an event created now, with the form
+/// [`delivered`](crate::integrations::event_stamp::delivered) gives it.
+pub(crate) fn test_body(
+    content: &Value,
+    variables: &HashMap<String, String>,
+    message: &str,
+) -> Value {
+    let variables = crate::integrations::event_stamp::stamped(variables.clone());
+    let body = if content.is_object() {
+        crate::integrations::runtime_variables::substitute_variables_in_json(content, None, &variables)
+    } else {
+        serde_json::json!({ "test": true, "message": message })
+    };
+    crate::integrations::event_stamp::delivered(body, &variables)
+}
+
 /// Trait for integration publishing implementations
 #[async_trait]
 pub trait IntegrationPublisher: Send + Sync {
@@ -455,6 +473,39 @@ mod tests {
                     (Some(&serde_json::json!(event_id)), Some(&serde_json::json!(occurred_at)), None),
                     "{integration_type} with content {content}: {body}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn a_test_delivery_carries_a_new_events_stamp_and_no_timestamp() {
+        let given = HashMap::from([
+            ("EVENT_TYPE".to_string(), "pipe.executed".to_string()),
+            ("EVENT_ID".to_string(), "caller-chosen".to_string()),
+        ]);
+        let template = serde_json::json!({ "id": "${EVENT_ID}", "timestamp": "${TIMESTAMP}" });
+
+        for content in [template, Value::Null] {
+            let body = test_body(&content, &given, "This is a test webhook");
+            let event_id = body["event_id"]
+                .as_str()
+                .unwrap_or_default();
+            assert!(
+                uuid::Uuid::parse_str(event_id).is_ok_and(|id| id.hyphenated().to_string() == event_id),
+                "{content}: {body}"
+            );
+            assert!(
+                chrono::DateTime::parse_from_rfc3339(
+                    body["occurred_at"]
+                        .as_str()
+                        .unwrap_or_default()
+                )
+                .is_ok(),
+                "{content}: {body}"
+            );
+            assert_eq!(body.get("timestamp"), None, "{content}: {body}");
+            if content.is_object() {
+                assert_eq!(body["id"], body["event_id"], "the template renders the sent event id: {body}");
             }
         }
     }

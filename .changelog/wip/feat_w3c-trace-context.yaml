@@ -303,7 +303,9 @@ changes:
         payload of an integration without a template loses its `timestamp` too. Kafka records
         carry no `event_id` header. Every event is stamped, Surface lifecycle,
         member, user, gateway, channel, Connection Point message, Governance Record and manual
-        trigger events included. The `TIMESTAMP` template value is deprecated and renders the
+        trigger events included, and a webhook or stream test (`POST /v1/integrations/test`)
+        is sent in the same shape with an id and time of its own. The `TIMESTAMP` template
+        value is deprecated and renders the
         same time as `OCCURRED_AT`, and a Surface mapping variable cannot replace it. Each
         time the appliance becomes Active it logs one warning, naming the integration's id
         and name, for every saved integration whose template still uses `TIMESTAMP` or, on a
