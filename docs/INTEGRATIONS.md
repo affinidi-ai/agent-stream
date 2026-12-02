@@ -186,6 +186,16 @@ appliance's own network is allowed only when the deployment operator lists its e
 broker may be on a private, loopback or link-local address, never a cloud metadata one. A
 broker without a port matches the entry for port 9092.
 
+Only the Kafka `brokers` list is checked. librdkafka resolves each name again when it
+connects, and also connects to the brokers the cluster advertises in its metadata; neither
+connection is checked. A broker, or a DNS name, that a holder of `integrations.edit` or a
+third party controls can therefore steer a stream to an address the policy refuses, the
+allowlist included. This is an accepted risk: the appliance can then write to a topic on an
+internal Kafka that accepts unauthenticated writes, and a test delivery shows whether an
+internal host and port answered. `ssl` and `sasl_ssl` limit it, since the broker's
+certificate must match the advertised name. Egress rules that block private ranges for the
+appliance close it.
+
 The test answers a refused destination with `400` and a fixed message that names no
 address. Any other failure to deliver the test message (the connection failed, or the
 server or client rejected the message) is a single `502` answer, with the reason in the

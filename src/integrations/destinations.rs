@@ -2,8 +2,11 @@
 //! integration and the Redis, Kafka or Pulsar host of a stream. A destination
 //! is checked against the strict outbound policy ([`resolve_public_host`])
 //! when an integration is saved with a new or changed destination ([`check`]),
-//! and again by the sender on every test and delivery, which dials only what
-//! was checked. Loopback, private, link-local and cloud metadata addresses are
+//! and again by the sender on every test and delivery. SMTP, Redis and Pulsar
+//! dial only what was checked. Kafka is handed the checked `brokers` list, but
+//! librdkafka resolves each name again when it connects and also connects to
+//! the brokers the cluster advertises, and neither connection is checked (an
+//! accepted risk). Loopback, private, link-local and cloud metadata addresses are
 //! refused, and so is anything that is not a TCP host and port. A saved
 //! destination that no longer passes, because its name now resolves elsewhere,
 //! its secret changed or it was saved before these checks, is refused when it

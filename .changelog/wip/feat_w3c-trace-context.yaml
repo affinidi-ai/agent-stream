@@ -189,7 +189,10 @@ changes:
         `AS_KAFKA_PRIVATE_BROKER_ALLOWLIST` environment variable: that broker may be on a
         private, loopback or link-local address, so a stream can reach a Kafka on the
         appliance's own network. A cloud metadata address is refused even when listed. The
-        list is read once, so a holder of `integrations.edit` cannot widen it.
+        list is read once, so a holder of `integrations.edit` cannot widen it. Only the
+        `brokers` list is checked: librdkafka resolves each name again when it connects and
+        also connects to the brokers the cluster advertises, and neither connection is
+        checked. This is an accepted risk; `docs/INTEGRATIONS.md` describes it.
   fixed:
     - timestamp: '2026-12-01T17:00:00.000Z'
       title: Cap the request fields a policy decision writes to the audit log
