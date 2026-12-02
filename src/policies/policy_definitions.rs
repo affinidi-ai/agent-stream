@@ -447,16 +447,20 @@ impl FileSystemPolicyDefinitionStore {
     ) -> Result<()> {
         self.save_authored(policy, None, None)
             .await
+            .map(|_| ())
     }
 
     /// Save a policy, recording the authoring principal and an optional change
-    /// note on any newly appended version.
+    /// note on any newly appended version. Returns the definition as saved,
+    /// with its `created_at`, `version` and `content_hash`, taken from the
+    /// document this call wrote rather than read back, so a concurrent write
+    /// to the same id can't put another caller's definition in the answer.
     pub async fn save_authored(
         &self,
         policy: PolicyDefinition,
         author: Option<String>,
         note: Option<String>,
-    ) -> Result<()> {
+    ) -> Result<PolicyDefinition> {
         let now = chrono::Utc::now().to_rfc3339();
         let hash = content_hash(&policy.policy_type, &policy.policy);
 
@@ -538,7 +542,10 @@ impl FileSystemPolicyDefinitionStore {
             }
         };
 
-        self.storage.save(&doc).await
+        self.storage
+            .save(&doc)
+            .await?;
+        Ok(doc.to_definition())
     }
 
     pub async fn set_tenant_id(

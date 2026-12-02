@@ -128,6 +128,23 @@ impl AdminClient {
             .await
     }
 
+    pub async fn get_policy_definition(
+        &self,
+        id: &str,
+    ) -> RecordedResponse {
+        self.request("GET", &format!("/v1/policy-definitions/{id}"), None)
+            .await
+    }
+
+    pub async fn update_policy_definition(
+        &self,
+        id: &str,
+        policy: Value,
+    ) -> RecordedResponse {
+        self.request("PUT", &format!("/v1/policy-definitions/{id}"), Some(policy))
+            .await
+    }
+
     pub async fn create_jwt_verification_strategy(
         &self,
         strategy: Value,

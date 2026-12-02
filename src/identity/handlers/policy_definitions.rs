@@ -38,22 +38,6 @@ fn get_policy_store(state: &IdentityApiState) -> Result<&FileSystemPolicyDefinit
         .ok_or_else(|| AppError::InternalError("Policy definition store not configured".to_string()))
 }
 
-/// The policy `sent` as the store now holds it, for the answer to a create or
-/// an update: the store fills in an empty `created_at` and sets `version` and
-/// `content_hash`, which the request does not carry, so echoing the request
-/// would show an empty `created_at` and the previous version. Falls back to
-/// `sent` when the store has no such policy, which a save that succeeded does
-/// not leave.
-async fn stored_or_sent(
-    store: &FileSystemPolicyDefinitionStore,
-    sent: PolicyDefinition,
-) -> PolicyDefinition {
-    store
-        .get(&sent.id)
-        .await
-        .unwrap_or(sent)
-}
-
 fn tenant_context(context: &Option<Extension<PatTenantContext>>) -> Option<&PatTenantContext> {
     context
         .as_ref()
@@ -587,15 +571,13 @@ pub async fn create_policy_definition(
     .await;
     info!(author = ?author, "Creating policy definition: {} ({})", policy.name, policy.id);
 
-    let sent = policy.clone();
-    store
+    let response = store
         .save_authored(policy, author, None)
         .await
         .map_err(|e| {
             error!("Failed to save policy definition: {}", e);
             AppError::InternalError(format!("Failed to save policy definition: {}", e))
         })?;
-    let response = stored_or_sent(store, sent).await;
 
     state
         .ws_state
@@ -700,15 +682,13 @@ pub async fn update_policy_definition(
     .await;
     info!(author = ?author, "Updating policy definition: {} ({})", policy.name, policy.id);
 
-    let sent = policy.clone();
-    store
+    let response = store
         .save_authored(policy, author, None)
         .await
         .map_err(|e| {
             error!("Failed to update policy definition: {}", e);
             AppError::InternalError(format!("Failed to update policy definition: {}", e))
         })?;
-    let response = stored_or_sent(store, sent).await;
 
     // Recompile every runtime engine that references this definition so the new
     // enforcement logic takes effect on live traffic immediately.
@@ -1823,39 +1803,44 @@ mod tests {
             created_at: String::new(),
             ..definition(ALLOW_LLM)
         };
-        store
-            .save_authored(sent.clone(), None, None)
+
+        let answer = store
+            .save_authored(sent, None, None)
             .await
             .unwrap();
-
-        let answer = stored_or_sent(&store, sent).await;
 
         assert!(!answer.created_at.is_empty(), "the store fills in created_at");
         assert_eq!(answer.version, Some(1));
         assert!(answer.content_hash.is_some());
+        assert_eq!(
+            answer.created_at,
+            store
+                .get("p1")
+                .await
+                .unwrap()
+                .created_at
+        );
     }
 
     #[tokio::test]
     async fn an_update_answers_with_the_new_version_and_content_hash() {
         let dir = tempfile::tempdir().unwrap();
         let store = policy_store_in(dir.path()).await;
-        store
+        let before = store
             .save_authored(definition(ALLOW_LLM), None, None)
             .await
             .unwrap();
-        let before = store.get("p1").await.unwrap();
         // What a client sends back after editing a `GET` answer: the old
         // version and content hash.
         let sent = PolicyDefinition {
             policy: DENY_LLM.to_string(),
             ..before.clone()
         };
-        store
-            .save_authored(sent.clone(), None, None)
+
+        let answer = store
+            .save_authored(sent, None, None)
             .await
             .unwrap();
-
-        let answer = stored_or_sent(&store, sent).await;
 
         assert_eq!(answer.version, Some(2));
         assert_ne!(answer.content_hash, before.content_hash);
@@ -1864,15 +1849,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_answer_falls_back_to_the_request_when_the_store_has_no_such_policy() {
+    async fn an_answer_is_the_definition_this_call_saved_whatever_is_written_after() {
         let dir = tempfile::tempdir().unwrap();
         let store = policy_store_in(dir.path()).await;
+        let ours = PolicyDefinition {
+            tenant_id: Some("tenant-a".to_string()),
+            sample_input: Some("ours".to_string()),
+            ..definition(ALLOW_LLM)
+        };
 
-        let answer = stored_or_sent(&store, definition(ALLOW_LLM)).await;
+        let answer = store
+            .save_authored(ours, None, None)
+            .await
+            .unwrap();
+        store
+            .save_authored(
+                PolicyDefinition {
+                    tenant_id: Some("tenant-b".to_string()),
+                    sample_input: Some("theirs".to_string()),
+                    ..definition(DENY_LLM)
+                },
+                None,
+                None,
+            )
+            .await
+            .unwrap();
 
-        assert_eq!(answer.id, "p1");
-        assert_eq!(answer.created_at, "2026-01-01T00:00:00Z");
-        assert_eq!(answer.version, None);
+        assert_eq!(answer.tenant_id.as_deref(), Some("tenant-a"));
+        assert_eq!(answer.sample_input.as_deref(), Some("ours"));
+        assert_eq!(answer.policy, ALLOW_LLM);
     }
 
     #[tokio::test]

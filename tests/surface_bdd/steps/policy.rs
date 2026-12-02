@@ -371,3 +371,96 @@ fn assert_policy_response(
         response.text
     );
 }
+
+const ALLOW_ALL_LLM: &str = "package llm.policy\nimport rego.v1\ndefault allow := true\n";
+const DENY_ALL_LLM: &str = "package llm.policy\nimport rego.v1\ndefault allow := false\n";
+
+async fn create_llm_policy(
+    world: &mut SurfaceWorld,
+    policy_id: &str,
+) -> crate::bdd_support::admin_client::RecordedResponse {
+    world.ensure_operator().await;
+    world
+        .admin_client()
+        .create_policy_definition(json!({
+            "id": policy_id,
+            "name": policy_id,
+            "policy_type": "llm",
+            "policy": ALLOW_ALL_LLM,
+            "enabled": true,
+            "created_at": ""
+        }))
+        .await
+}
+
+#[given(expr = "the operator has created the LLM policy {string}")]
+async fn operator_has_created_llm_policy(
+    world: &mut SurfaceWorld,
+    policy_id: String,
+) {
+    let response = create_llm_policy(world, &policy_id).await;
+    assert_eq!(response.status, 201, "expected the policy to be created: {}", response.text);
+}
+
+#[when(expr = "the operator creates the LLM policy {string} without a creation time")]
+async fn operator_creates_llm_policy(
+    world: &mut SurfaceWorld,
+    policy_id: String,
+) {
+    world.admin_response = Some(create_llm_policy(world, &policy_id).await);
+}
+
+#[when(expr = "the operator changes the rules of policy {string} in the copy it last read")]
+async fn operator_changes_policy_rules(
+    world: &mut SurfaceWorld,
+    policy_id: String,
+) {
+    world.ensure_operator().await;
+    let read = world
+        .admin_client()
+        .get_policy_definition(&policy_id)
+        .await;
+    assert_eq!(read.status, 200, "expected the policy to be readable: {}", read.text);
+    let mut edited = read.body;
+    edited["policy"] = json!(DENY_ALL_LLM);
+    world.admin_response = Some(
+        world
+            .admin_client()
+            .update_policy_definition(&policy_id, edited)
+            .await,
+    );
+}
+
+#[then(expr = "the answer shows policy {string} as stored, at version {int}")]
+async fn answer_shows_policy_as_stored(
+    world: &mut SurfaceWorld,
+    policy_id: String,
+    version: u64,
+) {
+    let answer = world
+        .admin_response
+        .clone()
+        .expect("an Admin API answer");
+    assert!(
+        answer.status == 200 || answer.status == 201,
+        "expected the change to succeed, got {}: {}",
+        answer.status,
+        answer.text
+    );
+    let stored = world
+        .admin_client()
+        .get_policy_definition(&policy_id)
+        .await;
+    assert_eq!(stored.status, 200, "expected the policy to be readable: {}", stored.text);
+    assert_eq!(answer.body["version"], json!(version), "answer: {}", answer.text);
+    for field in ["created_at", "version", "content_hash", "policy"] {
+        assert_eq!(answer.body[field], stored.body[field], "{field} differs from the stored policy: {}", answer.text);
+    }
+    assert!(
+        answer.body["created_at"]
+            .as_str()
+            .is_some_and(|created_at| !created_at.is_empty()),
+        "expected a creation time: {}",
+        answer.text
+    );
+}
