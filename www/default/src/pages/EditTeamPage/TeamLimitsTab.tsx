@@ -33,7 +33,7 @@ const TeamLimitsTab: React.FC<TeamLimitsTabProps> = ({ team, onUpdate }) => {
           />
           {usage && (
             <div className="mt-2">
-              <CapUsageBar used={usage.cost} cap={team.monthly_budget_usd} kind="usd" />
+              <CapUsageBar used={usage.billed} cap={team.monthly_budget_usd} kind="usd" />
             </div>
           )}
         </div>

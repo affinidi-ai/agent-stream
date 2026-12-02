@@ -56,7 +56,7 @@ const compareMembers = (
     case 'identity':
       return primaryIdentifierValue(a).localeCompare(primaryIdentifierValue(b));
     case 'budget':
-      return (usage[a.id]?.cost ?? 0) - (usage[b.id]?.cost ?? 0);
+      return (usage[a.id]?.billed ?? 0) - (usage[b.id]?.billed ?? 0);
     case 'tokens':
       return (usage[a.id]?.tokens ?? 0) - (usage[b.id]?.tokens ?? 0);
     default:
@@ -365,7 +365,7 @@ const MembersPage: React.FC<MembersPageProps> = ({
                           </td>
                           <td>
                             <CapUsageBar
-                              used={usage[member.id]?.cost ?? 0}
+                              used={usage[member.id]?.billed ?? 0}
                               cap={member.monthly_budget_usd}
                               kind="usd"
                               compact

@@ -3,7 +3,11 @@ import { apiClient } from '../../api';
 /** One bucket returned by the telemetry API. `t` is unix seconds. */
 export interface SeriesPoint {
   t: number;
+  /** Spend at the catalog price, whoever's key served it. */
   cost: number;
+  /** The part of `cost` billed to the account: nothing for a call on the
+   * caller's own key or a key the customer stored. Budgets count this. */
+  billed_cost: number;
   tokens: number;
   requests: number;
 }
@@ -469,6 +473,7 @@ export function densifySeries(series: SeriesResponse, range?: TimeWindow): Serie
       t => ({
         t,
         cost: 0,
+        billed_cost: 0,
         tokens: 0,
         requests: 0,
       }),
@@ -567,15 +572,18 @@ export function breakdownRows(
 /** Sum a series' points over the whole loaded window. */
 export interface WindowTotals {
   cost: number;
+  /** The billed part of `cost`, which Member and Team budgets count. */
+  billed: number;
   tokens: number;
   requests: number;
 }
 
 export function sumWindow(series: SeriesResponse | undefined): WindowTotals {
-  const totals: WindowTotals = { cost: 0, tokens: 0, requests: 0 };
+  const totals: WindowTotals = { cost: 0, billed: 0, tokens: 0, requests: 0 };
   if (!series) return totals;
   for (const p of series.points) {
     totals.cost += p.cost;
+    totals.billed += p.billed_cost;
     totals.tokens += p.tokens;
     totals.requests += p.requests;
   }

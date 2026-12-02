@@ -48,7 +48,7 @@ const compareTeams = (
     case 'members':
       return a.members.length - b.members.length;
     case 'budget':
-      return (usage[a.id]?.cost ?? 0) - (usage[b.id]?.cost ?? 0);
+      return (usage[a.id]?.billed ?? 0) - (usage[b.id]?.billed ?? 0);
     case 'tokens':
       return (usage[a.id]?.tokens ?? 0) - (usage[b.id]?.tokens ?? 0);
     default:
@@ -335,7 +335,7 @@ const TeamsListPage: React.FC<TeamsListPageProps> = ({
                         </td>
                         <td>
                           <CapUsageBar
-                            used={usage[team.id]?.cost ?? 0}
+                            used={usage[team.id]?.billed ?? 0}
                             cap={team.monthly_budget_usd}
                             kind="usd"
                             compact

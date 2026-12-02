@@ -84,6 +84,32 @@ impl TimeBucketAccum {
     }
 }
 
+/// How far a pipe record reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// The surface's own series, the appliance-wide `ops:all` series and the
+    /// Prometheus connection counters.
+    Appliance,
+    /// The surface's own series only: an IDE Surface's copy of a call it
+    /// dispatched, which the member LLM Surface's record counts appliance-wide.
+    FrontDoor,
+}
+
+impl Reach {
+    fn ops_samples(
+        self,
+        samples: Vec<(String, crate::metrics::ops_telemetry::OpsSample)>,
+    ) -> Vec<(String, crate::metrics::ops_telemetry::OpsSample)> {
+        match self {
+            Self::Appliance => samples,
+            Self::FrontDoor => samples
+                .into_iter()
+                .filter(|(key, _)| key != crate::metrics::ops_telemetry::OPS_ALL_KEY)
+                .collect(),
+        }
+    }
+}
+
 pub struct MetricsStore {
     /// Recent connections (limited to last 1000)
     connections: Arc<RwLock<Vec<ConnectionMetric>>>,
@@ -849,6 +875,102 @@ impl MetricsStore {
         retry_count: u32,
         stage_usage: Option<crate::metrics::PipeStageUsage>,
     ) {
+        self.record_pipe_execution_reaching(
+            Reach::Appliance,
+            pipe_id,
+            pipe_name,
+            provider,
+            model,
+            status,
+            latency_ms,
+            pipe_gateway_processing_ms,
+            pipe_target_processing_ms,
+            input_tokens,
+            output_tokens,
+            cost,
+            trace_id,
+            correlation_id,
+            agent_identity,
+            request_bytes,
+            response_bytes,
+            retry_count,
+            stage_usage,
+        );
+    }
+
+    /// Record an IDE Surface's copy of a call it dispatched to a member LLM
+    /// Surface, under the IDE Surface's own id: its summary, activity and
+    /// operational series. The member's record already counts the call in the
+    /// appliance-wide series and the Prometheus connection counters, so this
+    /// copy does not.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn record_front_door_execution(
+        &self,
+        pipe_id: String,
+        pipe_name: Option<String>,
+        provider: String,
+        model: String,
+        status: ConnectionStatus,
+        latency_ms: u64,
+        pipe_gateway_processing_ms: Option<u64>,
+        pipe_target_processing_ms: Option<u64>,
+        input_tokens: u64,
+        output_tokens: u64,
+        cost: f64,
+        trace_id: Option<String>,
+        correlation_id: Option<String>,
+        agent_identity: Option<String>,
+        request_bytes: u64,
+        response_bytes: u64,
+        retry_count: u32,
+        stage_usage: Option<crate::metrics::PipeStageUsage>,
+    ) {
+        self.record_pipe_execution_reaching(
+            Reach::FrontDoor,
+            pipe_id,
+            pipe_name,
+            provider,
+            model,
+            status,
+            latency_ms,
+            pipe_gateway_processing_ms,
+            pipe_target_processing_ms,
+            input_tokens,
+            output_tokens,
+            cost,
+            trace_id,
+            correlation_id,
+            agent_identity,
+            request_bytes,
+            response_bytes,
+            retry_count,
+            stage_usage,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_pipe_execution_reaching(
+        &self,
+        reach: Reach,
+        pipe_id: String,
+        pipe_name: Option<String>,
+        provider: String,
+        model: String,
+        status: ConnectionStatus,
+        latency_ms: u64,
+        pipe_gateway_processing_ms: Option<u64>,
+        pipe_target_processing_ms: Option<u64>,
+        input_tokens: u64,
+        output_tokens: u64,
+        cost: f64,
+        trace_id: Option<String>,
+        correlation_id: Option<String>,
+        agent_identity: Option<String>,
+        request_bytes: u64,
+        response_bytes: u64,
+        retry_count: u32,
+        stage_usage: Option<crate::metrics::PipeStageUsage>,
+    ) {
         let metric = Self::build_pipe_metric(
             pipe_id,
             pipe_name,
@@ -873,7 +995,7 @@ impl MetricsStore {
         );
 
         let ops_samples = crate::metrics::ops_telemetry::samples_for_connection(&metric);
-        self.commit_pipe_metric(metric, ops_samples);
+        self.commit_pipe_metric(metric, ops_samples, reach);
     }
 
     /// Record a response-cache hit as successful pipe traffic at `$0` provider
@@ -917,7 +1039,7 @@ impl MetricsStore {
         );
         metric.cache_saved_tokens = Some(saved_tokens);
         let ops_samples = crate::metrics::ops_telemetry::samples_for_connection(&metric);
-        self.commit_pipe_metric(metric, ops_samples);
+        self.commit_pipe_metric(metric, ops_samples, Reach::Appliance);
     }
 
     /// Record the terminal metrics for a **streamed** pipe execution.
@@ -938,6 +1060,93 @@ impl MetricsStore {
     #[allow(clippy::too_many_arguments)]
     pub async fn record_pipe_stream_completion(
         &self,
+        pipe_id: String,
+        pipe_name: Option<String>,
+        provider: String,
+        model: String,
+        status: ConnectionStatus,
+        latency_ms: u64,
+        input_tokens: u64,
+        output_tokens: u64,
+        cost: f64,
+        request_bytes: u64,
+        response_bytes: u64,
+        stage_usage: Option<crate::metrics::PipeStageUsage>,
+        flushed_request_bytes: u64,
+        flushed_response_bytes: u64,
+        flushed_input_tokens: u64,
+        flushed_output_tokens: u64,
+    ) {
+        self.record_stream_completion_reaching(
+            Reach::Appliance,
+            pipe_id,
+            pipe_name,
+            provider,
+            model,
+            status,
+            latency_ms,
+            input_tokens,
+            output_tokens,
+            cost,
+            request_bytes,
+            response_bytes,
+            stage_usage,
+            flushed_request_bytes,
+            flushed_response_bytes,
+            flushed_input_tokens,
+            flushed_output_tokens,
+        );
+    }
+
+    /// Record the terminal metrics of a streamed call an IDE Surface dispatched,
+    /// under the IDE Surface's own id, like
+    /// [`Self::record_front_door_execution`]: the member's record already
+    /// counts the call appliance-wide.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn record_front_door_stream_completion(
+        &self,
+        pipe_id: String,
+        pipe_name: Option<String>,
+        provider: String,
+        model: String,
+        status: ConnectionStatus,
+        latency_ms: u64,
+        input_tokens: u64,
+        output_tokens: u64,
+        cost: f64,
+        request_bytes: u64,
+        response_bytes: u64,
+        stage_usage: Option<crate::metrics::PipeStageUsage>,
+        flushed_request_bytes: u64,
+        flushed_response_bytes: u64,
+        flushed_input_tokens: u64,
+        flushed_output_tokens: u64,
+    ) {
+        self.record_stream_completion_reaching(
+            Reach::FrontDoor,
+            pipe_id,
+            pipe_name,
+            provider,
+            model,
+            status,
+            latency_ms,
+            input_tokens,
+            output_tokens,
+            cost,
+            request_bytes,
+            response_bytes,
+            stage_usage,
+            flushed_request_bytes,
+            flushed_response_bytes,
+            flushed_input_tokens,
+            flushed_output_tokens,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_stream_completion_reaching(
+        &self,
+        reach: Reach,
         pipe_id: String,
         pipe_name: Option<String>,
         provider: String,
@@ -996,7 +1205,7 @@ impl MetricsStore {
             (crate::metrics::ops_telemetry::ops_surface_key(&pipe_id), ops_sample),
         ];
 
-        self.commit_pipe_metric(metric, ops_samples);
+        self.commit_pipe_metric(metric, ops_samples, reach);
     }
 
     /// Construct the pipe `ConnectionMetric` shared by the buffered and streamed
@@ -1069,11 +1278,14 @@ impl MetricsStore {
 
     /// Send a pipe `ConnectionMetric` to the batch worker, fan its ops samples
     /// into the operational store, and update the Prometheus counters. Shared by
-    /// the buffered and streamed completion recorders.
+    /// the buffered and streamed completion recorders. A front door's copy of a
+    /// dispatched call keeps only its surface's ops series and skips the
+    /// Prometheus counters (see [`Reach`]).
     fn commit_pipe_metric(
         &self,
         metric: ConnectionMetric,
         ops_samples: Vec<(String, crate::metrics::ops_telemetry::OpsSample)>,
+        reach: Reach,
     ) {
         let status = metric.status;
         let latency_ms = metric.latency_ms;
@@ -1089,10 +1301,12 @@ impl MetricsStore {
         // This eliminates lock contention when 10+ concurrent executions happen
         let _ = self.metrics_tx.send(metric);
 
-        Self::spawn_ops_record(ops_samples);
+        Self::spawn_ops_record(reach.ops_samples(ops_samples));
 
         // Track in Prometheus metrics (fast atomic operations)
-        crate::metrics::backends::prometheus::track_connection(status, latency_ms, request_bytes, response_bytes);
+        if reach == Reach::Appliance {
+            crate::metrics::backends::prometheus::track_connection(status, latency_ms, request_bytes, response_bytes);
+        }
 
         // NOTE: We DON'T broadcast individual pipe executions via WebSocket
         // This was causing 500ms+ overhead when UX is connected.
@@ -3638,7 +3852,7 @@ impl crate::server::mode::ReloadOnPromotion for MetricsStore {
 
 #[cfg(test)]
 mod tests {
-    use super::MetricsStore;
+    use super::{MetricsStore, Reach};
     use crate::metrics::{ConnectionDirection, ConnectionStatus};
 
     #[tokio::test]
@@ -4084,6 +4298,69 @@ mod tests {
         assert_eq!(x.avg_response_bytes, 550);
         assert_eq!(x.total_input_tokens, 15);
         assert_eq!(x.total_output_tokens, 60);
+    }
+
+    fn ops_keys(samples: &[(String, crate::metrics::ops_telemetry::OpsSample)]) -> Vec<&str> {
+        samples
+            .iter()
+            .map(|(key, _)| key.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_front_door_copy_keeps_only_its_own_ops_series() {
+        let sample = crate::metrics::ops_telemetry::OpsSample::default();
+        let samples = vec![
+            (crate::metrics::ops_telemetry::OPS_ALL_KEY.to_string(), sample.clone()),
+            (crate::metrics::ops_telemetry::ops_surface_key("ide1"), sample),
+        ];
+        assert_eq!(ops_keys(&Reach::FrontDoor.ops_samples(samples.clone())), vec!["ops:surface:ide1"]);
+        assert_eq!(ops_keys(&Reach::Appliance.ops_samples(samples)), vec!["ops:all", "ops:surface:ide1"]);
+    }
+
+    #[tokio::test]
+    async fn a_front_door_copy_still_lands_in_its_own_surface_stats() {
+        let store = MetricsStore::new(100);
+        store
+            .record_front_door_execution(
+                "ide-x".to_string(),
+                Some("IDE X".to_string()),
+                "anthropic".to_string(),
+                "claude-haiku-4-5".to_string(),
+                ConnectionStatus::Success,
+                5,
+                None,
+                None,
+                7,
+                3,
+                0.02,
+                Some("trace".to_string()),
+                None,
+                None,
+                10,
+                20,
+                0,
+                None,
+            )
+            .await;
+        for _ in 0..200 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            let landed = store
+                .connections
+                .read()
+                .await
+                .iter()
+                .any(|c| c.pipe_id.as_deref() == Some("ide-x"));
+            if landed {
+                break;
+            }
+        }
+        let stats = store.get_pipe_stats().await;
+        let ide = stats
+            .iter()
+            .find(|s| s.pipe_id == "ide-x")
+            .expect("the IDE Surface keeps its own stats");
+        assert_eq!((ide.total_requests, ide.total_input_tokens, ide.total_output_tokens), (1, 7, 3));
     }
 
     #[tokio::test]

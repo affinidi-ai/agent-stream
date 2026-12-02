@@ -30,7 +30,8 @@ interface UsageSummaryProps {
  * Window-scoped usage summary derived from the same telemetry series that feed
  * the charts, so the headline figures and the graphs share one data source and
  * stay in sync as the time-range slider moves. Totals cover the selected window,
- * not the calendar month.
+ * not the calendar month. Spend is at the catalog price whoever's key served the
+ * call; billed is the part charged to the account, which budgets count.
  */
 const UsageSummary: React.FC<UsageSummaryProps> = ({
   series,
@@ -66,6 +67,9 @@ const UsageSummary: React.FC<UsageSummaryProps> = ({
                   <small>Spend</small>
                 </div>
                 <h4 className="mb-0">{formatUsd(primary.cost)}</h4>
+                <small className="text-muted" data-testid="usage-summary-billed">
+                  {formatUsd(primary.billed)} billed
+                </small>
               </div>
             </div>
           </div>
@@ -102,6 +106,7 @@ const UsageSummary: React.FC<UsageSummaryProps> = ({
                 <tr>
                   <th>{itemHeading}</th>
                   <th>Spend</th>
+                  <th>Billed</th>
                   <th>Tokens</th>
                   <th>Requests</th>
                 </tr>
@@ -116,6 +121,7 @@ const UsageSummary: React.FC<UsageSummaryProps> = ({
                       </div>
                     </td>
                     <td>{formatUsd(row.totals.cost)}</td>
+                    <td>{formatUsd(row.totals.billed)}</td>
                     <td>{row.totals.tokens.toLocaleString()}</td>
                     <td>{row.totals.requests.toLocaleString()}</td>
                   </tr>

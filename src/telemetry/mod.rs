@@ -376,6 +376,43 @@ pub async fn record_pipe_execution(
         .await;
 }
 
+/// The samples for an IDE Surface's copy of a call it dispatched: its own
+/// grand total and stages only. The member LLM Surface that served the call
+/// records it appliance-wide and against the caller's member and teams.
+fn front_door_samples(
+    keys: &SurfaceKeys,
+    pipe_id: &str,
+    stages: [&StageUsage; 4],
+    key_source: Option<KeySource>,
+) -> Vec<(String, Sample)> {
+    let all_surfaces = all_surfaces_key();
+    build_samples(keys, pipe_id, stages, key_source, None, &[])
+        .into_iter()
+        .filter(|(key, _)| *key != all_surfaces)
+        .collect()
+}
+
+/// Record a call an IDE Surface dispatched under the IDE Surface's own series,
+/// so its Monitoring tab shows the call while the appliance-wide, member and
+/// team series count it once, from the member LLM Surface's record.
+pub async fn record_front_door_execution(
+    pipe_id: &str,
+    llm: &StageUsage,
+    judge: &StageUsage,
+    jury: &StageUsage,
+    decider: &StageUsage,
+    key_source: Option<KeySource>,
+) {
+    let Some(store) = global_telemetry_store() else {
+        return;
+    };
+    let keys = surface_keys(pipe_id);
+    let samples = front_door_samples(&keys, pipe_id, [llm, judge, jury, decider], key_source);
+    store
+        .record_samples(samples, chrono::Utc::now())
+        .await;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -454,6 +491,55 @@ mod tests {
         // Member/team carry the grand total, not a stage figure.
         let member = sample(&s, "member:m1");
         assert_eq!((member.cost, member.tokens), (2.0, 20));
+    }
+
+    #[test]
+    fn front_door_samples_record_only_the_ide_surface_series() {
+        let keys = compute_surface_keys("ide1");
+        let idle = StageUsage::default();
+        let llm = usage(2.0, 0.0, 20, KeySourceCounts::one(KeySource::Client));
+        let s = front_door_samples(&keys, "ide1", [&llm, &idle, &idle, &idle], Some(KeySource::Client));
+        assert_eq!(sample_keys(&s), vec!["surface:ide1", "surface:ide1:stage:llm"]);
+        let total = sample(&s, "surface:ide1");
+        assert_eq!((total.cost, total.tokens, total.requests), (2.0, 20, 1));
+        assert_eq!(total.billed_cost(), 0.0);
+        assert_eq!(total.key_sources, KeySourceCounts::one(KeySource::Client));
+    }
+
+    #[test]
+    fn a_dispatched_call_counts_once_in_member_team_and_appliance_series() {
+        let teams = vec!["t1".to_string()];
+        let idle = StageUsage::default();
+        let llm = usage(0.5, 0.5, 40, KeySourceCounts::one(KeySource::Platform));
+        let member_surface = build_samples(
+            &compute_surface_keys("llm1"),
+            "llm1",
+            [&llm, &idle, &idle, &idle],
+            Some(KeySource::Platform),
+            Some("m1"),
+            &teams,
+        );
+        let front_door = front_door_samples(
+            &compute_surface_keys("ide1"),
+            "ide1",
+            [&llm, &idle, &idle, &idle],
+            Some(KeySource::Platform),
+        );
+        let recorded: Vec<&str> = sample_keys(&member_surface)
+            .into_iter()
+            .chain(sample_keys(&front_door))
+            .collect();
+        for key in ["surfaces:all", "member:m1", "team:t1", "surface:llm1", "surface:ide1"] {
+            assert_eq!(
+                recorded
+                    .iter()
+                    .filter(|k| **k == key)
+                    .count(),
+                1,
+                "{key} counts the call once"
+            );
+        }
+        assert!(!recorded.contains(&"member:m1:surface:ide1"));
     }
 
     #[test]

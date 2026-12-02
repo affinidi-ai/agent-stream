@@ -39,22 +39,6 @@ pub fn spawn_pipe_failure_metric(
     pipe_name: String,
 ) {
     let (provider, model) = pipe_metric_labels(&pipe.pipe_type);
-    spawn_pipe_failure_metric_labeled(metrics_store, pipe_id, pipe_name, provider, model);
-}
-
-/// Record a failed pipe execution under an explicit id + provider/model label.
-///
-/// Used to mirror a member-surface failure onto an IDE Surface front door (which
-/// carries no `PipeConfig` at the failure site), so the front door's own
-/// error-rate / traffic graphs reflect the failed call. Same fire-and-forget
-/// discipline as [`spawn_pipe_failure_metric`].
-pub fn spawn_pipe_failure_metric_labeled(
-    metrics_store: Arc<MetricsStore>,
-    pipe_id: String,
-    pipe_name: String,
-    provider: String,
-    model: String,
-) {
     tokio::spawn(async move {
         metrics_store
             .record_pipe_execution(
@@ -62,6 +46,42 @@ pub fn spawn_pipe_failure_metric_labeled(
                 Some(pipe_name),
                 provider,
                 model,
+                ConnectionStatus::Failed,
+                0,
+                None,
+                None,
+                0,
+                0,
+                0.0,
+                None,
+                None,
+                None,
+                0,
+                0,
+                0,
+                None,
+            )
+            .await;
+    });
+}
+
+/// Mirror a member-surface failure onto the IDE Surface front door that
+/// dispatched the call (which carries no `PipeConfig` at the failure site), so
+/// the front door's own error-rate and traffic graphs reflect it. The member's
+/// failure record counts the call appliance-wide, so this copy does not. Same
+/// fire-and-forget discipline as [`spawn_pipe_failure_metric`].
+pub fn spawn_front_door_failure_metric(
+    metrics_store: Arc<MetricsStore>,
+    ide_id: String,
+    ide_name: String,
+) {
+    tokio::spawn(async move {
+        metrics_store
+            .record_front_door_execution(
+                ide_id,
+                Some(ide_name),
+                "ide_catalog".to_string(),
+                String::new(),
                 ConnectionStatus::Failed,
                 0,
                 None,

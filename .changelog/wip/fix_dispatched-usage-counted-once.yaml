@@ -1,0 +1,26 @@
+branch: fix/dispatched-usage-counted-once
+changes:
+  added: []
+  changed:
+    - timestamp: '2026-12-02T05:39:32.000Z'
+      title: Draw budget bars from billed cost and show billed spend on Usage tabs
+      description: >-
+        Member and Team budgets count only billed cost, but the budget bars on the Teams
+        and Members lists and a Team's Caps & Limits tab drew catalog cost, so calls on a
+        caller's own key filled a budget they never count against. The bars now draw
+        billed cost, and a Team's or Member's Usage tab shows the billed amount under
+        Spend and in a Billed column.
+  fixed:
+    - timestamp: '2026-12-02T05:39:32.000Z'
+      title: Count each call an IDE Surface dispatches once in Team and Member usage
+      description: >-
+        A call an IDE Surface dispatched to a member LLM Surface was recorded for both
+        Surfaces, and both records added to the caller's Member and Team usage series,
+        the appliance-wide spend and operational series, and the Prometheus connection
+        counters, so Team and Member spend, tokens and requests and the Dashboard totals
+        showed it twice. The IDE Surface's copy now feeds only its own series, so it
+        still shows its traffic while every total counts the call once. Enforced budgets
+        were not affected.
+  removed: []
+  security: []
+  breaking: []

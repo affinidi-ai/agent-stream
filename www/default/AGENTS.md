@@ -331,6 +331,14 @@ and its sidebar entry need `llm_catalog.edit`.
 
 ## Monitoring pages
 
+- **Usage and budget figures** (`src/components/usage/`): `SeriesPoint.cost` is catalog
+  spend and `SeriesPoint.billed_cost` the part billed to the account; `sumWindow` returns
+  both (`WindowTotals.cost`, `WindowTotals.billed`). Budget bars (`CapUsageBar` with
+  `kind="usd"` on the Teams and Members lists and the Team Caps & Limits tab) draw
+  `billed`, because Member and Team budgets count billed cost only. `UsageSummary` shows
+  Spend with the billed amount beneath it (`usage-summary-billed`) and a Billed column per
+  row.
+
 - **Governance Records** (`src/pages/GovernanceRecordsPage/`, route `/governance`, sidebar
   under Monitoring, gated by `governance.view`): pick a recorded Surface by name, scan its
   signed records (cards show Surface name, description, id, and interaction time), inspect

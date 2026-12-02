@@ -3492,14 +3492,12 @@ async fn handle_chat_completions_inner(
             // graphs register the failed call even though execution ran on a
             // member surface (parity with the success-path mirror).
             if let Some((ide_id, ide_name)) = &front_door_attribution {
-                crate::pipes::metrics::spawn_pipe_failure_metric_labeled(
+                crate::pipes::metrics::spawn_front_door_failure_metric(
                     state
                         .global_metrics_store
                         .clone(),
                     ide_id.clone(),
                     ide_name.clone(),
-                    "ide_catalog".to_string(),
-                    String::new(),
                 );
             }
         }
@@ -3889,16 +3887,6 @@ async fn handle_chat_completions_inner(
             if _pipe.enable_metrics
                 && let Some(front_door) = front_door_attribution.clone()
             {
-                let (member_id_fd, team_ids_fd) = match &team_ctx {
-                    Some(ctx) => (
-                        Some(ctx.member_id.clone()),
-                        ctx.teams
-                            .iter()
-                            .map(|t| t.id.clone())
-                            .collect::<Vec<_>>(),
-                    ),
-                    None => (None, Vec::new()),
-                };
                 let member_pipe_id_fd = pipe_id.clone();
                 let metrics_fd = metrics.clone();
                 let metrics_store_fd = state.metrics_store.clone();
@@ -3910,8 +3898,6 @@ async fn handle_chat_completions_inner(
                         front_door,
                         member_pipe_id_fd,
                         metrics_fd,
-                        member_id_fd,
-                        team_ids_fd,
                         metrics_store_fd,
                         global_metrics_fd,
                     )
@@ -4044,7 +4030,7 @@ async fn handle_chat_completions_inner(
             // point of view (they get a 4xx and no response), so it must land in
             // the surface's traffic + error-rate charts alongside rate-limit and
             // circuit-breaker failures. Also mirrors onto the IDE Surface front
-            // door via the closure's `spawn_pipe_failure_metric_labeled` call
+            // door via the closure's `spawn_front_door_failure_metric` call
             // (IDE dual-attribution).
             record_failure();
 
@@ -4418,8 +4404,6 @@ async fn mirror_front_door_execution(
     front_door: (String, String),
     member_pipe_id: String,
     metrics: crate::pipes::executor::ExecutionMetrics,
-    member_id: Option<String>,
-    team_ids: Vec<String>,
     metrics_store: Option<Arc<MetricsStore>>,
     global_metrics: Arc<crate::metrics::MetricsStore>,
 ) {
@@ -4434,16 +4418,16 @@ async fn mirror_front_door_execution(
     }
 
     // Usage time-series: surface grand total + per-stage buckets, so the front
-    // door's cost/token cards and spend charts match the member surface.
-    crate::telemetry::record_pipe_execution(
+    // door's cost/token cards and spend charts match the member surface. The
+    // member's record already counts the call appliance-wide and against the
+    // caller's member and teams.
+    crate::telemetry::record_front_door_execution(
         &ide_id,
         &metrics.llm_usage,
         &metrics.judge_usage,
         &metrics.jury_usage,
         &metrics.decider_usage,
         metrics.key_source,
-        member_id.as_deref(),
-        &team_ids,
     )
     .await;
 
@@ -4461,7 +4445,7 @@ async fn mirror_front_door_execution(
     let cost = metrics.cost;
     let total_tokens = metrics.total_tokens;
     global_metrics
-        .record_pipe_execution(
+        .record_front_door_execution(
             ide_id.clone(),
             Some(ide_name),
             metrics.provider.clone(),
@@ -4574,14 +4558,12 @@ async fn stream_chat_completion(
             // traffic graphs register the failed call even though execution ran
             // on a member surface (parity with the success-path mirror).
             if let Some((ide_id, ide_name)) = &front_door_fail {
-                crate::pipes::metrics::spawn_pipe_failure_metric_labeled(
+                crate::pipes::metrics::spawn_front_door_failure_metric(
                     state
                         .global_metrics_store
                         .clone(),
                     ide_id.clone(),
                     ide_name.clone(),
-                    "ide_catalog".to_string(),
-                    String::new(),
                 );
             }
         }
@@ -4694,7 +4676,7 @@ async fn stream_chat_completion(
             // point of view (they get a 4xx and no SSE stream), so it must land
             // in the surface's traffic + error-rate charts alongside rate-limit
             // and circuit-breaker failures. Also mirrors onto the IDE Surface
-            // front door via the closure's `spawn_pipe_failure_metric_labeled`
+            // front door via the closure's `spawn_front_door_failure_metric`
             // call (IDE dual-attribution).
             record_failure();
 
@@ -5390,20 +5372,18 @@ async fn stream_chat_completion(
                 // with the member recording above); like the member, the
                 // streaming path writes no activity-log detail.
                 if let Some((ide_id, ide_name)) = &front_door {
-                    crate::telemetry::record_pipe_execution(
+                    crate::telemetry::record_front_door_execution(
                         ide_id,
                         &stream_llm_usage,
                         &stream_judge_usage,
                         &crate::pipes::config::StageUsage::default(),
                         &stream_decider_usage,
                         Some(stream_key_source),
-                        member_id.as_deref(),
-                        &team_ids,
                     )
                     .await;
 
                     global_metrics
-                        .record_pipe_stream_completion(
+                        .record_front_door_stream_completion(
                             ide_id.clone(),
                             Some(ide_name.clone()),
                             provider.clone(),

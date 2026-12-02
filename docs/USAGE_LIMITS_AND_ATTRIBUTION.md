@@ -175,6 +175,12 @@ against the Member's budget period and each Team's calendar month
 ([`src/teams/usage_tracker.rs`](../src/teams/usage_tracker.rs)). Token caps count
 every token on any key.
 
+The dashboard's budget bars (the Teams and Members lists, and the Caps & Limits tabs)
+draw billed cost against the budget. A Team's or Member's Usage tab shows both:
+**Spend** is catalog cost, whoever's key served the call, and **Billed** is the part
+the budget counts. A call on the caller's own key, such as a developer's own Anthropic
+sign-in forwarded by an IDE Surface, adds to Spend but not to Billed.
+
 A spent budget is checked at each model call that would bill it
 ([`src/teams/call_budget.rs`](../src/teams/call_budget.rs)), not at the team gate:
 
@@ -306,7 +312,10 @@ Every model call's tokens and cost are counted per stage: `llm`, `judge`, `jury`
 `decider` (`StageUsage`). The usage time series keeps a Surface total
 (`surface:{id}`), each stage (`surface:{id}:stage:{stage}`), each Member
 (`member:{id}`, `member:{id}:surface:{id}`), and each Team (`team:{id}`)
-([`src/telemetry/mod.rs`](../src/telemetry/mod.rs)). A blocked request records the
+([`src/telemetry/mod.rs`](../src/telemetry/mod.rs)). A call an IDE Surface dispatched
+counts once in the Member, Team and appliance-wide series, from the member LLM
+Surface's record ([IDE_SURFACES.md](IDE_SURFACES.md#attribution-to-the-ide-surface)).
+A blocked request records the
 spend incurred before the block. `pipe.executed` and Governance Records carry
 `usage_by_stage` and `currency`; see [OBSERVABILITY.md](OBSERVABILITY.md) and
 [GOVERNANCE_RECORDS.md](GOVERNANCE_RECORDS.md#metrics).
