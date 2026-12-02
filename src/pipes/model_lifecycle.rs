@@ -531,7 +531,11 @@ mod tests {
                 "{provider}"
             );
         }
-        assert!(lifecycles.lookup(Some("anthropic"), "gpt-gone").is_none());
+        assert!(
+            lifecycles
+                .lookup(Some("anthropic"), "gpt-gone")
+                .is_none()
+        );
     }
 
     #[test]
