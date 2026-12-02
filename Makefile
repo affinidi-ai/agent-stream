@@ -18,7 +18,7 @@ SHELL := /bin/bash
         config-certs config-debug config-debug-dev config-debug-x config-test config-release install-deps install-rust-deps verify-rust-deps verify-xml-libs fix-xml-libs install-git-hooks \
         docker-build-local docker-build-local-dev docker-rebuild-local docker-rebuild-local-dev docker-run docker-run-dev docker-shell docker-network \
         config-docker \
-	test test-unit test-bins test-module test-integration test-policies test-coverage test-junit test-rust-ci test-bdd npm-test npm-test-ci npm-build npm-build-ci npm-install npm-install-ci clippy clippy-ci fmt fmt-www-all fmt-check lint lint-bdd-gherkin npm-lint npm-lint-www-all npm-lint-ci check cargo-build-ci node-ci rust-ci node-local rust-local local audit-www-all audit-fix-www-all license-check \
+	test test-unit test-bins test-module test-integration test-policies test-coverage test-junit test-rust-ci test-bdd npm-test npm-test-ci npm-build npm-build-ci npm-install npm-install-ci clippy clippy-ci fmt fmt-www-all fmt-check lint lint-bdd-gherkin lint-changelog npm-lint npm-lint-www-all npm-lint-ci check cargo-build-ci node-ci rust-ci node-local rust-local local audit-www-all audit-fix-www-all license-check \
         www www-dev \
         clean clean-all clear-storage clear-storage-local \
         setup-dynamodb \
@@ -435,6 +435,25 @@ lint-bdd-gherkin: ## Run BDD/Gherkin inventory lint like CI
 	@scripts/bdd-gherkin.py --lint
 	@echo "$(GREEN)✅ BDD/Gherkin lint passed!$(NC)"
 
+lint-changelog: ## Validate changelog fragments like CI, requiring the current branch's fragment (needs PyYAML)
+	@echo "$(BLUE)📝 Validating changelog fragments...$(NC)"
+	@py="python3"; \
+	command -v "$$py" >/dev/null 2>&1 || { \
+		echo "$(RED)❌ python3 not found. Install it (brew install python3)$(NC)"; \
+		exit 1; \
+	}; \
+	"$$py" -c 'import yaml' 2>/dev/null || { \
+		echo "$(RED)❌ PyYAML not found. Install it for python3$(NC)"; \
+		exit 1; \
+	}; \
+	branch="$$(git rev-parse --abbrev-ref HEAD)"; \
+	if [ "$$branch" = "main" ] || [ "$$branch" = "HEAD" ]; then \
+		"$$py" .github/scripts/changelog.py check; \
+	else \
+		"$$py" .github/scripts/changelog.py check --require "$$branch"; \
+	fi
+	@echo "$(GREEN)✅ Changelog fragments are valid!$(NC)"
+
 test-bdd: config-test ## Run executable surface BDD scenarios
 	@echo "$(BLUE)🧪 Running surface BDD scenarios...$(NC)"
 	@BDD_MAX_CONCURRENT_SCENARIOS=$${BDD_MAX_CONCURRENT_SCENARIOS:-1} cargo test --test surface_bdd
@@ -524,10 +543,11 @@ npm-lint-ci: ## Run ESLint on frontend app like CI (no autofix, fails on errors)
 	@cd $(WWW_DIR) && npm run lint
 	@echo "$(GREEN)✅ CI-equivalent npm lint passed!$(NC)"
 
-lint: ## Run all linters (format check + Clippy + ESLint)
+lint: ## Run all linters (format check + Clippy + ESLint + changelog)
 	@$(MAKE) fmt-check
 	@$(MAKE) clippy
 	@$(MAKE) npm-lint
+	@$(MAKE) lint-changelog
 
 audit: ## Run security audit (manage ignores in .cargo/audit.toml)
 	@echo "$(BLUE)🔍 Running security audit...$(NC)"

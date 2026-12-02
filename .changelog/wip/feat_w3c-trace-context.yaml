@@ -157,6 +157,11 @@ changes:
         `unreadable_rows` with the number of such rows (absent when there are none), the read
         logs one warning with the count and never the row, and the dashboard's Audit Log and
         Credential Delegation Audit Log show a notice with it.
+    - timestamp: '2026-12-02T12:00:00.000Z'
+      title: Validate changelog fragments locally with make lint-changelog
+      description: >-
+        `make lint-changelog` runs the CI changelog check and requires the current branch's
+        fragment; `make lint` now runs it too. It needs python3 with PyYAML.
   changed:
     - timestamp: '2026-11-29T12:30:00.000Z'
       title: Export the span around each model call of a Surface request by default

@@ -213,3 +213,4 @@ Do not summarise these here. Update the owning document in the same change as th
 4. `make test`
 5. `make license-check` and `make audit` if dependencies changed
 6. `make lint-bdd-gherkin` if `.feature` files or step bindings changed
+7. `make lint-changelog`

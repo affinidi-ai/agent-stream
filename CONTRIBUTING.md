@@ -81,6 +81,7 @@ Run the check-only targets before you open a pull request:
 | `make license-check` | Check dependency licences against `deny.toml` |
 | `make audit` | Run the dependency security audit |
 | `make lint-bdd-gherkin` | Lint `.feature` files and step bindings, as CI does |
+| `make lint-changelog` | Validate the changelog fragments and require the current branch's, as CI does (needs PyYAML) |
 
 If you changed the dashboard, also run `make npm-test`. `make lint` is intended for development
 and may apply Clippy and ESLint fixes; use the targets above for check-only runs. `make ci`
