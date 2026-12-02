@@ -184,6 +184,21 @@ pub(crate) fn security_protocol_of(config: &Value) -> Option<&'static str> {
         .map(|(protocol, _)| protocol.librdkafka_name())
 }
 
+/// The librdkafka name of the SASL mechanism a Kafka stream's `config`
+/// authenticates with, read as a delivery reads it, or `None` when it connects
+/// without SASL or names a mechanism Kafka does not take.
+pub(crate) fn sasl_mechanism_of(config: &Value) -> Option<&'static str> {
+    let (protocol, legacy_sasl) = protocol_of(config).ok()?;
+    if !protocol.uses_sasl() {
+        return None;
+    }
+    let mechanism: Option<SaslMechanism> =
+        optional(config, "sasl_mechanism", KafkaSettingsError::UnknownSaslMechanism).ok()?;
+    mechanism
+        .or(legacy_sasl.then_some(SaslMechanism::Plain))
+        .map(SaslMechanism::librdkafka_name)
+}
+
 impl<'a> KafkaSettings<'a> {
     fn parse(
         config: &'a Value,

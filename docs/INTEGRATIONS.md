@@ -452,7 +452,9 @@ when changing where this integration sends") when the request changes the integr
 removes or changes a `Host`, `X-Forwarded-Host` or `Forwarded` header (in `headers` or
 `headers_secret_id`), turns an encrypted SMTP connection into a plaintext one, or changes
 the protocol a Kafka stream connects with (its `security_protocol`, or without one the
-`auth_type` rule under _Kafka connection_), a move to TLS included. The same change of a
+`auth_type` rule under _Kafka connection_), a move to TLS included, or the SASL mechanism
+it authenticates with (its `sasl_mechanism`, `PLAIN` under the `auth_type` rule), a move to
+SCRAM included. The same change of a
 Kafka stream that keeps its `sasl_password_secret_id` counts as pairing that secret with a
 new destination, so it needs `secrets.view`, on a save and on a test of the saved
 integration alike. This

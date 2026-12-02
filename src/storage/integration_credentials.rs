@@ -508,23 +508,26 @@ fn destination_changed(
 }
 
 /// True when the stored Kafka stream would connect with another security
-/// protocol, read as a delivery reads it (`security_protocol`, else the legacy
-/// `auth_type`): the protocol decides whether a kept SASL password crosses the
-/// network encrypted, so any change counts, a move to TLS included.
+/// protocol or SASL mechanism, each read as a delivery reads it
+/// (`security_protocol`, else the legacy `auth_type`, which implies `PLAIN`):
+/// together they decide whether a kept SASL password crosses the network
+/// encrypted or in the clear, so any change counts, a move to TLS or SCRAM
+/// included.
 fn kafka_security_changed(
     entries: &Map<String, JsonValue>,
     stored: &Integration,
 ) -> bool {
-    use crate::integrations::stream_publishers::kafka_security_protocol;
+    use crate::integrations::stream_publishers::{kafka_sasl_mechanism, kafka_security_protocol};
     let is_kafka = stored.integration_type == "stream"
         && stored
             .configuration
             .get("platform")
             .and_then(JsonValue::as_str)
             .is_none_or(|platform| platform == "kafka");
-    is_kafka
-        && kafka_security_protocol(&JsonValue::Object(entries.clone()))
-            != kafka_security_protocol(&stored.configuration)
+    let security = |configuration: &JsonValue| {
+        (kafka_security_protocol(configuration), kafka_sasl_mechanism(configuration))
+    };
+    is_kafka && security(&JsonValue::Object(entries.clone())) != security(&stored.configuration)
 }
 
 /// True when the stored email integration sends over TLS and `entries` would
@@ -1683,6 +1686,43 @@ mod tests {
         assert!(pairs_secret_with_new_destination("stream", &legacy("none"), Some(&saved_legacy)));
         let saved_plaintext = stored("stream", kafka(serde_json::json!({})));
         assert!(!pairs_secret_with_new_destination("stream", &legacy("none"), Some(&saved_plaintext)));
+    }
+
+    #[test]
+    fn any_kafka_sasl_mechanism_change_sends_the_stored_password_to_a_new_destination() {
+        let kafka = |security: JsonValue| {
+            let mut configuration = serde_json::json!({
+                "platform": "kafka",
+                "brokers": "93.184.216.34:9092",
+                "topic": "events",
+                "sasl_username": "svc",
+                "sasl_password_secret_id": "kafka-password",
+            });
+            if let (Some(configuration), Some(security)) = (configuration.as_object_mut(), security.as_object()) {
+                configuration.extend(security.clone());
+            }
+            configuration
+        };
+        let mechanism = |value: &str| {
+            kafka(serde_json::json!({ "security_protocol": "sasl_plaintext", "sasl_mechanism": value }))
+        };
+        let saved = stored("stream", mechanism("SCRAM-SHA-512"));
+
+        assert!(!pairs_secret_with_new_destination("stream", &mechanism("SCRAM-SHA-512"), Some(&saved)));
+        assert!(same_destination("stream", &mechanism("SCRAM-SHA-512"), &saved));
+        for changed in [mechanism("PLAIN"), mechanism("SCRAM-SHA-256")] {
+            assert!(pairs_secret_with_new_destination("stream", &changed, Some(&saved)), "{changed}");
+            assert!(!same_destination("stream", &changed, &saved), "{changed}");
+        }
+
+        let saved_legacy = stored("stream", kafka(serde_json::json!({ "auth_type": "sasl" })));
+        let legacy_with = |value: &str| kafka(serde_json::json!({ "auth_type": "sasl", "sasl_mechanism": value }));
+        assert!(!pairs_secret_with_new_destination("stream", &legacy_with("PLAIN"), Some(&saved_legacy)));
+        assert!(pairs_secret_with_new_destination("stream", &legacy_with("SCRAM-SHA-256"), Some(&saved_legacy)));
+
+        let saved_ssl = stored("stream", kafka(serde_json::json!({ "security_protocol": "ssl" })));
+        let ssl_with = kafka(serde_json::json!({ "security_protocol": "ssl", "sasl_mechanism": "PLAIN" }));
+        assert!(!pairs_secret_with_new_destination("stream", &ssl_with, Some(&saved_ssl)));
     }
 
     #[test]

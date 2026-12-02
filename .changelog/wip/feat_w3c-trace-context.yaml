@@ -76,7 +76,9 @@ changes:
         password as a `sasl_password_secret_id` reference; a literal or `${VARIABLE}` password
         is refused at save without repeating it, and an older `auth_type = "sasl"`
         configuration without a password is refused. The resolved password never reaches a
-        log, an answer or an error.
+        log, an answer or an error. Changing the mechanism of a stream that keeps its stored
+        SASL password, such as from SCRAM to `PLAIN`, counts as sending that password to a
+        new destination, so it needs `secrets.view`.
     - timestamp: '2026-11-24T09:00:00.000Z'
       title: Choose the Kafka security protocol and SASL mechanism in the dashboard
       description: >-

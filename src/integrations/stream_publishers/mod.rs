@@ -9,6 +9,7 @@ mod kinesis;
 mod pulsar;
 mod redis_streams;
 
+pub(crate) use kafka::sasl_mechanism_of as kafka_sasl_mechanism;
 pub(crate) use kafka::security_protocol_of as kafka_security_protocol;
 pub use kafka::{KafkaPublisher, KafkaSettingsError};
 pub use kinesis::KinesisPublisher;
