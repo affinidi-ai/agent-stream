@@ -10,6 +10,14 @@ changes:
         caller's own key filled a budget they never count against. The bars now draw
         billed cost, and a Team's or Member's Usage tab shows the billed amount under
         Spend and in a Billed column.
+    - timestamp: '2026-12-02T06:40:00.000Z'
+      title: Log the token split behind each dispatched call's cost
+      description: >-
+        A call's cost includes Anthropic prompt-cache writes and reads, which its token
+        count leaves out, so a Claude Code call could log a handful of tokens beside a
+        cost of tens of cents. The IDE Surface's completion log line now gives the call's
+        input, output, cache write (with its 1-hour part on a stream) and cache read
+        tokens, so its cost can be checked against the provider's prices.
   fixed:
     - timestamp: '2026-12-02T05:39:32.000Z'
       title: Count each call an IDE Surface dispatches once in Team and Member usage
