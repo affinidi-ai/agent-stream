@@ -16,6 +16,8 @@ interface Notification {
     username?: string;
     user_id?: string;
     action?: string;
+    outcome?: 'installed' | 'held_back' | 'failed';
+    reason?: 'price_change' | 'retirement';
     version?: string;
     publication_sequence?: number;
     published_at?: string;
@@ -145,6 +147,9 @@ const NotificationsPage: React.FC = () => {
   const isModelListUpdateNotification = (notification: Notification): boolean =>
     notification.notification_type === 'system' &&
     notification.metadata?.action === 'llm_catalog_update';
+
+  const awaitsOperator = (notification: Notification): boolean =>
+    notification.metadata?.outcome === 'held_back' || notification.metadata?.outcome === 'failed';
 
   const formatDate = (dateString: string) => {
     return formatDateTime(dateString, true);
@@ -341,12 +346,17 @@ const NotificationsPage: React.FC = () => {
 
                   {isModelListUpdateNotification(selectedNotification) &&
                     hasPermission('llm_catalog.edit') && (
-                      <div className="d-flex align-items-center justify-content-between border rounded p-3 mb-3 bg-light">
-                        <span className="text-muted">
-                          This update may deprecate, remove or change models your existing flows
-                          use. Install it from the Models page.
-                        </span>
+                      <div className="d-flex align-items-center gap-3 border rounded p-3 mb-3 bg-light">
+                        {awaitsOperator(selectedNotification) && (
+                          <span
+                            className="text-muted"
+                            data-testid="notification-model-list-operator-note"
+                          >
+                            An operator decides whether to install this model list.
+                          </span>
+                        )}
                         <Link
+                          className="ms-auto"
                           to="/llm-providers?tab=built-in"
                           data-testid="notification-models-page-link"
                         >

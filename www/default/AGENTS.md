@@ -329,45 +329,16 @@ blocked only, never) and saves exactly the values the backend writes (`true`, `"
 `upstream_pricing` round-trips through the form unedited. The Models page (`/llm-providers`)
 and its sidebar entry need `llm_catalog.edit`.
 
-An `llm_catalog_update` notification, read or unread, shows a **Go to Models page** link
-(`notification-models-page-link`) in its modal to holders of `llm_catalog.edit`; it does not
-install anything. The Models page card header shows the installed model list and when it was
-last checked, as a relative time (`llm-catalog-version`). Next to it, holders of
-`llm_catalog.edit` see **Update available** (`llm-update-available-button`) while
-`GET /llm-providers/refresh` answers `update_available: true`, with the count of new models
-from switched-on providers (`llm-update-available-count`). It opens the review drawer
-(`llm-update-drawer`, `ModelListReviewDrawer.tsx`, a react-bootstrap `Offcanvas` from the
-right, `min(720px, 100vw)` wide) built from `GET /llm-providers/refresh/review`:
-
-- Four summary tiles in one row (two by two below the `sm` breakpoint): new models for your providers (`llm-update-count`), new providers
-  (`llm-update-new-provider-count`), models being removed (`llm-update-removed-count`) and
-  Surfaces affected (`llm-update-affected-count`).
-- New models per switched-on provider (`llm-update-provider-row-<enum>`: a bordered group with
-  the provider and `+N`, then each model id as a light-blue monospace chip with a bold "NEW"
-  tag, styled in `ModelListReviewDrawer.css`), new models of
-  switched-off providers folded in `llm-update-not-used`, and new providers, which arrive
-  disabled. There is no Switch on and no Later. A group shows its first `CHIP_LIMIT` (12)
-  chips, then **and N more** (`llm-update-provider-toggle-<enum>`), which expands to the full
-  list and back to **Show fewer**.
-- **Being removed** (`llm-update-removed`, rows `llm-update-removed-row-<provider>-<model>`).
-  With several models it leads with "N models are being removed. The earliest is {date}."
-  (`llm-update-removed-summary`) and lists the first `REMOVED_LIMIT` (5), with **Show all N**
-  (`llm-update-removed-toggle`) for the rest.
-- **Affected Surfaces** (`llm-update-affected`), grouped by model
-  (`llm-update-affected-group-<model>`), each Surface with **Open**
-  (`llm-update-affected-open-<id>`) to its `config_url` plus `view=canvas`, or
-  `llm-update-affected-none`. `view=canvas` makes the Surface page switch to the variant in
-  `model_ref` and stay on the canvas, where the LLM node's lifecycle ring and notice show,
-  instead of opening the LLM config editor.
-- The footer shows `INSTALL_NOTE`, **Not now** (`llm-update-not-now-button`) and **Install
-  model list {version}** (`llm-refresh-update`), which calls `POST /llm-providers/refresh`
-  without a confirm dialog. An install error stays in the drawer (`llm-install-error`); on
-  success the drawer closes and `refreshMessage` shows in the card. It is the only way to
-  install a model list.
-- After an install, **What changed** (`llm-update-changes-button`) reopens the drawer for the
-  installed list, with **Done** (`llm-update-done-button`).
-
-Review types and helpers live in `src/pages/LlmProvidersPage/updateReview.ts`.
+Model list updates install themselves on the appliance; the dashboard has no update, review
+or install control and never calls `POST /llm-providers/refresh`. An `llm_catalog_update`
+notification, read or unread, shows the backend's title and message in its modal. Holders of
+`llm_catalog.edit` also see a **Go to Models page** link (`notification-models-page-link`)
+and, when `metadata.outcome` is `held_back` or `failed`, a note that an operator decides
+whether to install it (`notification-model-list-operator-note`). The Models page card
+header shows holders of `llm_catalog.edit` the installed model list and when it was last
+checked, as a relative time (`llm-catalog-version`), from `GET /llm-providers/refresh`. The
+`RefreshStatus` type and `catalogVersionText` live in
+`src/pages/LlmProvidersPage/updateReview.ts`.
 
 The provider page (`/llm-providers/:enumValue`, `EditLlmProviderPage`) is read-only, except
 for a provider a model list install added that no one has enabled yet (`added_by_refresh`
@@ -425,8 +396,7 @@ Retirement notices come from `GET /v1/pipes-model-lifecycle` through
   `pipe-decider`, `pipe-candidate-<i>`, `pipe-prompt-guard-request`, or `__surface__` for
   the cache embedder). The page switches to that Variant first, then opens the node's
   full-page editor. The dashboard
-has no rollback button. The install note, result message and error parsing (`apiErrorText`)
-live in `src/pages/LlmProvidersPage/refreshMessage.ts`.
+has no rollback button.
 
 ## Monitoring pages
 

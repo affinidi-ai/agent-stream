@@ -25,16 +25,22 @@ jest.mock('../../context/PermissionsContext', () => ({
 const mockGet = apiClient.get as jest.Mock;
 const mockPost = apiClient.post as jest.Mock;
 
-const notification = (action: string, status: 'new' | 'read' = 'new') => ({
+type Outcome = 'installed' | 'held_back' | 'failed';
+
+const notification = (
+  action: string,
+  { status = 'new', outcome = 'installed' }: { status?: 'new' | 'read'; outcome?: Outcome } = {}
+) => ({
   id: 'n-1',
-  title: 'New model list available',
-  message: 'Model list 1.0.3, published 2026-11-19, is available.',
+  title: 'Model list 1.0.3',
+  message: 'Model list 1.0.3 was installed.',
   notification_type: 'system',
   metadata: {
     action,
+    outcome,
     version: '1.0.3',
     publication_sequence: 3,
-    published_at: '2026-11-19T00:00:00Z',
+    ...(outcome === 'held_back' ? { reason: 'price_change' } : {}),
   },
   status,
   created_at: '2026-11-30T00:00:00Z',
@@ -48,10 +54,11 @@ const openNotification = async (served: ReturnType<typeof notification>) => {
       <NotificationsPage />
     </MemoryRouter>
   );
-  fireEvent.click(await screen.findByText('New model list available'));
+  fireEvent.click(await screen.findByText('Model list 1.0.3'));
 };
 
 const LINK = 'notification-models-page-link';
+const NOTE = 'notification-model-list-operator-note';
 
 describe('NotificationsPage model list update', () => {
   beforeEach(() => {
@@ -60,26 +67,46 @@ describe('NotificationsPage model list update', () => {
   });
 
   it('links to the Models page for an update notification, read or unread', async () => {
-    await openNotification(notification('llm_catalog_update', 'read'));
+    await openNotification(notification('llm_catalog_update', { status: 'read' }));
 
     const link = screen.getByTestId(LINK);
     expect(link).toHaveTextContent('Go to Models page');
     expect(link).toHaveAttribute('href', '/llm-providers?tab=built-in');
   });
 
-  it('shows no update button and never refreshes', async () => {
-    await openNotification(notification('llm_catalog_update'));
+  it('offers no install action and never refreshes', async () => {
+    await openNotification(notification('llm_catalog_update', { outcome: 'held_back' }));
 
     expect(screen.queryByTestId('notification-update-model-list-button')).not.toBeInTheDocument();
-    expect(screen.queryByText('Update model list')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Install it from the Models page/)).not.toBeInTheDocument();
     expect(mockPost).not.toHaveBeenCalled();
   });
 
-  it('hides the link from a user without llm_catalog.edit', async () => {
-    mockPermissions = {};
+  it('shows no operator note for an installed model list', async () => {
     await openNotification(notification('llm_catalog_update'));
 
+    expect(screen.getByTestId(LINK)).toBeInTheDocument();
+    expect(screen.queryByTestId(NOTE)).not.toBeInTheDocument();
+  });
+
+  it.each<Outcome>(['held_back', 'failed'])(
+    'tells an llm_catalog.edit holder an operator decides for outcome %s',
+    async outcome => {
+      await openNotification(notification('llm_catalog_update', { outcome }));
+
+      expect(screen.getByTestId(NOTE)).toHaveTextContent(
+        'An operator decides whether to install this model list.'
+      );
+    }
+  );
+
+  it('shows only the notification text to a user without llm_catalog.edit', async () => {
+    mockPermissions = {};
+    await openNotification(notification('llm_catalog_update', { outcome: 'held_back' }));
+
+    expect(screen.getAllByText('Model list 1.0.3 was installed.').length).toBeGreaterThan(0);
     expect(screen.queryByTestId(LINK)).not.toBeInTheDocument();
+    expect(screen.queryByTestId(NOTE)).not.toBeInTheDocument();
   });
 
   it('hides the link for other notifications', async () => {
