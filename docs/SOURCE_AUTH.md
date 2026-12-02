@@ -109,7 +109,8 @@ A positive `expires_in_seconds` sets an absolute `expires_at`; omitting it, or a
 creates a key that never expires. An expired key stops authenticating, as a revoked key
 does. Rotation keeps the key's original lifetime measured from the moment of rotation, so a
 key rotated near its expiry is never issued already expired, and a non-expiring key stays
-non-expiring.
+non-expiring. A [personal key](IDE_SURFACES.md#personal-keys) is refused rotation with 400;
+its developer gets a new one by signing in again.
 
 | Route | Purpose | Permission |
 | --- | --- | --- |

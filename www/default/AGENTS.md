@@ -239,6 +239,16 @@ jwt_verification_strategy_id, audiences }, identity_claim, lifetime_days }`, lef
 off. `ideSourceDefinition.validate` blocks the save while personal keys are on without
 published OAuth metadata, a strategy, an audience, a claim, or a lifetime from 1 to 90 days.
 
+The three API key views (the Secrets page's API Keys tab, `ApiKeysPage` and
+`ApiKeyDetailPage`) take a key's state and actions from `utils/apiKeyStatus.ts`:
+`apiKeyStateBadge` shows **Active**, **Expired** (active but past `expires_at`) or
+**Revoked**; `isPersonalApiKey` (issuer method `ide_sign_in`) adds a **Personal** badge
+(`api-key-personal-badge-<key_id>`, `apikey-personal-badge-<key_id>`) or the detail page's
+notice (`api-key-detail-personal-notice`); and `canRotateApiKey` hides Rotate
+(`api-key-rotate-<key_id>`, `api-key-detail-rotate`) on a personal key, which the backend
+refuses to rotate. The Secrets tab has an **Expires** column (`api-key-expires-<key_id>`)
+and the detail page an **Expires** row (`api-key-detail-expires`), "Never" when unset.
+
 ### Caller Context
 
 **Caller Context** (`pipe-caller-auth` and `ide-caller-auth`) is the source-authentication

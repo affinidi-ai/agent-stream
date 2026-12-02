@@ -14,6 +14,15 @@ changes:
         earlier key valid, a disabled Member is refused a key, and keys are listed, revoked
         and deleted with the Surface's other API keys. The bootstrap document publishes
         personal_key_path while the setting is on. Off by default.
+    - timestamp: '2026-12-02T05:45:00.000Z'
+      title: Mark personal keys in the API key lists and refuse to rotate them
+      description: >-
+        The dashboard's API key lists and key page mark a key an IDE Surface issued at
+        sign-in as Personal, show when each key expires, and show an active key past its
+        expiry as Expired rather than Active. A personal key can no longer be rotated:
+        rotating it handed its new secret to whoever rotated it and stopped it naming the
+        developer, so the rotate API refuses it with 400 and the dashboard offers no Rotate
+        for it. The developer gets a new key by signing in again.
   changed: []
   fixed: []
   removed: []
