@@ -556,7 +556,9 @@ async fn execute_pipe_in_context(
             {
                 crate::integrations::spawn_pipe_error(
                     integration_store,
-                    pipe_config.integrations.clone(),
+                    pipe_config
+                        .integrations
+                        .clone(),
                     crate::integrations::PipeErrorEvent::new(&pipe_config, msg.clone()).at_stage("rate_limit"),
                 );
             }
@@ -592,7 +594,9 @@ async fn execute_pipe_in_context(
             {
                 crate::integrations::spawn_pipe_error(
                     integration_store,
-                    pipe_config.integrations.clone(),
+                    pipe_config
+                        .integrations
+                        .clone(),
                     crate::integrations::PipeErrorEvent::new(&pipe_config, msg.clone()).at_stage("circuit_breaker"),
                 );
             }
@@ -635,7 +639,9 @@ async fn execute_pipe_in_context(
             {
                 crate::integrations::spawn_pipe_error(
                     integration_store,
-                    pipe_config.integrations.clone(),
+                    pipe_config
+                        .integrations
+                        .clone(),
                     crate::integrations::PipeErrorEvent::new(&pipe_config, body.clone())
                         .at_stage(gov_block_stage.clone())
                         .with_categories(&block_categories),
@@ -697,7 +703,9 @@ async fn execute_pipe_in_context(
             {
                 crate::integrations::spawn_pipe_error(
                     integration_store,
-                    pipe_config.integrations.clone(),
+                    pipe_config
+                        .integrations
+                        .clone(),
                     crate::integrations::PipeErrorEvent::new(&pipe_config, e.to_string()).at_stage("execution"),
                 );
             }
