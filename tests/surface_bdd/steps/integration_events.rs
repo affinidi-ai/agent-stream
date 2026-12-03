@@ -70,6 +70,7 @@ async fn integration_receives_a_surface_execution(world: &mut SurfaceWorld) {
 async fn surface_execution_continues_the_callers_trace(world: &mut SurfaceWorld) {
     let event = delivered_event(world, "pipe.executed").await;
     assert_eq!(event["trace_id"], caller_trace(world).trace_id, "{event}");
+    assert_eq!(event["trace_source"], "header", "expected the trace from the caller's headers, got {event}");
 }
 
 #[then(expr = "the surface execution carries an event id")]
@@ -110,4 +111,27 @@ async fn surface_execution_names_the_callers_span_as_its_parent_span(world: &mut
         .as_deref()
         .expect("the caller's traceparent named a span");
     assert_eq!(event["parent_span_id"], span_id, "{event}");
+}
+
+#[then(expr = "the surface execution names a span of its own")]
+async fn surface_execution_names_a_span_of_its_own(world: &mut SurfaceWorld) {
+    let event = delivered_event(world, "pipe.executed").await;
+    let span_id = event["span_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected a span id, got {event}"));
+    let written = span_id.len() == 16
+        && span_id
+            .bytes()
+            .all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f'))
+        && span_id
+            .bytes()
+            .any(|digit| digit != b'0');
+    assert!(written, "expected 16 lowercase hexadecimal digits, not all zero, got {span_id:?} in {event}");
+    assert_ne!(
+        Some(span_id),
+        caller_trace(world)
+            .span_id
+            .as_deref(),
+        "the execution names the caller's span as its own: {event}"
+    );
 }

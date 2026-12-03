@@ -11,6 +11,7 @@ Feature: LLM Surface integration events
     And the integration receives a surface execution
     And the surface execution continues the caller's trace
     And the surface execution names the caller's span as its parent span
+    And the surface execution names a span of its own
 
   Scenario: A completed request reports an event id and its occurrence time to the operator's integration
     Given provider "bravo" can return chat completions
@@ -33,3 +34,4 @@ Feature: LLM Surface integration events
     And the integration receives a surface execution
     And the surface execution continues the caller's trace
     And the surface execution names the caller's span as its parent span
+    And the surface execution names a span of its own
