@@ -136,13 +136,15 @@ impl DIDCommClient {
             .await
             .map_err(|e| format!("Failed to initialize ATM: {}", e))?;
 
+        let shutdown = ShutdownGuard::new(&atm);
         let profile = match ATMProfile::new(&atm, alias, did, mediator_did).await {
             Ok(profile) => profile,
             Err(e) => {
-                atm.graceful_shutdown().await;
+                shutdown.shutdown().await;
                 return Err(format!("Failed to create ATM profile: {:?}", e));
             }
         };
+        shutdown.disarm();
 
         Ok(Self {
             atm: Arc::new(atm),
@@ -183,6 +185,17 @@ impl DIDCommClient {
             .map_err(|e| format!("Failed to enable WebSocket: {:?}", e))?;
         self.profile = profile;
         Ok(())
+    }
+
+    /// Enables the WebSocket and hands the client back. When enabling fails, or
+    /// this future is dropped first, the ATM is shut down, since no caller holds
+    /// the client yet.
+    pub async fn into_live_stream(mut self) -> Result<Self, String> {
+        let shutdown = self.shutdown_guard();
+        self.enable_websocket()
+            .await?;
+        shutdown.disarm();
+        Ok(self)
     }
 
     pub async fn register_profile(&mut self) -> Result<(), String> {
@@ -367,9 +380,9 @@ mod tests {
         .expect("task count did not settle")
     }
 
-    async fn alive_tasks_drop_below(limit: usize) -> bool {
+    async fn alive_tasks_return_to(baseline: usize) -> bool {
         tokio::time::timeout(Duration::from_secs(10), async {
-            while alive_tasks() >= limit {
+            while alive_tasks() > baseline {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
@@ -379,27 +392,46 @@ mod tests {
 
     #[tokio::test]
     async fn shutting_a_guard_down_stops_the_client_background_tasks() {
+        let baseline = settled_alive_tasks().await;
         let client = client().await;
-        let running = settled_alive_tasks().await;
-        assert!(running > 0);
+        assert!(settled_alive_tasks().await > baseline);
 
         client
             .shutdown_guard()
             .shutdown()
             .await;
+        drop(client);
 
-        assert!(alive_tasks_drop_below(running).await);
+        assert!(alive_tasks_return_to(baseline).await);
     }
 
     #[tokio::test]
     async fn dropping_a_guard_stops_the_client_background_tasks() {
+        let baseline = settled_alive_tasks().await;
         let client = client().await;
-        let running = settled_alive_tasks().await;
-        assert!(running > 0);
+        assert!(settled_alive_tasks().await > baseline);
 
         drop(client.shutdown_guard());
+        drop(client);
 
-        assert!(alive_tasks_drop_below(running).await);
+        assert!(alive_tasks_return_to(baseline).await);
+    }
+
+    #[tokio::test]
+    async fn repeated_failed_live_stream_attempts_leave_no_tasks_behind() {
+        let baseline = settled_alive_tasks().await;
+
+        for _ in 0..3 {
+            let error = client()
+                .await
+                .into_live_stream()
+                .await
+                .err()
+                .expect("a client without a mediator cannot enable its WebSocket");
+            assert!(error.starts_with("Failed to enable WebSocket"));
+        }
+
+        assert!(alive_tasks_return_to(baseline).await);
     }
 
     #[tokio::test]

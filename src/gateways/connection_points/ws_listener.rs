@@ -2115,7 +2115,7 @@ async fn create_atm_instance(
 
     // Build the client (TDK state + ATM + profile) with the connection point's
     // own DID; then enable the WebSocket (live_stream=true).
-    let mut client = DIDCommClient::new_with_cache_config(
+    let client = DIDCommClient::new_with_cache_config(
         connection_point_did.to_string(),
         secrets.to_vec(),
         Some(mediator_did.to_string()),
@@ -2123,15 +2123,11 @@ async fn create_atm_instance(
         cache_config.as_ref(),
     )
     .await?;
-    let shutdown = client.shutdown_guard();
 
     info!("Adding profile to ATM with WebSocket enabled...");
     client
-        .enable_websocket()
-        .await?;
-
-    shutdown.disarm();
-    Ok(client)
+        .into_live_stream()
+        .await
 }
 
 /// Abort a listener task that will not be registered and shut down the client
