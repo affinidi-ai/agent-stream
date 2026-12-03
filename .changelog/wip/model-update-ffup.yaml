@@ -1,5 +1,10 @@
 branch: model-update-ffup
 changes:
+  added:
+  changed:
+  removed:
+  security:
+  breaking:
   fixed:
     - timestamp: '2026-12-03T15:00:00.000Z'
       title: Flag models a Variant inherits from the base in the Surface editor
