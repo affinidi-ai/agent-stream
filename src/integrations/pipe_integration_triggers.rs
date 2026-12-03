@@ -398,8 +398,9 @@ fn pipe_executed_values(execution: &PipeExecution) -> HashMap<String, String> {
     runtime_values
 }
 
-/// Trigger integrations when a pipe execution fails
-pub async fn trigger_pipe_error(
+/// Trigger integrations when a pipe execution fails. Private so that a request
+/// path cannot await it: requests deliver with [`spawn_pipe_error`].
+async fn trigger_pipe_error(
     integration_store: &FileSystemNotificationStore,
     pipe_integrations: &[PipeIntegrationMapping],
     event: &PipeErrorEvent,

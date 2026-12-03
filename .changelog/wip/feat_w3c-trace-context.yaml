@@ -251,12 +251,14 @@ changes:
         webhook, Slack or Langfuse destination whose TLS certificate fails verification. A
         secrets-store error is no longer retried.
     - timestamp: '2026-11-24T15:00:00.000Z'
-      title: Send pipe.executed without holding the response
+      title: Send pipe.executed and pipe.error without holding the response
       description: >-
         A buffered Surface response and a Sandbox run waited for their `pipe.executed`
         deliveries, retries included, before answering, so a slow or failing integration
-        delayed the caller. The event is now delivered in a background task, as a streamed
-        response's already was, and the response no longer waits for it.
+        delayed the caller. A Sandbox run that failed (rate limit, circuit breaker, Prompt
+        Guard refusal or execution error) waited for its `pipe.error` deliveries the same
+        way. Both events are now delivered in a background task, as a streamed response's
+        already were, and the response no longer waits for them.
     - timestamp: '2026-11-20T15:20:00.000Z'
       title: Return the request trace id on a response cache hit
       description: >-

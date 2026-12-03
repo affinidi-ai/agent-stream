@@ -550,13 +550,15 @@ async fn execute_pipe_in_context(
         Ok(result) => result,
         Err(PipeError::RateLimitExceeded(msg)) => {
             // Trigger error integration
-            if let Some(integration_store) = &state.notification_store {
-                crate::integrations::trigger_pipe_error(
+            if let Some(integration_store) = state
+                .notification_store
+                .clone()
+            {
+                crate::integrations::spawn_pipe_error(
                     integration_store,
-                    &pipe_config.integrations,
-                    &crate::integrations::PipeErrorEvent::new(&pipe_config, msg.clone()).at_stage("rate_limit"),
-                )
-                .await;
+                    pipe_config.integrations.clone(),
+                    crate::integrations::PipeErrorEvent::new(&pipe_config, msg.clone()).at_stage("rate_limit"),
+                );
             }
             crate::pipes::metrics::spawn_pipe_failure_metric(
                 state.metrics_store.clone(),
@@ -584,13 +586,15 @@ async fn execute_pipe_in_context(
         }
         Err(PipeError::CircuitBreakerOpen(msg)) => {
             // Trigger error integration
-            if let Some(integration_store) = &state.notification_store {
-                crate::integrations::trigger_pipe_error(
+            if let Some(integration_store) = state
+                .notification_store
+                .clone()
+            {
+                crate::integrations::spawn_pipe_error(
                     integration_store,
-                    &pipe_config.integrations,
-                    &crate::integrations::PipeErrorEvent::new(&pipe_config, msg.clone()).at_stage("circuit_breaker"),
-                )
-                .await;
+                    pipe_config.integrations.clone(),
+                    crate::integrations::PipeErrorEvent::new(&pipe_config, msg.clone()).at_stage("circuit_breaker"),
+                );
             }
             crate::pipes::metrics::spawn_pipe_failure_metric(
                 state.metrics_store.clone(),
@@ -625,15 +629,17 @@ async fn execute_pipe_in_context(
                 .map(|m| crate::rejection_taxonomy::classify_global(&m.raw_reasons, &m.source))
                 .unwrap_or_default();
             // Trigger error integration
-            if let Some(integration_store) = &state.notification_store {
-                crate::integrations::trigger_pipe_error(
+            if let Some(integration_store) = state
+                .notification_store
+                .clone()
+            {
+                crate::integrations::spawn_pipe_error(
                     integration_store,
-                    &pipe_config.integrations,
-                    &crate::integrations::PipeErrorEvent::new(&pipe_config, body.clone())
+                    pipe_config.integrations.clone(),
+                    crate::integrations::PipeErrorEvent::new(&pipe_config, body.clone())
                         .at_stage(gov_block_stage.clone())
                         .with_categories(&block_categories),
-                )
-                .await;
+                );
             }
             // Signed governance record for the blocked sandbox interaction: the
             // caller prompt and the rejecting stage (with its evaluated content
@@ -685,13 +691,15 @@ async fn execute_pipe_in_context(
         Err(e) => {
             error!("[PIPE:{}] Pipe execution failed: {}", pipe_id, e);
             // Trigger error integration
-            if let Some(integration_store) = &state.notification_store {
-                crate::integrations::trigger_pipe_error(
+            if let Some(integration_store) = state
+                .notification_store
+                .clone()
+            {
+                crate::integrations::spawn_pipe_error(
                     integration_store,
-                    &pipe_config.integrations,
-                    &crate::integrations::PipeErrorEvent::new(&pipe_config, e.to_string()).at_stage("execution"),
-                )
-                .await;
+                    pipe_config.integrations.clone(),
+                    crate::integrations::PipeErrorEvent::new(&pipe_config, e.to_string()).at_stage("execution"),
+                );
             }
             crate::pipes::metrics::spawn_pipe_failure_metric(
                 state.metrics_store.clone(),
