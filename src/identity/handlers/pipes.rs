@@ -2442,18 +2442,31 @@ mod ide_catalog_validation_tests {
     }
 
     #[tokio::test]
-    async fn credential_forwarding_refuses_a_keyless_member_that_declares_a_price() {
+    async fn credential_forwarding_refuses_a_keyless_member_that_is_not_anthropics_own_api() {
         let mut keyless = anthropic_pipe("keyless");
-        if let PipeType::LLM { provider, .. } = &mut keyless.pipe_type
+        keyless.pipe_type = PipeType::LLM {
+            provider: Box::new(LLMProvider::Ollama {
+                provider_type: "ollama".to_string(),
+                model: "claude-opus-5-5".to_string(),
+                api_key_secret: None,
+                base_url: Some("https://gateway.example".to_string()),
+                api_schema: Some("anthropic".to_string()),
+                _marketplace_source: None,
+                temperature: None,
+                max_tokens: None,
+                top_p: None,
+                frequency_penalty: None,
+                presence_penalty: None,
+            }),
+            endpoint_path: None,
+        };
+        let mut direct = anthropic_pipe("direct");
+        if let PipeType::LLM { provider, .. } = &mut direct.pipe_type
             && let LLMProvider::Anthropic { api_key_secret, .. } = provider.as_mut()
         {
             *api_key_secret = None;
         }
-        keyless.upstream_pricing = Some(crate::pipes::types::llm::TargetPricing {
-            input_per_million: 3.0,
-            output_per_million: 15.0,
-        });
-        let (store, _dir) = store_with(vec![keyless, anthropic_pipe("claude")]).await;
+        let (store, _dir) = store_with(vec![keyless, direct, anthropic_pipe("claude")]).await;
         let forwarding = |pipe_id: &str| IdeCatalogConfig {
             anthropic_passthrough: Some(crate::pipes::catalog::AnthropicPassthroughConfig {
                 enabled: true,
@@ -2466,7 +2479,7 @@ mod ide_catalog_validation_tests {
         assert!(
             matches!(&refused, Err(AppError::InvalidInput(message))
                 if message.contains("cannot be sent its callers' own credential")
-                    && message.contains("stores no key but declares a price")),
+                    && message.contains("stores no key and is not Anthropic's own API")),
             "{refused:?}"
         );
         assert!(
@@ -2475,11 +2488,14 @@ mod ide_catalog_validation_tests {
                 .is_ok(),
             "the stored-key pass-through still takes it"
         );
-        assert!(
-            validate(&forwarding("claude"), &store)
-                .await
-                .is_ok()
-        );
+        for accepted in ["claude", "direct"] {
+            assert!(
+                validate(&forwarding(accepted), &store)
+                    .await
+                    .is_ok(),
+                "{accepted}"
+            );
+        }
     }
 
     #[tokio::test]

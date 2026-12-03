@@ -134,12 +134,18 @@ pub fn caller_credential(headers: &HeaderMap) -> Option<(String, String)> {
 }
 
 /// Why `config`, a member that takes pass-through, cannot be sent its
-/// callers' own Anthropic credential, or `None` when it can: an upstream that
-/// stores no key but declares a price may not check the credential at all, so
-/// any value would make its priced calls the caller's, and free.
+/// callers' own Anthropic credential, or `None` when it can. An upstream that
+/// stores no key may not check the credential at all, so any value would make
+/// its calls the caller's, billing nothing, whatever their price; only
+/// Anthropic's own API, which an Anthropic provider always calls, is known to
+/// check every credential.
 pub fn forwarding_unsupported_reason(config: &PipeConfig) -> Option<&'static str> {
-    crate::pipes::handlers::llm_handler::LLMHandler::keyless_upstream_declares_a_price(config)
-        .then_some("its upstream stores no key but declares a price")
+    let crate::pipes::PipeType::LLM { provider, .. } = &config.pipe_type else {
+        return None;
+    };
+    let checks_the_credential = matches!(provider.as_ref(), LLMProvider::Anthropic { .. })
+        || crate::pipes::handlers::llm_handler::LLMHandler::upstream_stores_a_key(config);
+    (!checks_the_credential).then_some("its upstream stores no key and is not Anthropic's own API")
 }
 
 /// Why an IDE Surface whose caller authentication is `source_auth` cannot
@@ -458,26 +464,54 @@ mod tests {
     }
 
     #[test]
-    fn forwarding_refuses_a_keyless_upstream_that_declares_a_price() {
-        let keyless = |price: Option<f64>| {
-            let mut member = anthropic_member();
-            if let crate::pipes::PipeType::LLM { provider, .. } = &mut member.pipe_type
-                && let LLMProvider::Anthropic { api_key_secret, .. } = provider.as_mut()
-            {
-                *api_key_secret = None;
+    fn forwarding_needs_an_upstream_that_checks_the_credential() {
+        let without_stored_key = |mut member: PipeConfig| {
+            if let crate::pipes::PipeType::LLM { provider, .. } = &mut member.pipe_type {
+                match provider.as_mut() {
+                    LLMProvider::Anthropic { api_key_secret, .. } | LLMProvider::Ollama { api_key_secret, .. } => {
+                        *api_key_secret = None
+                    }
+                    _ => unreachable!("an Anthropic-format member"),
+                }
             }
-            member.upstream_pricing = price.map(|price| crate::pipes::types::llm::TargetPricing {
-                input_per_million: price,
-                output_per_million: price,
-            });
+            member
+        };
+        let compatible_gateway = || {
+            let mut member = anthropic_member();
+            member.pipe_type = crate::pipes::PipeType::LLM {
+                provider: Box::new(LLMProvider::Ollama {
+                    provider_type: "ollama".to_string(),
+                    model: "claude-opus-5-5".to_string(),
+                    api_key_secret: Some("gateway-key".to_string()),
+                    base_url: Some("https://gateway.example".to_string()),
+                    api_schema: Some("anthropic".to_string()),
+                    _marketplace_source: None,
+                    temperature: None,
+                    max_tokens: None,
+                    top_p: None,
+                    frequency_penalty: None,
+                    presence_penalty: None,
+                }),
+                endpoint_path: None,
+            };
             member
         };
 
-        assert_eq!(forwarding_unsupported_reason(&anthropic_member()), None, "a stored key is checked upstream");
-        assert_eq!(forwarding_unsupported_reason(&keyless(None)), None, "nothing priced, nothing made free");
+        assert_eq!(forwarding_unsupported_reason(&anthropic_member()), None);
         assert_eq!(
-            forwarding_unsupported_reason(&keyless(Some(3.0))),
-            Some("its upstream stores no key but declares a price")
+            forwarding_unsupported_reason(&without_stored_key(anthropic_member())),
+            None,
+            "Anthropic's own API checks every credential"
+        );
+        assert_eq!(
+            forwarding_unsupported_reason(&compatible_gateway()),
+            None,
+            "a gateway with a stored key checks keys"
+        );
+        assert_eq!(
+            forwarding_unsupported_reason(&without_stored_key(compatible_gateway())),
+            Some("its upstream stores no key and is not Anthropic's own API"),
+            "a keyless gateway may serve any value, priced from the catalog or not"
         );
     }
 
@@ -506,11 +540,13 @@ mod tests {
         }));
 
         assert_eq!(forwarding_front_door_reason(None), Some("it does not authenticate its callers"));
-        for refused in [api_key_in("X-API-Key"), api_key_in("Authorization"), jwt] {
-            assert!(forwarding_front_door_reason(Some(&refused)).is_some(), "{refused:?}");
+        for (label, refused) in
+            [("x-api-key", api_key_in("X-API-Key")), ("authorization", api_key_in("Authorization")), ("jwt", jwt)]
+        {
+            assert!(forwarding_front_door_reason(Some(&refused)).is_some(), "{label}");
         }
-        for accepted in [api_key_in("X-Agent-Stream-Key"), mtls] {
-            assert_eq!(forwarding_front_door_reason(Some(&accepted)), None, "{accepted:?}");
+        for (label, accepted) in [("own header", api_key_in("X-Agent-Stream-Key")), ("mtls", mtls)] {
+            assert_eq!(forwarding_front_door_reason(Some(&accepted)), None, "{label}");
         }
     }
 

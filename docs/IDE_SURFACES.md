@@ -334,9 +334,10 @@ its place, so the provider meters and bills each caller on their own key or sign
   another API format would be sent the member's stored key, so it is refused with 404
   `ingress_format_not_accepted`.
 - Only the member's own upstream is sent the credential, and only one that checks it.
-  Saving refuses a member whose upstream stores no key but declares a price, since such an
-  upstream may not check the credential and any value would make its priced calls free. A
-  request that reaches such a member after a later edit, that a Variant, routing rule or
+  Saving refuses a member that stores no key (no API key, no `upstream_headers`) unless it
+  calls Anthropic's own API (provider type `anthropic`): such an upstream may not check the
+  credential, so any value would make its calls the caller's, billing nothing whatever
+  their price. A request that reaches such a member after a later edit, that a Variant, routing rule or
   canary split sends to another upstream, or whose front door, after an edit on disk, reads
   either header, is refused with 400 `passthrough_not_supported` rather than sent the stored
   key. Saving does not check a Variant's upstream: a Catalogue member that names a Variant
