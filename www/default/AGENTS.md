@@ -353,7 +353,9 @@ switched on, then shows the saved provider. An error stays in the warning
 Every model picker goes through `src/utils/modelVisibility.ts`: `selectableModels` hides
 disabled and `retired` models except the current selection, `firstEnabledModelValue` and
 `isModelSelectable` never default to a retired model, and option text comes from
-`modelOptionLabel` ("Name (deprecated, retires on YYYY-MM-DD)", "Name (retired)").
+`modelOptionLabel` ("Name (deprecated, retires on YYYY-MM-DD)", "Name (retired)"). A model
+counts as retired from its `retires_at` on, even while its status is still `deprecated`
+(`isModelRetired`), matching the backend.
 
 Retirement notices come from `GET /v1/pipes-model-lifecycle` through
 `src/utils/modelLifecycle.ts`:

@@ -5,6 +5,16 @@ pub(crate) const BASE_USER_ROLE: &str = "user";
 pub(crate) const ADMINISTRATOR_ROLE: &str = "administrator";
 pub(crate) const POWER_USER_ROLE: &str = "poweruser";
 
+/// The dashboard role a step names.
+pub(crate) fn dashboard_role(name: &str) -> &'static str {
+    match name {
+        "administrator" => ADMINISTRATOR_ROLE,
+        "poweruser" => POWER_USER_ROLE,
+        "user" => BASE_USER_ROLE,
+        other => panic!("unknown role {other:?}"),
+    }
+}
+
 /// Sign in `username` with `role` through the test-only authentication
 /// route, keeping the session client for later steps.
 pub(crate) async fn login_human_user(

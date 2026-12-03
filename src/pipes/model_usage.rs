@@ -15,7 +15,7 @@ use tracing::info;
 use crate::auth_manager::pat::PatResourceScope;
 use crate::identity::state::IdentityApiState;
 use crate::pipes::catalog::IdeCatalogConfig;
-use crate::pipes::config::CacheConfig;
+use crate::pipes::config::{CacheConfig, CacheMode};
 use crate::pipes::judge_jury::{DeciderStrategy, JudgeConfig, JuryConfig, LLMTarget, MirrorMode};
 use crate::pipes::prompt_guard::PromptGuardConfig;
 use crate::pipes::types::llm::LLMProvider;
@@ -58,6 +58,16 @@ pub struct ModelReference {
     /// Client-facing model id the Catalogue member publishes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub member_model_id: Option<String>,
+}
+
+impl ModelReference {
+    /// Position of a base reference in its list (PII detector, juror,
+    /// candidate, target or routing rule); `None` for a single-valued field.
+    pub(crate) fn index(&self) -> Option<usize> {
+        self.path
+            .split('/')
+            .find_map(|segment| segment.parse().ok())
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -175,6 +185,58 @@ pub fn scan(pipes: &[PipeConfig]) -> ModelUsageIndex {
             })
             .collect(),
     }
+}
+
+/// Whether the Surface `pipe` can dispatch to `reference`, one of its own
+/// references. A Variant override never counts: a Variant is checked on its
+/// resolved config. An inline routing target counts while routing is on. A
+/// switched-off Judge, Prompt Guard, PII detector or external guardrail
+/// dispatches nothing, and neither does a cache embedder unless the cache is
+/// on in semantic mode. Failover and load-balancing targets count even when
+/// switched off, since per-request routing can still select them.
+pub(crate) fn dispatches(
+    pipe: &PipeConfig,
+    reference: &ModelReference,
+) -> bool {
+    if reference.variant.is_some() {
+        return false;
+    }
+    match reference.kind {
+        ModelReferenceKind::RoutingTarget => pipe.routing_enabled,
+        ModelReferenceKind::Judge => pipe
+            .judge
+            .as_ref()
+            .is_some_and(|judge| judge.enabled),
+        ModelReferenceKind::PromptGuardPii => pipe
+            .prompt_guard
+            .as_ref()
+            .filter(|guard| guard.enabled)
+            .and_then(|guard| {
+                guard
+                    .llm_pii
+                    .get(reference.index()?)
+            })
+            .is_some_and(|detector| detector.enabled),
+        ModelReferenceKind::PromptGuardExternal => pipe
+            .prompt_guard
+            .as_ref()
+            .filter(|guard| guard.enabled)
+            .and_then(|guard| guard.external.as_ref())
+            .is_some_and(|external| external.enabled),
+        ModelReferenceKind::CacheEmbedder => pipe
+            .cache
+            .as_ref()
+            .is_some_and(|cache| cache.enabled && cache.mode == CacheMode::Semantic),
+        _ => true,
+    }
+}
+
+/// Every model the Surface `pipe` can dispatch to, by [`dispatches`].
+pub(crate) fn dispatched_references(pipe: &PipeConfig) -> Vec<(String, ModelReference)> {
+    pipe_references(pipe, &HashMap::new())
+        .into_iter()
+        .filter(|(_, reference)| dispatches(pipe, reference))
+        .collect()
 }
 
 /// Scan every stored Surface after a new model catalog version is published,
@@ -1054,6 +1116,65 @@ mod tests {
                 "{model} must not be referenced"
             );
         }
+    }
+
+    #[test]
+    fn test_reference_index_reads_the_list_position() {
+        let at = |path: &str| reference(ModelReferenceKind::PromptGuardPii, path, None).index();
+
+        assert_eq!(at("/prompt_guard/llm_pii/3/model"), Some(3));
+        assert_eq!(at("/routing_rules/12/target/llm/model"), Some(12));
+        assert_eq!(at("/prompt_guard/external/model"), None);
+        assert_eq!(at("/prompt_guard/llm_pii/x/model"), None);
+    }
+
+    fn switchable_pipe(on: bool) -> PipeConfig {
+        let mut pipe = llm_pipe("p1", None, "gpt-4o");
+        pipe.routing_enabled = on;
+        pipe.routing_rules = from(json!([
+            { "match": { "kind": "header", "name": "x-tier", "equals": "old" }, "target": { "llm": target("route-x") } },
+        ]));
+        pipe.judge = Some(from(json!({ "enabled": on, "llm": target("judge-x") })));
+        pipe.prompt_guard = Some(from(json!({
+            "enabled": true,
+            "llm_pii": [{ "enabled": on, "provider_type": "openai", "endpoint_url": "https://api.openai.com/v1/chat/completions", "model": "pii-x" }],
+            "external": { "enabled": true, "endpoint_url": "https://guard.example/check", "model": "external-x" },
+        })));
+        pipe.cache = Some(from(json!({
+            "enabled": true,
+            "mode": if on { "semantic" } else { "exact" },
+            "embedder": { "endpoint_url": "https://api.openai.com/v1/embeddings", "model": "embed-x" },
+        })));
+        pipe.variants = from(json!([{
+            "id": "v1",
+            "alias": "strict",
+            "name": "Strict",
+            "overrides": { "judge": { "enabled": true, "llm": target("judge-strict") } },
+        }]));
+        pipe
+    }
+
+    fn dispatched_models(pipe: &PipeConfig) -> Vec<String> {
+        dispatched_references(pipe)
+            .into_iter()
+            .map(|(model, _)| model)
+            .collect()
+    }
+
+    #[test]
+    fn test_dispatched_references_skip_switched_off_targets_and_variant_overrides() {
+        let pipe = switchable_pipe(false);
+
+        assert_eq!(dispatched_models(&pipe), vec!["gpt-4o".to_string(), "external-x".to_string()]);
+        assert_eq!(scan(std::slice::from_ref(&pipe)).reference_count(), 7);
+    }
+
+    #[test]
+    fn test_dispatched_references_list_switched_on_targets() {
+        let mut models = dispatched_models(&switchable_pipe(true));
+        models.sort();
+
+        assert_eq!(models, vec!["embed-x", "external-x", "gpt-4o", "judge-x", "pii-x", "route-x"]);
     }
 
     #[test]

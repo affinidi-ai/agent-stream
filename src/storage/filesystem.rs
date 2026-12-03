@@ -3130,19 +3130,21 @@ mod tests {
         .await
         .unwrap();
 
-        let event = tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())
-            .await
-            .expect("timed out waiting for remote event")
-            .expect("channel closed unexpectedly");
-
-        match event {
-            StorageEvent::Upsert { id, entity: observed, source } => {
-                assert_eq!(id, "evt-2");
-                assert_eq!(observed, external_update);
-                assert_eq!(source, StorageEventSource::RemoteWrite);
+        let observed = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            loop {
+                match rx.recv().await {
+                    Ok(StorageEvent::Upsert { id, entity, source }) if entity == external_update => {
+                        break (id, source);
+                    }
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => panic!("channel closed unexpectedly"),
+                }
             }
-            _ => panic!("expected remote upsert event"),
-        }
+        })
+        .await
+        .expect("timed out waiting for remote event");
+
+        assert_eq!(observed, ("evt-2".to_string(), StorageEventSource::RemoteWrite));
     }
 
     #[tokio::test]

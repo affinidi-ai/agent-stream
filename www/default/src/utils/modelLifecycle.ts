@@ -1,5 +1,10 @@
 import { apiClient } from '../api';
-import { modelLifecycleNote, type ModelLifecycleFields } from './modelVisibility';
+import {
+  isModelRetired as isRetired,
+  lifecycleTime as timeOf,
+  modelLifecycleNote,
+  type ModelLifecycleFields,
+} from './modelVisibility';
 
 /** One reference to a deprecated or retired model, from `GET /v1/pipes-model-lifecycle`. */
 export interface LifecycleReference extends ModelLifecycleFields {
@@ -37,26 +42,20 @@ export async function fetchModelLifecycleUsage(): Promise<AffectedPipe[]> {
 export const isDashboardPath = (url: string): boolean =>
   url.startsWith('/') && !url.startsWith('//') && !url.includes('\\');
 
-const timeOf = (timestamp?: string): number => {
-  const time = timestamp ? new Date(timestamp).getTime() : NaN;
-  return Number.isNaN(time) ? Number.POSITIVE_INFINITY : time;
-};
-
-/** Whether requests to the model are refused at `now`, as the backend decides. */
-const isRetired = (model: ModelLifecycleFields, now: number): boolean =>
-  model.status === 'retired' || timeOf(model.retires_at) <= now;
-
 /** Short badge text for a set of references: retired wins over deprecated. */
 export const lifecycleBadgeText = (
   references: ModelLifecycleFields[],
   now: number = Date.now()
 ): string => (references.some(r => isRetired(r, now)) ? 'Retired model' : 'Deprecated model');
 
-/** One line per reference: `<model> (<lifecycle note>)`. It never suggests a replacement. */
-export const lifecycleSummary = (reference: LifecycleReference): string => {
-  const note = modelLifecycleNote(reference);
+const summaryAt = (reference: LifecycleReference, now: number): string => {
+  const note = modelLifecycleNote(reference, now);
   return `${reference.model} (${note || reference.status || 'deprecated'})`;
 };
+
+/** One line per reference: `<model> (<lifecycle note>)`. It never suggests a replacement. */
+export const lifecycleSummary = (reference: LifecycleReference): string =>
+  summaryAt(reference, Date.now());
 
 /** Removal date as `15 Jan 2027` (UTC); the input when unparsable. */
 export const removalDateText = (timestamp: string): string => {
@@ -155,7 +154,7 @@ export function saveLifecycleWarning(
 ): string | null {
   const references = pipes.find(pipe => pipe.pipe_id === pipeId)?.references ?? [];
   if (references.length === 0) return null;
-  const models = [...new Set(references.map(lifecycleSummary))];
+  const models = [...new Set(references.map(reference => summaryAt(reference, now)))];
   const retired = references.some(reference => isRetired(reference, now));
   const label = retired ? 'retired' : 'deprecated';
   const consequence = retired

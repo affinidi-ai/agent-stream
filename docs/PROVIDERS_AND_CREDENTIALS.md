@@ -146,7 +146,7 @@ Both files are checked against the embedded schema
 on every write through the API, and so is a single provider sent on its own
 (`POST /api/v1/llm-providers` and `PUT /api/v1/llm-providers/{enum_value}`).
 `POST` refuses an `enum_value` a built-in provider already uses, compared
-case-insensitively, a provider without a `models` array, and an
+case-insensitively, a provider whose `models` is missing or empty ("lists no models"), and an
 `endpoints[].path` that does not start with a single `/`.
 
 A provider's `default_base_url` is dialled with its provider key attached. On create,
@@ -230,7 +230,10 @@ A run sends only the stage a Surface and model are in now, so a model first seen
 5 days before retirement gets `retiring_7_days`, not the earlier stages. Each
 stage is sent once per Surface and model: the stages sent are recorded in
 `model_lifecycle_notices.json` next to `llm.json`. While that record cannot be
-read, no notice is sent. Recipients are the users who may manage the Surface:
+read, no notice is sent. The stage is recorded after its notifications are created
+and before its integration event fires, so a failed write fires no event; a run
+after a partial failure skips users who already hold that stage's notification.
+Recipients are the users who may manage the Surface:
 its owner and every administrator, approved and not deleted. A Surface that uses
 no deprecated or retired model gives no notice. The notification's `metadata`
 holds `action: model_lifecycle`, `pipe_id`, `model`, `stage`, `retires_at`,
@@ -239,8 +242,10 @@ and `config_url`; the Notifications page links to `config_url`.
 
 Each stage also fires `model.deprecated`, `model.retiring` (both 30 and 7 days
 before) or `model.retired` to the integrations the Surface maps to that event,
-such as a webhook, once under the same record. Only Surfaces that map these
-events receive them; the dashboard notice reaches every affected Surface. See
+such as a webhook, once under the same record. Mappings in `[surface_defaults]
+pipe_integrations` apply as for every other Surface event. Only Surfaces that map
+these events, directly or through those defaults, receive them; the dashboard
+notice reaches every affected Surface. See
 [`INTEGRATIONS.md`](INTEGRATIONS.md#llm-surface-events).
 
 #### Warnings and retirement
@@ -267,7 +272,11 @@ jurors, Decider, the models of a switched-on Prompt Guard's switched-on PII
 detectors and external guardrail, the cache embedder while the cache is on in
 semantic mode, and failover and load-balancing targets even when switched off,
 since per-request routing can still select them. A Variant is checked when a
-request selects it, and a routing rule's inline target once it is chosen. The
+request selects it, and a routing rule's inline target once it is chosen.
+Saving a Surface refuses a disabled model over the same targets, plus inline
+routing targets while routing is on and each enabled Variant resolved; the two
+checks share one list of the models a Surface can dispatch to
+([`src/pipes/model_usage.rs`](../src/pipes/model_usage.rs)). The
 check runs after source authentication and inbound policy, so a caller that
 fails them gets that refusal, not the model's retirement details. The Sandbox
 refuses such a request with `410 Gone` and the same message as plain text,
@@ -583,7 +592,7 @@ check within five minutes.
 
   | `outcome` | Recipients | Content |
   | --- | --- | --- |
-  | `installed` | Every approved, not deleted dashboard user | Title "Model catalog updated to v{version}"; text "Model catalog v{version}, published {date}, was installed automatically." ("was installed." for `POST /api/v1/llm-providers/refresh`). `models`: installed models the list newly marks deprecated or retired. For holders of `pipes.view`, when Surfaces use one of those models, the text adds "Your Surfaces are unchanged and still working.", says action is needed, and asks the user to choose another model before the retirement date without suggesting one. Models are listed earliest `retires_at` first. With one Surface, the text names it, the model and the date. With up to 5 Surfaces, it names the Surfaces using each model and that model's date. With more, it gives a Surface count and date for the first 3 models, then how many more models are retiring. `link` is `/llm`, the LLM Surfaces list. When no Surface is affected, the text adds "None of your Surfaces are affected. No action needed." and carries no `link`. Holders of `llm_catalog.edit` also get `overwritten` (`provider`, `model`, `field`): local edits to built-in models the install replaced. |
+  | `installed` | Every approved, not deleted dashboard user | Title "Model catalog updated to v{version}"; text "Model catalog v{version}, published {date}, was installed automatically." ("was installed." for `POST /api/v1/llm-providers/refresh`). `models`: installed models the list newly marks deprecated or retired. For holders of `pipes.view`, when Surfaces use one of those models, the text adds "Surfaces on this appliance are unchanged and still working.", says action is needed, and asks the user to choose another model before the retirement date without suggesting one. Models are listed earliest `retires_at` first. With one Surface, the text names it, the model and the date. With up to 5 Surfaces, it names the Surfaces using each model and that model's date. With more, it gives a Surface count and date for the first 3 models, then how many more models are retiring. `link` is `/llm`, the LLM Surfaces list. When no Surface is affected, the text adds "No Surface on this appliance is affected. No action needed." and carries no `link`. Holders of `llm_catalog.edit` also get `overwritten` (`provider`, `model`, `field`): local edits to built-in models the install replaced. |
   | `held_back` | Approved, not deleted holders of `llm_catalog.edit` | `reason` (`retirement`), `models` that tripped the guard and `surfaces`. |
   | `failed` | Approved, not deleted holders of `llm_catalog.edit` | The text names what stopped the install. |
 

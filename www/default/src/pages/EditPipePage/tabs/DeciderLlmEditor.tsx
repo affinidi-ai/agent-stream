@@ -95,7 +95,8 @@ const DeciderLlmEditorView: React.FC<{
         updated.endpoint_url = `${baseUrl}${versionPrefix}${chatEndpoint.path}`;
       }
       if (provider?.models?.[0]) {
-        const firstEnabled = provider.models.find(isModelSelectable) ?? provider.models[0];
+        const firstEnabled =
+          provider.models.find(model => isModelSelectable(model)) ?? provider.models[0];
         updated.model = firstEnabled.value;
         updated.capabilities = firstEnabled.capabilities || {};
       }

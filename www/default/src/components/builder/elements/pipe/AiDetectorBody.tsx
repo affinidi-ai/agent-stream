@@ -151,7 +151,8 @@ const AiDetectorBody: React.FC<AiDetectorBodyProps> = ({
         const versionPrefix = provider?.api_version_prefix || '';
         patch.endpoint_url = `${baseUrl}${versionPrefix}${chatEndpoint.path}`;
       }
-      const firstModel = provider?.models?.find(isModelSelectable) ?? provider?.models?.[0];
+      const firstModel =
+        provider?.models?.find(model => isModelSelectable(model)) ?? provider?.models?.[0];
       if (firstModel) patch.model = firstModel.value;
       onChange(patch);
       return;

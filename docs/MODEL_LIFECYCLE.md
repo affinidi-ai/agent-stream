@@ -16,7 +16,8 @@ mechanics are in
 A model is always deprecated before it is retired. A model is never removed
 from the model list: only its state changes, so Surfaces that use it keep
 showing it. The publishing tool enforces both: it refuses a model list that
-retires a model the previous list did not deprecate, or that drops a provider
+retires a model the previous list did not deprecate, that retires a model
+before the `retires_at` the previous list announced, or that drops a provider
 or model the previous list had
 ([`tools/model_sync/README.md`](../tools/model_sync/README.md)).
 

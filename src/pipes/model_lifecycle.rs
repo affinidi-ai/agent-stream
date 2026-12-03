@@ -20,8 +20,7 @@ use crate::auth_manager::pat::PatResourceScope;
 use crate::identity::state::IdentityApiState;
 use crate::llm_catalog::store::{ModelLifecycle, ModelStatus, model_lifecycle};
 use crate::pipes::PipeConfig;
-use crate::pipes::config::CacheMode;
-use crate::pipes::model_usage::{ModelReference, ModelReferenceKind, ModelUsageIndex, scan, visible_pipes};
+use crate::pipes::model_usage::{ModelReference, ModelReferenceKind, ModelUsageIndex, dispatches, scan, visible_pipes};
 use crate::tenancy::PatTenantContext;
 
 /// One reference to a deprecated or retired model, with the dashboard link
@@ -222,57 +221,16 @@ fn catalog_lifecycles(providers: Arc<Vec<Value>>) -> Arc<CatalogLifecycles> {
 static WARNED: LazyLock<Mutex<HashMap<(String, String), Instant>>> = LazyLock::new(Default::default);
 const WARN_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// Whether a request to the resolved Surface `pipe` can dispatch to `reference`.
-/// Variant overrides and routing rule targets are resolved before the
-/// request reaches the Surface. A switched-off Judge, Prompt Guard, PII
-/// detector or external guardrail dispatches nothing, and neither does a cache
-/// embedder unless the cache is on in semantic mode. Failover and
-/// load-balancing targets count even when switched off, since per-request
-/// routing can still select them.
-fn dispatched(
+/// Whether a request to the resolved Surface `pipe` can dispatch to
+/// `reference`, by the same rule the Surface save check applies
+/// ([`dispatches`]). The request has already taken its route: an inline
+/// routing target it chose is its provider, so routing rule targets are not
+/// checked again.
+fn request_dispatches(
     pipe: &PipeConfig,
     reference: &ModelReference,
 ) -> bool {
-    if reference.variant.is_some() {
-        return false;
-    }
-    match reference.kind {
-        ModelReferenceKind::RoutingTarget => false,
-        ModelReferenceKind::Judge => pipe
-            .judge
-            .as_ref()
-            .is_some_and(|judge| judge.enabled),
-        ModelReferenceKind::PromptGuardPii => pipe
-            .prompt_guard
-            .as_ref()
-            .filter(|guard| guard.enabled)
-            .and_then(|guard| {
-                guard
-                    .llm_pii
-                    .get(pii_detector_index(&reference.path)?)
-            })
-            .is_some_and(|detector| detector.enabled),
-        ModelReferenceKind::PromptGuardExternal => pipe
-            .prompt_guard
-            .as_ref()
-            .filter(|guard| guard.enabled)
-            .and_then(|guard| guard.external.as_ref())
-            .is_some_and(|external| external.enabled),
-        ModelReferenceKind::CacheEmbedder => pipe
-            .cache
-            .as_ref()
-            .is_some_and(|cache| cache.enabled && cache.mode == CacheMode::Semantic),
-        _ => true,
-    }
-}
-
-/// Index of the PII detector a `/prompt_guard/llm_pii/{index}/model`
-/// reference points at.
-fn pii_detector_index(path: &str) -> Option<usize> {
-    path.strip_prefix("/prompt_guard/llm_pii/")?
-        .strip_suffix("/model")?
-        .parse()
-        .ok()
+    reference.kind != ModelReferenceKind::RoutingTarget && dispatches(pipe, reference)
 }
 
 fn is_retired(
@@ -299,7 +257,7 @@ fn request_lifecycles(
         .pipes
         .into_iter()
         .flat_map(|affected| affected.references)
-        .filter(|reference| dispatched(pipe, &reference.reference))
+        .filter(|reference| request_dispatches(pipe, &reference.reference))
         .map(|reference| {
             let retired = is_retired(&reference.lifecycle, now);
             (reference, retired)
@@ -805,13 +763,6 @@ mod tests {
 
         assert_eq!(affected(std::slice::from_ref(&pipe)), ModelLifecycleUsage::default());
         assert!(request_paths(&pipe).is_empty());
-    }
-
-    #[test]
-    fn test_pii_detector_index_reads_only_detector_paths() {
-        assert_eq!(pii_detector_index("/prompt_guard/llm_pii/3/model"), Some(3));
-        assert_eq!(pii_detector_index("/prompt_guard/external/model"), None);
-        assert_eq!(pii_detector_index("/prompt_guard/llm_pii/x/model"), None);
     }
 
     #[test]

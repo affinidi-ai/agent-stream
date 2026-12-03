@@ -397,15 +397,12 @@ impl LLMHandler {
         Ok(())
     }
 
-    /// Reject the save when any catalog-governed model a dispatchable target
-    /// references is disabled ([`LlmProviderCatalog::model_enabled`] returns
-    /// `Some(false)`): the primary model, an enabled Judge, juror, Decider
-    /// router, candidate or merger, an enabled failover or load-balancing
-    /// target, an inline routing target, on the base and on each variant.
-    /// Models absent from the catalog (custom endpoints, moderation models)
-    /// are left untouched.
+    /// Reject the save when any catalog-governed model the Surface can
+    /// dispatch to ([`dispatched_references`]) is disabled, on the base and on
+    /// each resolved variant. Models absent from the catalog (custom
+    /// endpoints, moderation models) are left untouched.
     ///
-    /// [`LlmProviderCatalog::model_enabled`]: crate::llm_catalog::LlmProviderCatalog::model_enabled
+    /// [`dispatched_references`]: crate::pipes::model_usage::dispatched_references
     fn reject_disabled_models(
         pipe_config: &PipeConfig,
         catalog: &crate::llm_catalog::LlmProviderCatalog,
@@ -424,83 +421,62 @@ impl LLMHandler {
         pipe_config: &PipeConfig,
         catalog: &crate::llm_catalog::LlmProviderCatalog,
     ) -> Result<(), String> {
-        if let PipeType::LLM { provider, .. } = &pipe_config.pipe_type {
-            ensure_model_enabled(catalog, provider.provider_type(), provider.model_name())
-                .map_err(|e| format!("primary model: {e}"))?;
-        }
-        let mut targets = Vec::new();
-        if let Some(judge) = &pipe_config.judge
-            && judge.enabled
-        {
-            targets.push(("Judge".to_string(), &judge.llm));
-        }
-        if let Some(jury) = &pipe_config.jury
-            && jury.enabled
-        {
-            for juror in jury
-                .jurors
-                .iter()
-                .filter(|j| j.enabled)
-            {
-                targets.push((format!("juror '{}'", juror.name), &juror.llm));
-            }
-        }
-        if let Some(decider) = &pipe_config.decider
-            && decider.enabled
-        {
-            use crate::pipes::judge_jury::{DeciderStrategy, MirrorMode};
-            if decider.strategy == DeciderStrategy::Route
-                && let Some(llm) = &decider.llm
-            {
-                targets.push(("Decider router".to_string(), llm));
-            }
-            for candidate in &decider.candidates {
-                targets.push((format!("Decider candidate '{}'", candidate.id), &candidate.llm));
-            }
-            if decider.strategy == DeciderStrategy::Mirror
-                && decider.mirror.mode == MirrorMode::Merge
-                && let Some(merger) = &decider.mirror.merger
-            {
-                targets.push(("Mirror merger".to_string(), merger));
-            }
-        }
-        let failover = pipe_config
-            .failover
-            .iter()
-            .flat_map(|failover| failover.targets.iter())
-            .enumerate()
-            .map(|(idx, target)| (format!("failover target {}", idx + 1), &target.llm));
-        let load_balancing = pipe_config
-            .load_balancing
-            .iter()
-            .flat_map(|lb| lb.targets.iter())
-            .enumerate()
-            .map(|(idx, target)| (format!("load balancing target {}", idx + 1), &target.llm));
-        let routing = pipe_config
-            .routing_rules
-            .iter()
-            .filter(|_| pipe_config.routing_enabled)
-            .enumerate()
-            .filter(|(_, rule)| {
-                rule.target
-                    .variant_alias()
-                    .is_none()
-            })
-            .filter_map(|(idx, rule)| {
-                rule.target
-                    .llm
-                    .as_ref()
-                    .map(|llm| (format!("routing rule {}", idx + 1), llm))
-            });
-        for (label, llm) in targets
-            .into_iter()
-            .chain(failover)
-            .chain(load_balancing)
-            .chain(routing)
-        {
-            ensure_model_enabled(catalog, &llm.provider_type, &llm.model).map_err(|e| format!("{label}: {e}"))?;
+        for (model, reference) in crate::pipes::model_usage::dispatched_references(pipe_config) {
+            ensure_model_enabled(
+                catalog,
+                reference
+                    .provider_type
+                    .as_deref(),
+                &model,
+            )
+            .map_err(|e| format!("{}: {e}", reference_label(pipe_config, &reference)))?;
         }
         Ok(())
+    }
+}
+
+/// Name of the target holding `reference` in a save error.
+fn reference_label(
+    pipe: &PipeConfig,
+    reference: &crate::pipes::model_usage::ModelReference,
+) -> String {
+    use crate::pipes::model_usage::ModelReferenceKind as Kind;
+    let index = reference.index();
+    let position = index.map_or_else(String::new, |index| format!(" {}", index + 1));
+    let juror = || {
+        index
+            .and_then(|index| {
+                pipe.jury
+                    .as_ref()?
+                    .jurors
+                    .get(index)
+            })
+            .map(|juror| juror.name.as_str())
+    };
+    let candidate = || {
+        index
+            .and_then(|index| {
+                pipe.decider
+                    .as_ref()?
+                    .candidates
+                    .get(index)
+            })
+            .map(|candidate| candidate.id.as_str())
+    };
+    match reference.kind {
+        Kind::Provider => "primary model".to_string(),
+        Kind::IdeCatalogMember => format!("Catalogue member{position}"),
+        Kind::RoutingTarget => format!("routing rule{position}"),
+        Kind::PromptGuardPii => format!("Prompt Guard PII detector{position}"),
+        Kind::PromptGuardExternal => "Prompt Guard external guardrail".to_string(),
+        Kind::Judge => "Judge".to_string(),
+        Kind::CacheEmbedder => "cache embedder".to_string(),
+        Kind::Juror => format!("juror '{}'", juror().unwrap_or_default()),
+        Kind::DeciderRouter => "Decider router".to_string(),
+        Kind::DeciderCandidate => format!("Decider candidate '{}'", candidate().unwrap_or_default()),
+        Kind::DeciderMerger => "Mirror merger".to_string(),
+        Kind::FailoverTarget => format!("failover target{position}"),
+        Kind::LoadBalancingTarget => format!("load balancing target{position}"),
     }
 }
 
@@ -602,16 +578,50 @@ fn llm_targets(pipe: &PipeConfig) -> Vec<(String, &crate::pipes::judge_jury::LLM
 }
 
 /// Return an error when a catalog model is explicitly disabled. Unknown models
-/// (not in the catalog) are allowed so custom endpoints keep working.
+/// (not in the catalog) are allowed so custom endpoints keep working. A
+/// reference without a provider type matches the model value only when every
+/// provider that lists it disables it.
 fn ensure_model_enabled(
     catalog: &crate::llm_catalog::LlmProviderCatalog,
-    provider_type: &str,
+    provider_type: Option<&str>,
     model: &str,
 ) -> Result<(), String> {
-    if catalog.model_enabled(provider_type, model) == Some(false) {
-        return Err(format!("Model '{}' (provider '{}') is disabled and cannot be used", model, provider_type));
+    let enabled = match provider_type {
+        Some(provider_type) => catalog.model_enabled(provider_type, model),
+        None => model_value_enabled(catalog, model),
+    };
+    if enabled != Some(false) {
+        return Ok(());
     }
-    Ok(())
+    Err(match provider_type {
+        Some(provider_type) => format!("Model '{model}' (provider '{provider_type}') is disabled and cannot be used"),
+        None => format!("Model '{model}' is disabled and cannot be used"),
+    })
+}
+
+fn model_value_enabled(
+    catalog: &crate::llm_catalog::LlmProviderCatalog,
+    model: &str,
+) -> Option<bool> {
+    let providers = catalog.cached_providers();
+    let mut listed = providers
+        .iter()
+        .filter_map(|provider| {
+            provider
+                .get("models")
+                .and_then(serde_json::Value::as_array)
+        })
+        .flatten()
+        .filter(|entry| {
+            entry
+                .get("value")
+                .and_then(serde_json::Value::as_str)
+                == Some(model)
+        })
+        .map(crate::llm_catalog::store::model_is_enabled)
+        .peekable();
+    listed.peek()?;
+    Some(listed.any(|enabled| enabled))
 }
 
 #[cfg(test)]
@@ -1606,6 +1616,121 @@ mod tests {
         let err = LLMHandler::reject_disabled_models(&pipe, &catalog).unwrap_err();
         assert!(err.starts_with("Decider candidate 'a': "), "the error must name the target, got: {err}");
         assert!(err.contains("off"), "unexpected message: {err}");
+    }
+
+    fn on_off_catalog(name: &str) -> LlmProviderCatalog {
+        temp_catalog(
+            name,
+            json!([
+                { "value": "on", "enabled": true },
+                { "value": "off", "enabled": false },
+            ]),
+        )
+    }
+
+    fn guarded_pipe(
+        detector_enabled: bool,
+        external_enabled: bool,
+    ) -> PipeConfig {
+        let mut pipe = llm_pipe("on");
+        pipe.prompt_guard = Some(
+            serde_json::from_value(json!({
+                "enabled": true,
+                "llm_pii": [{ "enabled": detector_enabled, "provider_type": "anthropic",
+                              "endpoint_url": "https://api.example", "model": "off" }],
+                "external": { "enabled": external_enabled, "endpoint_url": "https://guard.example/check", "model": "off" },
+            }))
+            .unwrap(),
+        );
+        pipe
+    }
+
+    #[test]
+    fn rejects_disabled_prompt_guard_models_only_while_switched_on() {
+        let catalog = on_off_catalog("prompt_guard_off");
+
+        let err = LLMHandler::reject_disabled_models(&guarded_pipe(true, false), &catalog).unwrap_err();
+        assert!(err.starts_with("Prompt Guard PII detector 1: "), "the error must name the target, got: {err}");
+        assert!(err.contains("'off' (provider 'anthropic') is disabled"), "unexpected message: {err}");
+
+        let err = LLMHandler::reject_disabled_models(&guarded_pipe(false, true), &catalog).unwrap_err();
+        assert_eq!(err, "Prompt Guard external guardrail: Model 'off' is disabled and cannot be used");
+
+        assert_eq!(LLMHandler::reject_disabled_models(&guarded_pipe(false, false), &catalog), Ok(()));
+    }
+
+    fn cached_pipe(
+        enabled: bool,
+        mode: &str,
+        model: &str,
+    ) -> PipeConfig {
+        let mut pipe = llm_pipe("on");
+        pipe.cache = Some(
+            serde_json::from_value(json!({
+                "enabled": enabled,
+                "mode": mode,
+                "embedder": { "endpoint_url": "https://api.example/v1/embeddings", "model": model },
+            }))
+            .unwrap(),
+        );
+        pipe
+    }
+
+    #[test]
+    fn rejects_disabled_cache_embedder_model_only_while_semantic_cache_is_on() {
+        let catalog = on_off_catalog("cache_embedder_off");
+
+        let err = LLMHandler::reject_disabled_models(&cached_pipe(true, "semantic", "off"), &catalog).unwrap_err();
+        assert_eq!(err, "cache embedder: Model 'off' is disabled and cannot be used");
+
+        for (label, pipe) in [
+            ("cache off", cached_pipe(false, "semantic", "off")),
+            ("exact cache", cached_pipe(true, "exact", "off")),
+            ("enabled embedder", cached_pipe(true, "semantic", "on")),
+            ("embedder absent from the catalog", cached_pipe(true, "semantic", "embed-custom")),
+        ] {
+            assert_eq!(LLMHandler::reject_disabled_models(&pipe, &catalog), Ok(()), "{label}");
+        }
+    }
+
+    #[test]
+    fn save_check_and_dispatched_models_agree_on_switched_off_judge_and_routing() {
+        let catalog = on_off_catalog("switched_targets");
+        let target = json!({ "provider_type": "anthropic", "model": "off", "endpoint_url": "https://api.example" });
+        let judge = |enabled: bool| {
+            let mut pipe = llm_pipe("on");
+            pipe.judge = Some(serde_json::from_value(json!({ "enabled": enabled, "llm": target })).unwrap());
+            pipe
+        };
+        let routing = |enabled: bool| {
+            let mut pipe = llm_pipe("on");
+            pipe.routing_enabled = enabled;
+            pipe.routing_rules = vec![
+                serde_json::from_value(json!({
+                    "match": { "kind": "header", "name": "x-route", "equals": "old" },
+                    "target": { "llm": target }
+                }))
+                .unwrap(),
+            ];
+            pipe
+        };
+        for on in [false, true] {
+            for (label, pipe) in [("Judge", judge(on)), ("routing rule 1", routing(on))] {
+                let dispatched = crate::pipes::model_usage::dispatched_references(&pipe)
+                    .iter()
+                    .any(|(model, _)| model == "off");
+                let refused = LLMHandler::reject_disabled_models(&pipe, &catalog);
+
+                assert_eq!(dispatched, on, "{label} switched on: {on}");
+                assert_eq!(refused.is_err(), on, "{label} switched on: {on}");
+                assert!(
+                    refused
+                        .err()
+                        .is_none_or(|err| err.starts_with(label)),
+                    "{label}"
+                );
+            }
+        }
     }
 
     #[test]

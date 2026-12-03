@@ -50,7 +50,7 @@ describe('modelLifecycle', () => {
 
     it('calls a model retired once its retirement date has passed', () => {
       expect(saveLifecycleWarning(pipes, 'p1', AFTER_RETIREMENT)).toBe(
-        'This Surface uses a retired model: gpt-old (deprecated, retires on 2027-01-15). Requests to a retired model fail.'
+        'This Surface uses a retired model: gpt-old (retired). Requests to a retired model fail.'
       );
     });
 
@@ -168,11 +168,18 @@ describe('modelLifecycle', () => {
   });
 
   it('summarises a reference with its date, never its replacement', () => {
-    expect(lifecycleSummary(ref('/judge/llm/model'))).toBe(
-      'gpt-old (deprecated, retires on 2027-01-15)'
+    const future = { retires_at: '2099-01-15T00:00:00Z' };
+    expect(lifecycleSummary(ref('/judge/llm/model', future))).toBe(
+      'gpt-old (deprecated, retires on 2099-01-15)'
     );
-    expect(lifecycleSummary(ref('/judge/llm/model', { replacement: undefined }))).toBe(
-      'gpt-old (deprecated, retires on 2027-01-15)'
+    expect(lifecycleSummary(ref('/judge/llm/model', { ...future, replacement: undefined }))).toBe(
+      'gpt-old (deprecated, retires on 2099-01-15)'
+    );
+  });
+
+  it('summarises a reference past its retirement date as retired', () => {
+    expect(lifecycleSummary(ref('/judge/llm/model', { retires_at: '2020-01-01T00:00:00Z' }))).toBe(
+      'gpt-old (retired)'
     );
   });
 

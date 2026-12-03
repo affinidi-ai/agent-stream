@@ -108,6 +108,15 @@ test("a model is deprecated before it is retired", () => {
   );
 });
 
+test("a deprecated model is retired on or after its announced retires_at", () => {
+  const retired = catalog([model("gpt-old", { status: "retired", retires_at: "2026-12-01T00:00:00Z" })]);
+
+  assert.deepEqual(validateNotice(retired, catalog([deprecated("gpt-old", "2026-12-01T00:00:00Z")]), PUBLISHED), []);
+  const early = validateNotice(retired, catalog([deprecated("gpt-old", "2026-12-01T00:00:01Z")]), PUBLISHED);
+  assert.equal(early.length, 1);
+  assert.match(early[0], /gpt-old.*before its announced retires_at 2026-12-01T00:00:01Z/);
+});
+
 test("changes list added, newly deprecated and newly retired models", () => {
   const previous = catalog([
     model("gpt-new"),

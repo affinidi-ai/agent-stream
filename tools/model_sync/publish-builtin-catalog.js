@@ -241,7 +241,8 @@ function modelIndex(doc) {
  * Check the model-lifecycle notice period against the previous publication.
  * A model goes from active to deprecated before it is retired, and a model
  * deprecated in this publication, or whose retires_at moved earlier, must
- * retire at least MIN_NOTICE_DAYS after `publishedAt`.
+ * retire at least MIN_NOTICE_DAYS after `publishedAt`. A deprecated model is
+ * retired no earlier than the retires_at the previous publication announced.
  */
 function validateNotice(doc, previous, publishedAt) {
   const errors = [];
@@ -255,6 +256,15 @@ function validateNotice(doc, previous, publishedAt) {
       errors.push(
         `${label} is retired without an earlier publication deprecating it; deprecate it first, with retires_at at least ${MIN_NOTICE_DAYS} days ahead.`
       );
+      continue;
+    }
+    if (now === "retired" && was === "deprecated") {
+      const due = old.model.retires_at;
+      if (isTimestamp(due) && publishedAt.getTime() < Date.parse(due)) {
+        errors.push(
+          `${label} is retired at publication (${publishedAt.toISOString()}) before its announced retires_at ${due}; publish the retirement on or after that date.`
+        );
+      }
       continue;
     }
     if (now !== "deprecated" || !isTimestamp(model.retires_at)) continue;

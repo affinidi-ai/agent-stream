@@ -6,12 +6,15 @@
 //! four stages: when the model is deprecated, 30 days and 7 days before its
 //! retirement, and on retirement day. A run sends only the stage a Surface and
 //! model are in now, once: the stages already sent are recorded in
-//! `model_lifecycle_notices.json`, so running again repeats nothing.
+//! `model_lifecycle_notices.json`, so running again repeats nothing. A
+//! recipient who already has the notice for that stage is skipped, so a run
+//! that stopped part way sends no one a second copy.
 //!
 //! Recipients are the users who may manage the Surface: its owner and every
 //! administrator, approved and not deleted. The same stage also fires
 //! `model.deprecated`, `model.retiring` or `model.retired` to the integrations
-//! the Surface maps to that event, once, under the same record.
+//! the Surface maps to that event, including the appliance-wide
+//! `[surface_defaults]` ones, once, after the stage is recorded.
 //!
 //! After a model catalog install, the installed notice already tells users
 //! that their Surfaces use a newly deprecated model, so the deprecated stage of
@@ -36,7 +39,7 @@ use crate::integrations::pipe_integration_triggers::{ModelLifecycleEvent, trigge
 use crate::integrations::types::{Notification, NotificationAction, NotificationType};
 use crate::integrations::{FileSystemNotificationStore, NotificationStore};
 use crate::pipes::FileSystemPipeStore;
-use crate::pipes::config::PipeIntegrationMapping;
+use crate::pipes::config::{PipeConfig, PipeIntegrationMapping};
 use crate::pipes::model_lifecycle::{AffectedPipe, ModelLifecycleUsage, affected_pipes};
 use crate::pipes::model_usage::scan;
 
@@ -289,14 +292,80 @@ pub(crate) struct SurfaceContacts {
     pub integrations: Vec<PipeIntegrationMapping>,
 }
 
+/// The contacts of each Surface in `pipes`, keyed by Surface id, after
+/// `with_defaults` adds the appliance-wide integrations to it.
+fn surface_contacts(
+    pipes: Vec<PipeConfig>,
+    with_defaults: impl Fn(PipeConfig) -> PipeConfig,
+) -> BTreeMap<String, SurfaceContacts> {
+    pipes
+        .into_iter()
+        .map(|pipe| {
+            let pipe = with_defaults(pipe);
+            (
+                pipe.id,
+                SurfaceContacts {
+                    owner: pipe.owner_user_id,
+                    integrations: pipe.integrations,
+                },
+            )
+        })
+        .collect()
+}
+
+/// Delivers a notice's lifecycle event to the integrations its Surface maps.
+pub(crate) trait LifecycleEvents {
+    async fn fire(
+        &self,
+        integrations: &[PipeIntegrationMapping],
+        event_type: &str,
+        event: &ModelLifecycleEvent,
+    );
+}
+
+impl LifecycleEvents for FileSystemNotificationStore {
+    async fn fire(
+        &self,
+        integrations: &[PipeIntegrationMapping],
+        event_type: &str,
+        event: &ModelLifecycleEvent,
+    ) {
+        trigger_pipe_model_lifecycle(self, integrations, event_type, event).await;
+    }
+}
+
+/// Every lifecycle notification already given, read or unread, as its notice
+/// and user. A deleted one counts as none.
+async fn already_notified(store: &FileSystemNotificationStore) -> Result<BTreeSet<(SentNotice, String)>> {
+    let action = json!(NotificationAction::ModelLifecycle);
+    Ok(store
+        .list_all(false)
+        .await?
+        .into_iter()
+        .filter(|notification| {
+            notification
+                .metadata
+                .get("action")
+                == Some(&action)
+        })
+        .filter_map(|notification| {
+            serde_json::from_value(notification.metadata)
+                .ok()
+                .map(|notice| (notice, notification.user_id))
+        })
+        .collect())
+}
+
 /// Send every notice in `usage` not yet recorded in `record`: a notification to
-/// the owner of its Surface (looked up in `surfaces`) and every administrator,
-/// and the lifecycle event to the integrations the Surface maps to it. A
-/// deprecated-stage notice for a model in `announced`, which the model catalog
-/// installed notice already reported, sends no notification but still fires
-/// the event and is recorded. Returns how many notifications were created.
+/// the owner of its Surface (looked up in `surfaces`) and every administrator
+/// who does not already have it, and the lifecycle event through `events` once
+/// the notice is recorded. A deprecated-stage notice for a model in
+/// `announced`, which the model catalog installed notice already reported,
+/// sends no notification but still fires the event and is recorded. Returns
+/// how many notifications were created.
 pub(crate) async fn send_lifecycle_notices(
     store: &FileSystemNotificationStore,
+    events: &impl LifecycleEvents,
     users: &PasskeyStorage,
     record: &Path,
     usage: &ModelLifecycleUsage,
@@ -319,6 +388,7 @@ pub(crate) async fn send_lifecycle_notices(
         return Ok(0);
     }
     let recipients = Recipients::load(users).await?;
+    let notified = already_notified(store).await?;
     let mut created = 0;
     let none = SurfaceContacts::default();
     for notice in pending {
@@ -326,17 +396,23 @@ pub(crate) async fn send_lifecycle_notices(
             .get(&notice.pipe.pipe_id)
             .unwrap_or(&none);
         if !notice.announced_by_install(announced) {
+            let given = notice.notified_as();
             for user_id in recipients.for_pipe(contacts.owner.as_deref()) {
+                if notified.contains(&(given.clone(), user_id.to_string())) {
+                    continue;
+                }
                 store
                     .create(&notice.notification(user_id))
                     .await?;
                 created += 1;
             }
         }
-        trigger_pipe_model_lifecycle(store, &contacts.integrations, notice.stage.event_type(), &notice.event()).await;
         let mut sent = read_sent(record)?;
         sent.sent.insert(notice.key());
         write_sent(record, &sent)?;
+        events
+            .fire(&contacts.integrations, notice.stage.event_type(), &notice.event())
+            .await;
     }
     Ok(created)
 }
@@ -356,6 +432,14 @@ impl Notice<'_> {
             pipe_id: self.pipe.pipe_id.clone(),
             model: self.model.to_string(),
             stage: self.stage,
+        }
+    }
+
+    /// The notice as its notification's metadata names it.
+    fn notified_as(&self) -> SentNotice {
+        SentNotice {
+            model: display_text(self.model),
+            ..self.key()
         }
     }
 
@@ -397,20 +481,9 @@ pub(crate) async fn run_lifecycle_notices(
     let _run = RUN_LOCK.lock().await;
     let pipes = pipe_store.list().await;
     let usage = affected_pipes(&scan(&pipes), &catalog.cached_providers());
-    let surfaces: BTreeMap<String, SurfaceContacts> = pipes
-        .into_iter()
-        .map(|pipe| {
-            (
-                pipe.id,
-                SurfaceContacts {
-                    owner: pipe.owner_user_id,
-                    integrations: pipe.integrations,
-                },
-            )
-        })
-        .collect();
+    let surfaces = surface_contacts(pipes, PipeConfig::with_global_surface_defaults);
     let record = catalog.lifecycle_notices_path();
-    match send_lifecycle_notices(store, users, &record, &usage, &surfaces, announced, Utc::now()).await {
+    match send_lifecycle_notices(store, store, users, &record, &usage, &surfaces, announced, Utc::now()).await {
         Ok(created) => {
             if created > 0 {
                 info!(created, "Model lifecycle notices given");
@@ -449,8 +522,10 @@ pub fn spawn_lifecycle_notices(
 mod tests {
     use super::*;
     use crate::llm_catalog::notifications::tests::{add_user, fixture};
+    use crate::pipes::config::PipeType;
     use crate::pipes::model_lifecycle::LifecycleReference;
     use crate::pipes::model_usage::{ModelReference, ModelReferenceKind};
+    use crate::pipes::surface_defaults::SurfaceDefaultsConfig;
 
     fn at(text: &str) -> DateTime<Utc> {
         text.parse().unwrap()
@@ -607,9 +682,18 @@ mod tests {
             "2027-02-01T00:00:00Z",
         ] {
             created.push(
-                send_lifecycle_notices(&f.store, &f.users, &record, &usage, &owners, &BTreeSet::new(), at(now))
-                    .await
-                    .unwrap(),
+                send_lifecycle_notices(
+                    &f.store,
+                    &f.store,
+                    &f.users,
+                    &record,
+                    &usage,
+                    &owners,
+                    &BTreeSet::new(),
+                    at(now),
+                )
+                .await
+                .unwrap(),
             );
         }
 
@@ -652,6 +736,7 @@ mod tests {
             .join("record.json");
 
         send_lifecycle_notices(
+            &f.store,
             &f.store,
             &f.users,
             &record,
@@ -696,6 +781,7 @@ mod tests {
 
         send_lifecycle_notices(
             &f.store,
+            &f.store,
             &f.users,
             &record,
             &usage(vec![reference("gpt-old", "/pipe_type/provider/model", deprecated(RETIRES))]),
@@ -732,6 +818,7 @@ mod tests {
             .join("record.json");
 
         send_lifecycle_notices(
+            &f.store,
             &f.store,
             &f.users,
             &record,
@@ -771,6 +858,7 @@ mod tests {
         let nobody = BTreeSet::new();
         let none = send_lifecycle_notices(
             &f.store,
+            &f.store,
             &f.users,
             &record,
             &ModelLifecycleUsage::default(),
@@ -785,7 +873,7 @@ mod tests {
         std::fs::write(&record, "not json").unwrap();
         let usage = usage(vec![reference("gpt-old", "/pipe_type/provider/model", deprecated(RETIRES))]);
         assert!(
-            send_lifecycle_notices(&f.store, &f.users, &record, &usage, &BTreeMap::new(), &nobody, now)
+            send_lifecycle_notices(&f.store, &f.store, &f.users, &record, &usage, &BTreeMap::new(), &nobody, now)
                 .await
                 .is_err()
         );
@@ -808,6 +896,7 @@ mod tests {
         let usage = usage(vec![reference("gpt-old", "/pipe_type/provider/model", deprecated(RETIRES))]);
 
         let created = send_lifecycle_notices(
+            &f.store,
             &f.store,
             &f.users,
             &record,
@@ -839,10 +928,18 @@ mod tests {
         let announced = BTreeSet::from(["gpt-old".to_string()]);
         let installed_at = at("2026-12-01T00:00:00Z");
 
-        let created =
-            send_lifecycle_notices(&f.store, &f.users, &record, &usage, &BTreeMap::new(), &announced, installed_at)
-                .await
-                .unwrap();
+        let created = send_lifecycle_notices(
+            &f.store,
+            &f.store,
+            &f.users,
+            &record,
+            &usage,
+            &BTreeMap::new(),
+            &announced,
+            installed_at,
+        )
+        .await
+        .unwrap();
         assert_eq!(created, 0);
         assert!(
             sent_to(&f.store, "admin")
@@ -861,13 +958,22 @@ mod tests {
         );
 
         let nobody = BTreeSet::new();
-        let daily =
-            send_lifecycle_notices(&f.store, &f.users, &record, &usage, &BTreeMap::new(), &nobody, installed_at)
-                .await
-                .unwrap();
+        let daily = send_lifecycle_notices(
+            &f.store,
+            &f.store,
+            &f.users,
+            &record,
+            &usage,
+            &BTreeMap::new(),
+            &nobody,
+            installed_at,
+        )
+        .await
+        .unwrap();
         assert_eq!(daily, 0, "the daily run does not send the deprecated stage later");
 
         let later = send_lifecycle_notices(
+            &f.store,
             &f.store,
             &f.users,
             &record,
@@ -890,5 +996,261 @@ mod tests {
         assert!(!deprecated_now[0].announced_by_install(&BTreeSet::new()));
         let retiring = notices(&usage, at("2027-01-01T00:00:00Z"));
         assert!(!retiring[0].announced_by_install(&announced));
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct Fired {
+        integrations: Vec<String>,
+        event_type: String,
+        recorded: bool,
+    }
+
+    struct Recorder {
+        record: std::path::PathBuf,
+        fired: std::sync::Mutex<Vec<Fired>>,
+    }
+
+    impl Recorder {
+        fn new(record: &Path) -> Self {
+            Self {
+                record: record.to_path_buf(),
+                fired: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn fired(&self) -> Vec<Fired> {
+            self.fired
+                .lock()
+                .unwrap()
+                .clone()
+        }
+    }
+
+    impl LifecycleEvents for Recorder {
+        async fn fire(
+            &self,
+            integrations: &[PipeIntegrationMapping],
+            event_type: &str,
+            event: &ModelLifecycleEvent,
+        ) {
+            let recorded = read_sent(&self.record)
+                .unwrap()
+                .sent
+                .iter()
+                .any(|sent| sent.pipe_id == event.surface_id && sent.model == event.model);
+            self.fired
+                .lock()
+                .unwrap()
+                .push(Fired {
+                    integrations: integrations
+                        .iter()
+                        .map(|m| m.integration_id.clone())
+                        .collect(),
+                    event_type: event_type.to_string(),
+                    recorded,
+                });
+        }
+    }
+
+    fn mapping(
+        id: &str,
+        events: &[&str],
+    ) -> PipeIntegrationMapping {
+        PipeIntegrationMapping {
+            integration_id: id.into(),
+            event_types: events
+                .iter()
+                .map(|e| e.to_string())
+                .collect(),
+            variables: serde_json::Value::Null,
+        }
+    }
+
+    fn llm_surface(integrations: Vec<PipeIntegrationMapping>) -> PipeConfig {
+        let mut pipe = PipeConfig::new(
+            "p1".into(),
+            "Support bot".into(),
+            PipeType::LLM {
+                provider: Box::new(
+                    serde_json::from_value(json!({
+                        "type": "openai", "provider_type": "openai", "model": "gpt-old"
+                    }))
+                    .unwrap(),
+                ),
+                endpoint_path: None,
+            },
+        );
+        pipe.integrations = integrations;
+        pipe
+    }
+
+    async fn stages(
+        store: &FileSystemNotificationStore,
+        user_id: &str,
+    ) -> Vec<String> {
+        let mut stages: Vec<String> = sent_to(store, user_id)
+            .await
+            .iter()
+            .map(|n| {
+                n.metadata["stage"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
+        stages.sort();
+        stages
+    }
+
+    #[tokio::test]
+    async fn appliance_wide_integrations_receive_the_lifecycle_event() {
+        let f = fixture().await;
+        let record = f
+            ._temp
+            .path()
+            .join("record.json");
+        let defaults = SurfaceDefaultsConfig {
+            pipe_integrations: vec![mapping("watch", &["model.deprecated"])],
+            ..Default::default()
+        };
+        let surfaces = surface_contacts(vec![llm_surface(Vec::new())], |pipe| pipe.with_surface_defaults(&defaults));
+        let events = Recorder::new(&record);
+
+        send_lifecycle_notices(
+            &f.store,
+            &events,
+            &f.users,
+            &record,
+            &usage(vec![reference("gpt-old", "/pipe_type/provider/model", deprecated(RETIRES))]),
+            &surfaces,
+            &BTreeSet::new(),
+            at("2026-12-01T00:00:00Z"),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(surfaces["p1"].integrations[0].event_types, vec!["model.deprecated".to_string()]);
+        assert_eq!(
+            events.fired(),
+            vec![Fired {
+                integrations: vec!["watch".to_string()],
+                event_type: "model.deprecated".to_string(),
+                recorded: true,
+            }]
+        );
+    }
+
+    #[test]
+    fn without_appliance_defaults_a_surface_keeps_only_its_own_integrations() {
+        let surfaces = surface_contacts(vec![llm_surface(vec![mapping("own", &[])])], |pipe| pipe);
+
+        let ids: Vec<&str> = surfaces["p1"]
+            .integrations
+            .iter()
+            .map(|m| m.integration_id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["own"]);
+    }
+
+    #[tokio::test]
+    async fn a_rerun_after_a_partial_failure_skips_who_already_has_the_notice() {
+        let f = fixture().await;
+        add_user(&f.users, "admin", UserRole::Administrator, UserStatus::Approved).await;
+        add_user(&f.users, "owner", UserRole::User, UserStatus::Approved).await;
+        let record = f
+            ._temp
+            .path()
+            .join("record.json");
+        let usage = usage(vec![reference("gpt-old", "/pipe_type/provider/model", deprecated(RETIRES))]);
+        let now = at("2026-12-01T00:00:00Z");
+        f.store
+            .create(&notices(&usage, now)[0].notification("admin"))
+            .await
+            .unwrap();
+        f.store
+            .create(&notices(&usage, at("2027-01-01T00:00:00Z"))[0].notification("owner"))
+            .await
+            .unwrap();
+
+        let created = send_lifecycle_notices(
+            &f.store,
+            &f.store,
+            &f.users,
+            &record,
+            &usage,
+            &owned_by("owner"),
+            &BTreeSet::new(),
+            now,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(created, 1, "only the owner lacked this stage");
+        assert_eq!(stages(&f.store, "admin").await, vec!["deprecated"]);
+        assert_eq!(
+            stages(&f.store, "owner").await,
+            vec!["deprecated", "retiring_30_days"],
+            "a notice for another stage does not count"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_stage_is_recorded_before_its_event_fires() {
+        let f = fixture().await;
+        add_user(&f.users, "admin", UserRole::Administrator, UserStatus::Approved).await;
+        let record = f
+            ._temp
+            .path()
+            .join("record.json");
+        let events = Recorder::new(&record);
+
+        send_lifecycle_notices(
+            &f.store,
+            &events,
+            &f.users,
+            &record,
+            &usage(vec![reference("gpt-old", "/pipe_type/provider/model", deprecated(RETIRES))]),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            at("2026-12-01T00:00:00Z"),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            events.fired(),
+            vec![Fired {
+                integrations: Vec::new(),
+                event_type: "model.deprecated".to_string(),
+                recorded: true,
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stage_that_cannot_be_recorded_fires_no_event() {
+        let f = fixture().await;
+        add_user(&f.users, "admin", UserRole::Administrator, UserStatus::Approved).await;
+        let record = f
+            ._temp
+            .path()
+            .join("missing")
+            .join("record.json");
+        let events = Recorder::new(&record);
+
+        let sent = send_lifecycle_notices(
+            &f.store,
+            &events,
+            &f.users,
+            &record,
+            &usage(vec![reference("gpt-old", "/pipe_type/provider/model", deprecated(RETIRES))]),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            at("2026-12-01T00:00:00Z"),
+        )
+        .await;
+
+        assert!(sent.is_err());
+        assert!(events.fired().is_empty());
     }
 }

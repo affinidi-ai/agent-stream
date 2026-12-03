@@ -399,22 +399,22 @@ async fn an_installed_list_notifies_every_approved_user_and_runs_the_post_instal
             .models()
             .contains(&"gpt-5".to_string())
     );
-    for user_id in ["admin", "power", "user"] {
+    for fixture in ["admin", "power", "user"] {
         assert_eq!(
             appliance
-                .outcomes(user_id)
+                .outcomes(fixture)
                 .await,
             vec![new("1.0.4", "installed")],
-            "{user_id}"
+            "fixture {fixture}"
         );
     }
-    for user_id in ["pending", "deleted"] {
+    for fixture in ["pending", "deleted"] {
         assert!(
             appliance
-                .notices(user_id)
+                .notices(fixture)
                 .await
                 .is_empty(),
-            "{user_id}"
+            "fixture {fixture}"
         );
     }
     let admin = appliance
@@ -427,7 +427,7 @@ async fn an_installed_list_notifies_every_approved_user_and_runs_the_post_instal
     assert!(
         admin
             .message
-            .contains("Your Surfaces are unchanged and still working.")
+            .contains("Surfaces on this appliance are unchanged and still working.")
             && admin
                 .message
                 .contains("alpha"),

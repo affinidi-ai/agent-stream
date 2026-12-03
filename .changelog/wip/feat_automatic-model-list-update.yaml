@@ -128,13 +128,39 @@ changes:
     - timestamp: '2026-12-03T10:00:00.000Z'
       title: Say Surfaces keep working until a model retires in model notices
       description: >-
-        The installed-list notification now says the user's Surfaces are unchanged and still working,
+        The installed-list notification now says Surfaces on this appliance are unchanged and still working,
         and that action is needed before each model's retirement date. It names the Surfaces using each
         retiring model, earliest retirement first, for up to 5 Surfaces, and counts Surfaces for the
         first 3 models above that. With no affected Surface it says no action is needed. The 30-day,
         7-day and deprecated notices say the Surface still works until the retirement date, so a notice
         no longer reads as if the install broke a Surface. No notice suggests a replacement model.
   fixed:
+    - timestamp: '2026-12-03T12:00:00.000Z'
+      title: Send model lifecycle events to appliance-wide Surface integrations
+      description: >-
+        model.deprecated, model.retiring and model.retired now also reach mappings in
+        [surface_defaults] pipe_integrations, as every other Surface event does. Each stage is
+        recorded before its event fires, so a failed write no longer fires the event again, and a run
+        after a partial failure skips users who already hold that stage's notification.
+    - timestamp: '2026-12-03T12:05:00.000Z'
+      title: Refuse publishing a retirement before its announced date
+      description: >-
+        publish-builtin-catalog.js with --previous now refuses a model that was deprecated in the
+        previous publication and is published as retired before the retires_at that publication
+        announced, so the 30-day notice cannot be cut short.
+    - timestamp: '2026-12-03T12:10:00.000Z'
+      title: Hide models past their retirement date in model pickers
+      description: >-
+        The dashboard now treats a model as retired from its retires_at on, even while its status is
+        still deprecated, as the backend does. Pickers no longer offer it for a new selection and label
+        it retired; a configuration that already uses it keeps showing it.
+    - timestamp: '2026-12-03T12:15:00.000Z'
+      title: Check the same models on Surface save and on retired-model refusal
+      description: >-
+        Saving a Surface and the 410 model_retired check now share one list of the models a Surface can
+        dispatch to. Saving now refuses a disabled model on a switched-on Prompt Guard PII detector or
+        external guardrail and on the cache embedder in semantic mode, and stops checking switched-off
+        Judge and routing targets differently from the request path.
     - timestamp: '2026-12-01T21:10:00.000Z'
       title: Stop logging every stored notification when one user's list is read
       description: >-
@@ -182,7 +208,7 @@ changes:
         the primary model, Judge, Jury and Decider, and each refusal names the target. Upgrading does
         not undo what an earlier refresh wrote: compare llm.json with the shipped seed as described in
         docs/PROVIDERS_AND_CREDENTIALS.md; the appliance logs a startup warning for endpoint paths that
-        do not start with a single '/' and for providers not in the seed.
+        do not start with a single '/' and for a built-in provider whose enum_value matches a custom provider.
   breaking:
     - timestamp: '2026-12-02T12:00:00.000Z'
       title: Download a catalog mirror directly and check its addresses at connect time
@@ -211,8 +237,8 @@ changes:
         outcome has no providers or backup. Migration: read outcome instead of source, and read
         providers only when outcome is updated.
     - timestamp: '2026-12-02T12:05:00.000Z'
-      title: Require a models array when creating a provider
+      title: Require at least one model when creating a provider
       description: >-
-        POST /api/v1/llm-providers now answers 400 for a provider body without a models array, since a
-        provider without listed models would take any model name. Migration: send "models" with the
-        provider's models, or "models": [] for none.
+        POST /api/v1/llm-providers now answers 400 "lists no models" for a provider body whose models
+        array is missing or empty, since a provider without listed models would take any model name.
+        Migration: send "models" with at least one of the provider's models.

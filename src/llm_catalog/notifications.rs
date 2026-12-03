@@ -193,7 +193,7 @@ fn surface_names_text(names: &[String]) -> String {
 /// first `MAX_COUNTED_MODELS` models get a Surface count each.
 fn affected_surfaces_text(notice: &UpdateNotice) -> String {
     let surfaces = notice.surfaces.len();
-    let mut text = String::from(" Your Surfaces are unchanged and still working.");
+    let mut text = String::from(" Surfaces on this appliance are unchanged and still working.");
     if let ([model], [surface]) = (notice.retiring.as_slice(), notice.surfaces.as_slice()) {
         let name = display_text(surface);
         let model_name = display_text(&model.model);
@@ -216,7 +216,7 @@ fn affected_surfaces_text(notice: &UpdateNotice) -> String {
     } else {
         format!("{models} models that are retiring")
     };
-    text.push_str(&format!(" Action needed: {} {uses} {used}.", surface_count_text(surfaces)));
+    text.push_str(&format!(" Action needed: {} on this appliance {uses} {used}.", surface_count_text(surfaces)));
     if surfaces <= MAX_NAMED_SURFACES {
         for model in &notice.retiring {
             let verb = if model.surfaces.len() == 1 {
@@ -395,7 +395,7 @@ fn message(
             if affects_surfaces(notice, recipient) {
                 text.push_str(&affected_surfaces_text(notice));
             } else if recipient.sees_surfaces {
-                text.push_str(" None of your Surfaces are affected. No action needed.");
+                text.push_str(" No Surface on this appliance is affected. No action needed.");
             }
             if recipient.edits_catalog && !notice.overwritten.is_empty() {
                 let edits: Vec<String> = notice
@@ -766,7 +766,7 @@ pub(crate) mod tests {
         assert_eq!(admin.title, "Model catalog updated to v1.0.4");
         assert_eq!(
             admin.message,
-            "Model catalog v1.0.4, published 2026-11-19, was installed automatically. Your Surfaces are unchanged and still working. Action needed by 2027-01-15: \"Surface alpha\" uses gpt-4o, which retires on that date. Choose another model for it before then. After 2027-01-15, requests to the old model fail. It replaced local edits to built-in models: openai gpt-4o cost_per_1k_input. Keep local prices in a Surface's declared price or cost_tracking override, and local providers in custom_llm.json."
+            "Model catalog v1.0.4, published 2026-11-19, was installed automatically. Surfaces on this appliance are unchanged and still working. Action needed by 2027-01-15: \"Surface alpha\" uses gpt-4o, which retires on that date. Choose another model for it before then. After 2027-01-15, requests to the old model fail. It replaced local edits to built-in models: openai gpt-4o cost_per_1k_input. Keep local prices in a Surface's declared price or cost_tracking override, and local providers in custom_llm.json."
         );
         assert_eq!(
             admin.metadata,
@@ -788,7 +788,7 @@ pub(crate) mod tests {
             .remove(0);
         assert_eq!(
             power.message,
-            "Model catalog v1.0.4, published 2026-11-19, was installed automatically. Your Surfaces are unchanged and still working. Action needed by 2027-01-15: \"Surface alpha\" uses gpt-4o, which retires on that date. Choose another model for it before then. After 2027-01-15, requests to the old model fail."
+            "Model catalog v1.0.4, published 2026-11-19, was installed automatically. Surfaces on this appliance are unchanged and still working. Action needed by 2027-01-15: \"Surface alpha\" uses gpt-4o, which retires on that date. Choose another model for it before then. After 2027-01-15, requests to the old model fail."
         );
         assert_eq!(power.metadata["link"], "/llm");
         assert_eq!(
@@ -820,7 +820,7 @@ pub(crate) mod tests {
             .remove(0);
         assert_eq!(
             admin.message,
-            "Model catalog v1.0.4, published 2026-11-19, was installed. None of your Surfaces are affected. No action needed."
+            "Model catalog v1.0.4, published 2026-11-19, was installed. No Surface on this appliance is affected. No action needed."
         );
         assert_eq!(admin.metadata.get("link"), None);
         assert_eq!(admin.metadata["overwritten"], json!([]));
@@ -836,7 +836,7 @@ pub(crate) mod tests {
         affected_surfaces_text(&notice)
     }
 
-    const STILL_WORKING: &str = " Your Surfaces are unchanged and still working.";
+    const STILL_WORKING: &str = " Surfaces on this appliance are unchanged and still working.";
     const ANY_DATE: &str =
         " Choose another model for each before its retirement date. After a model retires, requests to it fail.";
 
@@ -855,7 +855,7 @@ pub(crate) mod tests {
         assert_eq!(
             affected(vec![retiring("gpt-4o", Some("2027-01-15T00:00:00Z"), &["alpha", "beta"])]),
             format!(
-                "{STILL_WORKING} Action needed: 2 Surfaces use a model that is retiring. \"alpha\" and \"beta\" use gpt-4o, which retires on 2027-01-15. Choose another model for each before 2027-01-15. After 2027-01-15, requests to the old model fail."
+                "{STILL_WORKING} Action needed: 2 Surfaces on this appliance use a model that is retiring. \"alpha\" and \"beta\" use gpt-4o, which retires on 2027-01-15. Choose another model for each before 2027-01-15. After 2027-01-15, requests to the old model fail."
             )
         );
     }
@@ -868,7 +868,7 @@ pub(crate) mod tests {
                 retiring("gpt-4o", Some("2027-01-15T00:00:00Z"), &["alpha", "beta"]),
             ]),
             format!(
-                "{STILL_WORKING} Action needed: 4 Surfaces use 2 models that are retiring. \"alpha\" and \"beta\" use gpt-4o, which retires on 2027-01-15. \"gamma\" and \"delta\" use claude, which retires on 2027-03-01.{ANY_DATE}"
+                "{STILL_WORKING} Action needed: 4 Surfaces on this appliance use 2 models that are retiring. \"alpha\" and \"beta\" use gpt-4o, which retires on 2027-01-15. \"gamma\" and \"delta\" use claude, which retires on 2027-03-01.{ANY_DATE}"
             )
         );
         assert_eq!(
@@ -877,7 +877,7 @@ pub(crate) mod tests {
                 retiring("claude", Some("2027-03-01T00:00:00Z"), &["alpha"]),
             ]),
             format!(
-                "{STILL_WORKING} Action needed: 1 Surface uses 2 models that are retiring. \"alpha\" uses claude, which retires on 2027-03-01. \"alpha\" uses gpt-4o, which is deprecated.{ANY_DATE}"
+                "{STILL_WORKING} Action needed: 1 Surface on this appliance uses 2 models that are retiring. \"alpha\" uses claude, which retires on 2027-03-01. \"alpha\" uses gpt-4o, which is deprecated.{ANY_DATE}"
             )
         );
     }
@@ -892,7 +892,7 @@ pub(crate) mod tests {
                 retiring("m2", Some("2027-03-01T00:00:00Z"), &["s4", "s5"]),
             ]),
             format!(
-                "{STILL_WORKING} Action needed: 7 Surfaces use 4 models that are retiring. m1: 3 Surfaces, retires on 2027-01-15. m2: 2 Surfaces, retires on 2027-03-01. m4: 1 Surface, retires on 2027-04-10. 1 more model is also retiring.{ANY_DATE}"
+                "{STILL_WORKING} Action needed: 7 Surfaces on this appliance use 4 models that are retiring. m1: 3 Surfaces, retires on 2027-01-15. m2: 2 Surfaces, retires on 2027-03-01. m4: 1 Surface, retires on 2027-04-10. 1 more model is also retiring.{ANY_DATE}"
             )
         );
     }

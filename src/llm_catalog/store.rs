@@ -790,9 +790,10 @@ impl LlmProviderCatalog {
         let enum_value = validate_provider_document(&provider)?;
         if !provider
             .get("models")
-            .is_some_and(Value::is_array)
+            .and_then(Value::as_array)
+            .is_some_and(|models| !models.is_empty())
         {
-            return Err(CatalogError::Validation(format!("provider '{enum_value}' has no models array")));
+            return Err(CatalogError::Validation(format!("provider '{enum_value}' lists no models")));
         }
         if has_non_relative_endpoint_path(&provider) {
             return Err(CatalogError::Validation(format!(
@@ -1707,7 +1708,7 @@ mod tests {
             provider["models"][0][field] = price;
             provider
         };
-        let mut on_endpoint = provider("openai");
+        let mut on_endpoint = listed("openai");
         on_endpoint["endpoints"] = json!([{ "name": "Chat", "path": "/chat/completions", "cost_per_1k_input": -1.0 }]);
 
         for (label, bad) in [
@@ -1761,7 +1762,7 @@ mod tests {
 
         // create
         let created = store
-            .create_provider(provider("openai"))
+            .create_provider(listed("openai"))
             .await
             .unwrap();
         assert_eq!(provider_enum_value(&created), Some("openai"));
@@ -1769,7 +1770,7 @@ mod tests {
         // duplicate rejected, whatever its case
         for duplicate in ["openai", "OpenAI"] {
             let dup = store
-                .create_provider(provider(duplicate))
+                .create_provider(listed(duplicate))
                 .await;
             assert!(matches!(dup, Err(CatalogError::Duplicate(ref id)) if id == duplicate), "{dup:?}");
         }
@@ -1901,15 +1902,17 @@ mod tests {
     async fn a_new_provider_needs_models_and_relative_endpoint_paths() {
         let (store, _custom) = store_with_builtin("create_provider_guards");
 
-        let no_models = store
-            .create_provider(json!({ "enum_value": "acme", "name": "Acme" }))
-            .await;
-        assert!(
-            matches!(&no_models, Err(CatalogError::Validation(message)) if message.contains("no models array")),
-            "{no_models:?}"
-        );
+        for no_models in [json!({ "enum_value": "acme", "name": "Acme" }), provider("acme")] {
+            let refused = store
+                .create_provider(no_models.clone())
+                .await;
+            assert!(
+                matches!(&refused, Err(CatalogError::Validation(message)) if message.contains("lists no models")),
+                "create accepted {no_models}: {refused:?}"
+            );
+        }
         for path in ["https://evil.example/v1/chat", "//evil.example/chat", "/\\evil.example/chat", "chat"] {
-            let mut acme = provider("acme");
+            let mut acme = listed("acme");
             acme["endpoints"] = json!([{ "name": "Chat", "path": path }]);
             let created = store
                 .create_provider(acme)
@@ -1926,13 +1929,15 @@ mod tests {
             vec![provider("openai")]
         );
 
-        let mut acme = provider("acme");
+        let mut acme = listed("acme");
         acme["endpoints"] = json!([{ "name": "Chat", "path": "/chat/completions" }]);
         let created = store
             .create_provider(acme)
             .await
             .unwrap();
         assert_eq!(created["endpoints"][0]["path"], json!("/chat/completions"));
+        assert_eq!(created["models"], json!([{ "name": "Model", "value": "acme-model" }]));
+        assert_eq!(store.model_enabled("acme", "acme-model"), Some(true));
     }
 
     #[tokio::test]
@@ -1941,7 +1946,7 @@ mod tests {
 
         for url in INTERNAL_BASE_URLS {
             let created = store
-                .create_provider(with_base_url(provider("acme"), url))
+                .create_provider(with_base_url(listed("acme"), url))
                 .await;
             assert!(
                 matches!(&created, Err(CatalogError::Validation(message)) if message.contains("public address")),
@@ -1956,7 +1961,7 @@ mod tests {
             1
         );
 
-        let public = with_base_url(provider("acme"), "https://93.184.216.34");
+        let public = with_base_url(listed("acme"), "https://93.184.216.34");
         let created = store
             .create_provider(public.clone())
             .await
@@ -1988,7 +1993,7 @@ mod tests {
         );
 
         store
-            .create_provider(with_base_url(provider("acme"), "https://93.184.216.34:8443/v1"))
+            .create_provider(with_base_url(listed("acme"), "https://93.184.216.34:8443/v1"))
             .await
             .unwrap();
         // Saving the checked provider again keeps the mark; dropping the URL clears it.

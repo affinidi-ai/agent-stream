@@ -118,7 +118,8 @@ const JurorEditor: React.FC<JurorEditorProps> = ({
         updatedLLM.endpoint_url = `${baseUrl}${versionPrefix}${chatEndpoint.path}`;
       }
       if (provider?.models?.[0]) {
-        const firstEnabled = provider.models.find(isModelSelectable) ?? provider.models[0];
+        const firstEnabled =
+          provider.models.find(model => isModelSelectable(model)) ?? provider.models[0];
         updatedLLM.model = firstEnabled.value;
         updatedLLM.capabilities = firstEnabled.capabilities || {};
       }

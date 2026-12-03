@@ -2,22 +2,12 @@ use cucumber::{given, then, when};
 use serde_json::Value;
 use std::time::Duration;
 
-use super::support::{ADMINISTRATOR_ROLE, BASE_USER_ROLE, POWER_USER_ROLE, latest_client, login_human_user};
+use super::support::{dashboard_role, latest_client};
 use crate::bdd_support::admin_client::AdminClient;
 use crate::bdd_support::mock_affinidi_well::MockAffinidiWell;
 use crate::world::SurfaceWorld;
 
 const MODEL_LIST_WAIT: Duration = Duration::from_secs(15);
-
-/// The dashboard role a step names.
-fn role(name: &str) -> &'static str {
-    match name {
-        "administrator" => ADMINISTRATOR_ROLE,
-        "poweruser" => POWER_USER_ROLE,
-        "user" => BASE_USER_ROLE,
-        other => panic!("unknown role {other:?}"),
-    }
-}
 
 /// `client`'s model list notifications.
 async fn model_list_notifications(client: &AdminClient) -> Vec<Value> {
@@ -53,7 +43,7 @@ async fn wait_for_model_list_notification(
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "{username:?} was not notified that model list {version:?} was {outcome} within {MODEL_LIST_WAIT:?}"
+            "the signed-in user was not notified that model list {version:?} was {outcome} within {MODEL_LIST_WAIT:?}"
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -89,15 +79,6 @@ async fn wait_until_installed(
 #[given("Affinidi Well publishes model lists for the appliance")]
 fn affinidi_well_publishes_model_lists(world: &mut SurfaceWorld) {
     world.model_list_source = true;
-}
-
-#[given(expr = "{word} {string} has signed in")]
-async fn user_has_signed_in(
-    world: &mut SurfaceWorld,
-    role_name: String,
-    username: String,
-) {
-    login_human_user(world, &username, role(&role_name)).await;
 }
 
 #[when(expr = "Affinidi Well publishes model list {string} adding model {string}")]
@@ -145,10 +126,19 @@ async fn model_list_is_installed(
 #[then(expr = "{word} {string} is notified that model list {string} was installed")]
 async fn user_is_notified_of_install(
     world: &mut SurfaceWorld,
-    _role_name: String,
+    role_name: String,
     username: String,
     version: String,
 ) {
     let notification = wait_for_model_list_notification(world, &username, &version, "installed").await;
     assert_eq!(notification["status"], "new", "the notification should be unread: {notification}");
+    let profile = latest_client(world, &username)
+        .get_admin_json("/v1/profile")
+        .await;
+    assert_eq!(
+        profile.body["role"],
+        dashboard_role(&role_name),
+        "{username:?} should hold the {role_name} role: {}",
+        profile.text
+    );
 }
