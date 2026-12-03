@@ -790,7 +790,8 @@ impl LlmProviderCatalog {
         let enum_value = validate_provider_document(&provider)?;
         if provider
             .get("models")
-            .and_then(Value::as_array).is_none_or(|models| models.is_empty())
+            .and_then(Value::as_array)
+            .is_none_or(|models| models.is_empty())
         {
             return Err(CatalogError::Validation(format!("provider '{enum_value}' lists no models")));
         }

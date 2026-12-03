@@ -138,7 +138,7 @@ async fn user_is_notified_of_install(
     assert_eq!(
         profile.body["role"],
         dashboard_role(&role_name),
-        "{username:?} should hold the {role_name} role: {}",
-        profile.text
+        "the signed-in user should hold the {role_name} role: {}",
+        profile.body["role"]
     );
 }
