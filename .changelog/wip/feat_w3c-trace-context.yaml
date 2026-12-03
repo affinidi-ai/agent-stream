@@ -386,4 +386,6 @@ changes:
         `${VARIABLE}` reference is refused when the stream is saved. Migration: before
         upgrading, remove the TLS and certificate keys from each Kafka stream, set
         `security_protocol` and `sasl_mechanism` to what its brokers need, or remove them, and
-        store its SASL password in Secrets and name it with `sasl_password_secret_id`.
+        store its SASL password in Secrets and name it with `sasl_password_secret_id`. After
+        the upgrade, startup logs a warning naming each saved Kafka stream that is still
+        refused and why.

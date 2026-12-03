@@ -18,6 +18,7 @@ pub async fn validate_all_integrations(storage: &IntegrationStorage) {
         }
     };
     warn_of_deprecated_timestamp(&integrations);
+    warn_of_refused_kafka_settings(&integrations);
 
     let active_integrations: Vec<_> = integrations
         .iter()
@@ -86,6 +87,24 @@ fn warn_of_deprecated_timestamp(integrations: &[Integration]) {
             integration_name = %integration.name,
             "Integration template uses TIMESTAMP or a top-level timestamp key: TIMESTAMP is deprecated and renders the event's occurrence time, as OCCURRED_AT does, and a webhook or stream delivery carries occurred_at and no top-level timestamp"
         );
+    }
+}
+
+/// Warns once for each saved Kafka stream whose settings a save or a delivery
+/// now refuses, naming the integration's id and name and the reason.
+fn warn_of_refused_kafka_settings(integrations: &[Integration]) {
+    for integration in integrations
+        .iter()
+        .filter(|integration| integration.integration_type == "stream")
+    {
+        if let Err(reason) = super::stream_publishers::check_saved_settings(&integration.configuration) {
+            warn!(
+                integration_id = %integration.id,
+                integration_name = %integration.name,
+                %reason,
+                "Kafka stream settings are refused: a delivery or a save of this integration fails until they are changed"
+            );
+        }
     }
 }
 
@@ -174,5 +193,68 @@ mod tests {
         assert_eq!(warned, ["nested-variable", "top-level-key", "dollar-variable", "labelled-variable"], "{logs}");
         assert_eq!(warnings.len(), 4, "one warning per integration: {logs}");
         assert!(!logs.contains('$'), "no template content is logged: {logs}");
+    }
+
+    #[tokio::test]
+    async fn each_kafka_stream_whose_settings_are_now_refused_is_named_at_startup() {
+        let with_configuration = |name: &str, integration_type: &str, configuration: Value| {
+            let mut integration = integration(name, integration_type, json!({}));
+            integration.configuration = configuration;
+            integration
+        };
+        let integrations = vec![
+            with_configuration(
+                "tls-key",
+                "stream",
+                json!({ "platform": "kafka", "topic": "t", "ssl_verify": "no-such-value" }),
+            ),
+            with_configuration(
+                "legacy-sasl-without-password",
+                "stream",
+                json!({ "topic": "t", "auth_type": "sasl", "sasl_username": "kafka-user-value" }),
+            ),
+            with_configuration(
+                "plain-kafka",
+                "stream",
+                json!({ "platform": "kafka", "topic": "t", "security_protocol": "ssl" }),
+            ),
+            with_configuration(
+                "kinesis",
+                "stream",
+                json!({ "platform": "kinesis", "stream_name": "s", "tls_mode": "x" }),
+            ),
+            with_configuration("webhook", "webhook", json!({ "url": "https://example.com", "verify_ssl": false })),
+        ];
+
+        let (logs, ()) = crate::observability::log_capture::capture_logs(async {
+            warn_of_refused_kafka_settings(&integrations);
+        })
+        .await;
+
+        let warnings: Vec<&str> = logs
+            .lines()
+            .filter(|line| line.contains("WARN"))
+            .collect();
+        let warned: Vec<&str> = integrations
+            .iter()
+            .filter(|integration| {
+                warnings
+                    .iter()
+                    .any(|line| line.contains(&integration.id) && line.contains(&integration.name))
+            })
+            .map(|integration| integration.name.as_str())
+            .collect();
+        assert_eq!(warned, ["tls-key", "legacy-sasl-without-password"], "{logs}");
+        assert_eq!(warnings.len(), 2, "one warning per integration: {logs}");
+        assert!(
+            warnings
+                .iter()
+                .any(|line| line.contains("sasl_password_secret_id")),
+            "the reason is named: {logs}"
+        );
+        assert!(
+            !logs.contains("no-such-value") && !logs.contains("kafka-user-value"),
+            "no setting value is logged: {logs}"
+        );
     }
 }

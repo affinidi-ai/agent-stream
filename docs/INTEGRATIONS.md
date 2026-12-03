@@ -162,7 +162,8 @@ refused. A save that names an unknown `security_protocol` or `sasl_mechanism`, a
 setting, or a SASL protocol without one of the three is refused with `400` naming the
 setting and its allowed values, never the value sent, for example "security_protocol must be
 one of plaintext, ssl, sasl_plaintext or sasl_ssl". A stored configuration that fails these checks fails its tests
-and deliveries.
+and deliveries, and startup logs one warning for it, naming the integration's id and name and
+the reason.
 
 **Kafka messages.** Each message is the delivery body, keyed by the integration id, with no
 record header. An event's id is the body's top-level `event_id` (see
