@@ -1,0 +1,21 @@
+branch: fix/connection-points-leak-messaging-sdk-atm-instances
+changes:
+  added: []
+  changed: []
+  fixed:
+    - timestamp: '2026-12-03T00:00:00.000Z'
+      title: Stop leaking a messaging client on every failed mediator connect
+      description: >-
+        A messaging client keeps running background tasks until it is shut down, so dropping
+        one leaked its memory. A connection point whose mediator was gone, unreachable or
+        refusing it leaked one client per failed connect, and memory grew until the host
+        stalled. Out-of-band approval and the mediator trust ping also left their clients
+        running even when they succeeded. Clients are now shut down when the WebSocket cannot
+        be enabled, when a connection point listener stops, is replaced or is never registered
+        during start-up or reconnect, on every exit from out-of-band invitation and acceptance,
+        after out-of-band approval and trust ping, including a trust ping cancelled mid-flight,
+        and when a mediator compatibility probe times out or is cancelled. Reconnect behaviour and runtime
+        status reporting are unchanged.
+  removed: []
+  security: []
+  breaking: []

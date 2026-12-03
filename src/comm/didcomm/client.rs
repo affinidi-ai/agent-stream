@@ -254,9 +254,7 @@ impl DIDCommClient {
     /// runs background tasks that keep it alive after the client is dropped, so
     /// a client that is not handed on must be shut down on every return path.
     pub fn shutdown_guard(&self) -> ShutdownGuard {
-        ShutdownGuard {
-            atm: Some(self.atm.as_ref().clone()),
-        }
+        ShutdownGuard::new(&self.atm)
     }
 
     pub fn profile(&self) -> &Arc<ATMProfile> {
@@ -285,6 +283,10 @@ pub struct ShutdownGuard {
 }
 
 impl ShutdownGuard {
+    pub(crate) fn new(atm: &ATM) -> Self {
+        Self { atm: Some(atm.clone()) }
+    }
+
     pub async fn shutdown(mut self) {
         if let Some(atm) = self.atm.take() {
             atm.graceful_shutdown().await;
@@ -351,6 +353,20 @@ mod tests {
             .num_alive_tasks()
     }
 
+    async fn settled_alive_tasks() -> usize {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let before = alive_tasks();
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                if alive_tasks() == before {
+                    return before;
+                }
+            }
+        })
+        .await
+        .expect("task count did not settle")
+    }
+
     async fn alive_tasks_drop_below(limit: usize) -> bool {
         tokio::time::timeout(Duration::from_secs(10), async {
             while alive_tasks() >= limit {
@@ -364,7 +380,7 @@ mod tests {
     #[tokio::test]
     async fn shutting_a_guard_down_stops_the_client_background_tasks() {
         let client = client().await;
-        let running = alive_tasks();
+        let running = settled_alive_tasks().await;
         assert!(running > 0);
 
         client
@@ -378,7 +394,7 @@ mod tests {
     #[tokio::test]
     async fn dropping_a_guard_stops_the_client_background_tasks() {
         let client = client().await;
-        let running = alive_tasks();
+        let running = settled_alive_tasks().await;
         assert!(running > 0);
 
         drop(client.shutdown_guard());
@@ -389,7 +405,7 @@ mod tests {
     #[tokio::test]
     async fn a_disarmed_guard_leaves_the_client_running() {
         let client = client().await;
-        let running = alive_tasks();
+        let running = settled_alive_tasks().await;
 
         client
             .shutdown_guard()

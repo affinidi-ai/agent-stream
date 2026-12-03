@@ -1148,7 +1148,7 @@ impl ConnectionPointListenerManager {
                 tokio::spawn(async move {
                     if let Some(client) = atm_rx.recv().await {
                         if !delayed_fence.is_current() {
-                            handle_clone.abort();
+                            abort_unregistered_listener(&handle_clone, Some(client)).await;
                             return;
                         }
                         // Before registering, verify the connection point still exists
@@ -1164,7 +1164,7 @@ impl ConnectionPointListenerManager {
                                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                                     .mark_running(&cp_id_clone, lease);
                                 if !marked_running {
-                                    handle_clone.abort();
+                                    abort_unregistered_listener(&handle_clone, Some(client)).await;
                                     return;
                                 }
                                 // Connection point still exists, register the listener
@@ -1192,13 +1192,17 @@ impl ConnectionPointListenerManager {
                                 let mut listeners = listeners_clone.write().await;
                                 listeners.insert(cp_id_clone.clone(), listener_info);
                                 if !delayed_fence.is_current() {
-                                    if listeners
+                                    let stale = if listeners
                                         .get(&cp_id_clone)
                                         .is_some_and(|listener| listener.generation == lease.generation)
                                     {
-                                        listeners.remove(&cp_id_clone);
-                                    }
-                                    handle_clone.abort();
+                                        listeners.remove(&cp_id_clone)
+                                    } else {
+                                        None
+                                    };
+                                    drop(listeners);
+                                    abort_unregistered_listener(&handle_clone, stale.map(|listener| listener.client))
+                                        .await;
                                     return;
                                 }
                                 {
@@ -1222,7 +1226,7 @@ impl ConnectionPointListenerManager {
                                     "Connection point '{}' was deleted while establishing connection, not registering listener",
                                     cp_id_clone
                                 );
-                                handle_clone.abort();
+                                abort_unregistered_listener(&handle_clone, Some(client)).await;
                                 delayed_fence
                                     .lifecycle
                                     .lock()
@@ -1234,7 +1238,7 @@ impl ConnectionPointListenerManager {
                                     "Failed to verify connection point '{}' exists: {}, not registering listener",
                                     cp_id_clone, e
                                 );
-                                handle_clone.abort();
+                                abort_unregistered_listener(&handle_clone, Some(client)).await;
                                 delayed_fence
                                     .lifecycle
                                     .lock()
@@ -1261,7 +1265,7 @@ impl ConnectionPointListenerManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .mark_running(&cp_id, lease);
         if !marked_running {
-            abort_handle.abort();
+            abort_unregistered_listener(&abort_handle, Some(client)).await;
             return Err("Listener generation became stale before registration".to_string());
         }
 
@@ -1285,13 +1289,16 @@ impl ConnectionPointListenerManager {
         let mut listeners = self.listeners.write().await;
         listeners.insert(cp_id.clone(), listener_info);
         if !fence.is_current() {
-            if listeners
+            let stale = if listeners
                 .get(&cp_id)
                 .is_some_and(|listener| listener.generation == lease.generation)
             {
-                listeners.remove(&cp_id);
-            }
-            abort_handle.abort();
+                listeners.remove(&cp_id)
+            } else {
+                None
+            };
+            drop(listeners);
+            abort_unregistered_listener(&abort_handle, stale.map(|listener| listener.client)).await;
             return Err("Listener generation became stale during registration".to_string());
         }
         {
@@ -1858,6 +1865,7 @@ async fn run_websocket_listener<CS: super::ConnectionPointStore + 'static>(
                 }
             }
         };
+        let shutdown = client.shutdown_guard();
 
         fence.ensure_current()?;
         let acl_connection_point = match &cp_store {
@@ -1885,10 +1893,7 @@ async fn run_websocket_listener<CS: super::ConnectionPointStore + 'static>(
             );
             runtime.schedule_retry(now, &reconnect_policy);
             persist_cp_runtime_status(&cp_store, &connection_point.id, &runtime).await;
-            client
-                .atm()
-                .graceful_shutdown()
-                .await;
+            shutdown.shutdown().await;
             tokio::time::sleep(Duration::from_secs(
                 runtime
                     .current_backoff_seconds
@@ -1968,10 +1973,7 @@ async fn run_websocket_listener<CS: super::ConnectionPointStore + 'static>(
             Ok(()) => {
                 info!("Message loop for connection point '{}' ended cleanly; stopping listener", connection_point.name);
                 // Close the socket cleanly so it doesn't linger as a zombie.
-                client
-                    .atm()
-                    .graceful_shutdown()
-                    .await;
+                shutdown.shutdown().await;
                 return Ok(());
             }
             Err(e) => {
@@ -2030,10 +2032,7 @@ async fn run_websocket_listener<CS: super::ConnectionPointStore + 'static>(
                 // for the same DID makes the mediator terminate the pair in a
                 // `w.websocket.duplicate-channel` loop. Shutting down first
                 // guarantees only one socket exists for this DID at a time.
-                client
-                    .atm()
-                    .graceful_shutdown()
-                    .await;
+                shutdown.shutdown().await;
                 tokio::time::sleep(tokio::time::Duration::from_secs(backoff)).await;
             }
         }
@@ -2124,20 +2123,30 @@ async fn create_atm_instance(
         cache_config.as_ref(),
     )
     .await?;
+    let shutdown = client.shutdown_guard();
 
     info!("Adding profile to ATM with WebSocket enabled...");
-    if let Err(e) = client
+    client
         .enable_websocket()
-        .await
-    {
+        .await?;
+
+    shutdown.disarm();
+    Ok(client)
+}
+
+/// Abort a listener task that will not be registered and shut down the client
+/// it handed over, which no listener owns.
+async fn abort_unregistered_listener(
+    task: &tokio::task::AbortHandle,
+    client: Option<DIDCommClient>,
+) {
+    task.abort();
+    if let Some(client) = client {
         client
             .shutdown_guard()
             .shutdown()
             .await;
-        return Err(e);
     }
-
-    Ok(client)
 }
 
 /// Dispatch a single non-OOB message from a spawned task and respond if needed.

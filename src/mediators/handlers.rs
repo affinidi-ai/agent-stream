@@ -13,7 +13,7 @@ use super::types::{Mediator, MediatorResponse, MediatorStatus};
 // `DIDCommClient`, which owns the ATM/profile/TDK state and creates a fresh
 // ephemeral session profile per ping (tearing its websocket down afterwards) so
 // a reset mediator never wedges a stale cached socket.
-use crate::comm::didcomm::client::DIDCommClient;
+use crate::comm::didcomm::client::{DIDCommClient, ShutdownGuard};
 
 /// Request body for creating a mediator
 #[derive(Debug, Deserialize)]
@@ -757,6 +757,7 @@ async fn test_mediator_authentication(
     let atm = ATM::new(config, tdk_state.clone())
         .await
         .map_err(|e| format!("Failed to initialize ATM: {}", e))?;
+    let shutdown = ShutdownGuard::new(&atm);
 
     let compatibility_result = tokio::time::timeout(std::time::Duration::from_secs(10), async {
         let profile = ATMProfile::new(
@@ -767,8 +768,8 @@ async fn test_mediator_authentication(
         )
         .await
         .map_err(|error| format!("Failed to authenticate with mediator: {error:?}"))?;
-        let profile = Arc::new(profile);
-        atm.profile_enable_websocket(&profile)
+        let profile = atm
+            .profile_add(&profile, true)
             .await
             .map_err(|error| format!("Failed to establish mediator WebSocket: {error:?}"))?;
         profile
@@ -780,7 +781,7 @@ async fn test_mediator_authentication(
     .await
     .unwrap_or_else(|_| Err("Mediator authentication and WebSocket probe timed out".to_string()));
 
-    atm.graceful_shutdown().await;
+    shutdown.shutdown().await;
     compatibility_result.map_err(|error| {
         if error.contains("404") || error.contains("Not Found") {
             format!("Authentication endpoint not found: {mediator_url}/authenticate/challenge")
@@ -952,15 +953,13 @@ pub async fn trust_ping_mediator<S: MediatorStore>(
     )
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to build DIDComm client: {}", e)))?;
+    let shutdown = client.shutdown_guard();
 
     tracing::info!("🔵 [{request_id}] Sending trust ping...");
     let ping = client
         .trust_ping_mediator(&mediator.did, std::time::Duration::from_secs(5))
         .await;
-    client
-        .shutdown_guard()
-        .shutdown()
-        .await;
+    shutdown.shutdown().await;
     let ping = ping.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Trust ping failed: {}", e)))?;
 
     let total_elapsed = total_start.elapsed();
