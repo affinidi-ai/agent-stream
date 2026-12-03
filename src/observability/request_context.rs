@@ -19,6 +19,28 @@ use crate::source_auth::AuthenticatedIdentity;
 
 tokio::task_local! {
     static REQUEST_CONTEXT: RefCell<RequestContext>;
+    static REQUEST_TRACE: RequestTrace;
+}
+
+/// The trace the HTTP tracing middleware read from a request's headers, once
+/// for the exported span and the records alike, and the id of the
+/// `http.request` span it started, when OpenTelemetry tracing is on.
+#[derive(Debug, Clone)]
+pub struct RequestTrace {
+    pub inbound: trace_context::InboundTrace,
+    pub span_id: Option<String>,
+}
+
+/// Run `future` as the request whose trace is `trace`:
+/// [`RequestContext::for_request`] inside it takes the trace from here
+/// instead of reading the headers again.
+pub async fn with_request_trace<F: Future>(
+    trace: RequestTrace,
+    future: F,
+) -> F::Output {
+    REQUEST_TRACE
+        .scope(trace, future)
+        .await
 }
 
 /// Rate limit for the warning that a request's trace headers disagree, which
@@ -28,7 +50,8 @@ static DISAGREEMENT_WARNINGS: WarnThrottle = WarnThrottle::new();
 #[derive(Debug, Clone, Default)]
 pub struct RequestContext {
     pub trace_id: String,
-    /// The id of this request's own span, minted here: 16 lowercase
+    /// The id of this request's own span: the exported `http.request` span's
+    /// when OpenTelemetry tracing is on, otherwise minted here. 16 lowercase
     /// hexadecimal digits, not all zero. Empty outside a request.
     pub span_id: String,
     /// The span the request named as its parent, in a valid `traceparent`.
@@ -67,7 +90,9 @@ impl RequestContext {
         headers: &axum::http::HeaderMap,
         warnings: &WarnThrottle,
     ) -> Self {
-        let trace = trace_context::inbound_trace(headers);
+        let (trace, exported_span_id) = REQUEST_TRACE
+            .try_with(|traced| (traced.inbound.clone(), traced.span_id.clone()))
+            .unwrap_or_else(|_| (trace_context::inbound_trace(headers), None));
         if let Some(disagreement) = &trace.disagreement
             && let Some(requests) = warnings.record()
         {
@@ -83,7 +108,7 @@ impl RequestContext {
             .map(trace_context::is_sampled);
         let ctx = Self {
             trace_id: trace.trace_id,
-            span_id: trace_context::mint_span_id(),
+            span_id: exported_span_id.unwrap_or_else(trace_context::mint_span_id),
             parent_span_id: trace.parent_span_id,
             trace_source: trace.source,
             ..Default::default()

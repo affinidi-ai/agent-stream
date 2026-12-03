@@ -8,7 +8,13 @@ changes:
         continues that trace: its trace id becomes the request's `trace_id`, and its span is
         kept as the request's parent span. Versions `01` to `fe` are read forward-compatibly;
         version `ff`, upper-case digits and all-zero ids are invalid. An invalid header is
-        treated as absent and no part of it is recorded or logged.
+        treated as absent and no part of it is recorded or logged. The exported `http.request`
+        span now continues the same trace: it never did, since no trace context propagator was
+        installed, so it always started a trace of its own. It reads the headers once with the
+        request's records, so with `X-Gateway-Trace-Id` alone, or disagreeing with
+        `traceparent`, it carries the `X-Gateway-Trace-Id` trace, and with neither header it
+        carries the trace id the records name. With OpenTelemetry tracing on, a record's
+        `span_id` is the exported `http.request` span's id instead of an id minted apart.
     - timestamp: '2026-11-20T14:40:00.000Z'
       title: Prefer X-Gateway-Trace-Id when it disagrees with traceparent
       description: >-

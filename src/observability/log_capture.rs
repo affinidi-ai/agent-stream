@@ -42,6 +42,7 @@ pub(crate) async fn capture_exported_spans_of<T>(
     let exporter = CollectingSpanExporter::default();
     let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
         .with_simple_exporter(exporter.clone())
+        .with_id_generator(super::opentelemetry::RequestTraceIdGenerator::default())
         .build();
     let layer = super::opentelemetry::with_export_filters(
         super::build_trace_layer_boxed(&provider, "agent-stream"),

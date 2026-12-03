@@ -610,11 +610,55 @@ fn build_tracer_provider(
         .with_batch_exporter(exporter)
         .with_resource(resource)
         .with_sampler(sampler)
+        .with_id_generator(RequestTraceIdGenerator::default())
         .with_max_events_per_span(128)
         .with_max_attributes_per_span(128)
         .build();
 
     Ok(provider)
+}
+
+thread_local! {
+    /// The trace id a root span built on this thread takes, while
+    /// [`with_root_trace_id`] runs.
+    static ROOT_TRACE_ID: std::cell::Cell<Option<opentelemetry::TraceId>> = const { std::cell::Cell::new(None) };
+}
+
+/// Span and trace ids of new spans: random, except that a root span built
+/// inside [`with_root_trace_id`] takes the trace id given there, so a
+/// request's exported span carries the trace its records name.
+#[derive(Debug, Default)]
+pub struct RequestTraceIdGenerator {
+    random: opentelemetry_sdk::trace::RandomIdGenerator,
+}
+
+impl opentelemetry_sdk::trace::IdGenerator for RequestTraceIdGenerator {
+    fn new_trace_id(&self) -> opentelemetry::TraceId {
+        ROOT_TRACE_ID
+            .with(std::cell::Cell::get)
+            .unwrap_or_else(|| self.random.new_trace_id())
+    }
+
+    fn new_span_id(&self) -> opentelemetry::SpanId {
+        self.random.new_span_id()
+    }
+}
+
+/// `build()`'s output; a root span built during it, on this thread, takes
+/// `trace_id`.
+pub fn with_root_trace_id<T>(
+    trace_id: opentelemetry::TraceId,
+    build: impl FnOnce() -> T,
+) -> T {
+    /// Puts back the trace id that applied before, even if `build` panics.
+    struct Restore(Option<opentelemetry::TraceId>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ROOT_TRACE_ID.with(|cell| cell.set(self.0));
+        }
+    }
+    let _restore = Restore(ROOT_TRACE_ID.with(|cell| cell.replace(Some(trace_id))));
+    build()
 }
 
 // Note: Direct tracing-opentelemetry layer integration is not used due to

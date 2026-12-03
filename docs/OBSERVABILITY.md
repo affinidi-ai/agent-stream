@@ -404,8 +404,14 @@ carries the two validated trace ids and nothing else from the request. Any calle
 headers, so the warning is logged at most once every 10 seconds; its `requests` field counts
 the disagreeing requests it stands for, those held back since the last warning included.
 
-Agent Stream mints one span id for each request, 16 lowercase hexadecimal digits and never
-all zero, and keeps it on the request context beside the parent span.
+The exported `http.request` span of a traced Surface request reads the headers once, and the
+request context takes that reading, so both name one trace: the span is a child of the
+`traceparent`'s span when the request continues it, and otherwise a root span carrying the
+request's trace id. With OpenTelemetry tracing on, the request's span id is the exported
+`http.request` span's, so a record's `span_id` names a span the collector received; with
+tracing off, Agent Stream mints one span id for each request. Either way it is 16 lowercase
+hexadecimal digits, never all zero, kept on the request context beside the parent span. The
+`tracestate` header is not carried into the exported span.
 
 A trace id is always written as 32 lowercase hexadecimal digits without hyphens, the form
 Agent Gateway and Agent Watch use. The same id is written to the
