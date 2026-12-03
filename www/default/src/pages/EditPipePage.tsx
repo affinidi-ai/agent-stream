@@ -38,6 +38,7 @@ import {
   nodeLifecycleBadges,
   nodeLifecycleModels,
   removalAttentionText,
+  type VariantOverrides,
 } from '../utils/modelLifecycle';
 import {
   buildPipeVariantOverrides,
@@ -118,8 +119,16 @@ const EditPipePage: React.FC = () => {
   // active variant's resolved snapshot. After a save-triggered reload the
   // previously active variant is preserved; on first load there is nothing
   // to preserve and it falls back to the default variant (or base).
+  const [savedVariantOverrides, setSavedVariantOverrides] = React.useState<
+    Array<VariantOverrides | undefined>
+  >([]);
   const handlePipeLoaded = React.useCallback(
     (pipe: Parameters<typeof parsePipeVariants>[0], mapped: typeof formData) => {
+      const wireVariants = (pipe as { variants?: Array<{ overrides?: VariantOverrides }> })
+        .variants;
+      setSavedVariantOverrides(
+        Array.isArray(wireVariants) ? wireVariants.map(variant => variant.overrides) : []
+      );
       const { variantForms, defaultVariantId } = parsePipeVariants(pipe, mapped, llmProviders);
       const { activeForm } = snapshots.hydrate(mapped, variantForms, defaultVariantId, {
         preserveActiveId: activeVariantIdRef.current,
@@ -617,13 +626,15 @@ const EditPipePage: React.FC = () => {
     const index = snapshots.variants.findIndex(v => v.id === snapshots.activeVariantId);
     return index >= 0 ? index : null;
   }, [snapshots.variants, snapshots.activeVariantId]);
+  const activeVariantOverrides =
+    activeVariantIndex === null ? undefined : savedVariantOverrides[activeVariantIndex];
   const modelLifecycleBadges = React.useMemo(
-    () => nodeLifecycleBadges(lifecycle.references, activeVariantIndex),
-    [lifecycle.references, activeVariantIndex]
+    () => nodeLifecycleBadges(lifecycle.references, activeVariantIndex, activeVariantOverrides),
+    [lifecycle.references, activeVariantIndex, activeVariantOverrides]
   );
   const modelLifecycleModels = React.useMemo(
-    () => nodeLifecycleModels(lifecycle.references, activeVariantIndex),
-    [lifecycle.references, activeVariantIndex]
+    () => nodeLifecycleModels(lifecycle.references, activeVariantIndex, activeVariantOverrides),
+    [lifecycle.references, activeVariantIndex, activeVariantOverrides]
   );
   const modelLifecycleAttention = React.useMemo(() => {
     const llm = modelLifecycleModels['pipe-upstream'];

@@ -220,19 +220,66 @@ export function modelRefTarget(path: string): ModelRefTarget | null {
   return nodeId ? { variantIndex, nodeId } : null;
 }
 
-/** Badge text per builder node for the references set on one Variant (`null` = base). */
+/** The saved overrides of a Variant that decide which base configuration it keeps. */
+export interface VariantOverrides {
+  complete?: boolean;
+  pipe_type?: unknown;
+  prompt_guard?: unknown;
+  judge?: unknown;
+  jury?: unknown;
+  cache?: unknown;
+}
+
+const VARIANT_REPLACED_FIELDS = ['prompt_guard', 'judge', 'jury', 'cache'] as const;
+
+/**
+ * Whether a Variant with `overrides` still uses the base configuration at
+ * `path`, as the backend resolves it: `pipe_type` is inherited unless the
+ * Variant sets one, the guards and cache unless the Variant sets them or is a
+ * complete snapshot, and every other block is never overridden.
+ */
+export function variantKeepsBase(path: string, overrides: VariantOverrides | undefined): boolean {
+  if (!overrides) return true;
+  const field = path.split('/')[1];
+  if (field === 'pipe_type') return overrides.pipe_type == null;
+  const replaced = VARIANT_REPLACED_FIELDS.find(name => name === field);
+  return replaced ? !overrides.complete && overrides[replaced] == null : true;
+}
+
+/**
+ * The references used on one Variant (`null` = base), by builder node: its own,
+ * and for a Variant the base ones it keeps. Surface settings are left out.
+ */
+function referencesByNode(
+  references: LifecycleReference[],
+  variantIndex: number | null,
+  overrides: VariantOverrides | undefined
+): Array<{ nodeId: string; reference: LifecycleReference }> {
+  return references.flatMap(reference => {
+    const target = modelRefTarget(reference.path);
+    if (!target || target.nodeId === '__surface__') return [];
+    const used =
+      target.variantIndex === variantIndex ||
+      (variantIndex !== null &&
+        target.variantIndex === null &&
+        variantKeepsBase(reference.path, overrides));
+    return used ? [{ nodeId: target.nodeId, reference }] : [];
+  });
+}
+
+/**
+ * Badge text per builder node for the references used on one Variant
+ * (`null` = base), given that Variant's saved `overrides`.
+ */
 export function nodeLifecycleBadges(
   references: LifecycleReference[],
   variantIndex: number | null,
+  overrides?: VariantOverrides,
   now: number = Date.now()
 ): Record<string, string> {
   const byNode: Record<string, LifecycleReference[]> = {};
-  for (const reference of references) {
-    const target = modelRefTarget(reference.path);
-    if (!target || target.variantIndex !== variantIndex || target.nodeId === '__surface__') {
-      continue;
-    }
-    (byNode[target.nodeId] ??= []).push(reference);
+  for (const { nodeId, reference } of referencesByNode(references, variantIndex, overrides)) {
+    (byNode[nodeId] ??= []).push(reference);
   }
   return Object.fromEntries(
     Object.entries(byNode).map(([nodeId, refs]) => [nodeId, lifecycleBadgeText(refs, now)])
@@ -244,20 +291,20 @@ export interface NodeLifecycleModel extends ModelLifecycleFields {
   model: string;
 }
 
-/** Per builder node on one Variant (`null` = base), the reference removed earliest. */
+/**
+ * Per builder node used on one Variant (`null` = base), given that Variant's
+ * saved `overrides`, the reference removed earliest.
+ */
 export function nodeLifecycleModels(
   references: LifecycleReference[],
-  variantIndex: number | null
+  variantIndex: number | null,
+  overrides?: VariantOverrides
 ): Record<string, NodeLifecycleModel> {
   const byNode: Record<string, NodeLifecycleModel> = {};
-  for (const reference of references) {
-    const target = modelRefTarget(reference.path);
-    if (!target || target.variantIndex !== variantIndex || target.nodeId === '__surface__') {
-      continue;
-    }
-    const current = byNode[target.nodeId];
+  for (const { nodeId, reference } of referencesByNode(references, variantIndex, overrides)) {
+    const current = byNode[nodeId];
     if (current && timeOf(current.retires_at) <= timeOf(reference.retires_at)) continue;
-    byNode[target.nodeId] = {
+    byNode[nodeId] = {
       model: reference.model,
       status: reference.status,
       retires_at: reference.retires_at,
