@@ -437,6 +437,38 @@ function getFallbackRuntimeVariables(): RuntimeVariablesResponse {
             category: 'pipe',
           },
           {
+            name: 'TRACE_ID',
+            label: 'Trace ID',
+            description:
+              'Trace id of the request, 32 lowercase hexadecimal digits; sent with pipe.executed and pipe.error',
+            example: '$TRACE_ID',
+            category: 'pipe',
+          },
+          {
+            name: 'SPAN_ID',
+            label: 'Span ID',
+            description:
+              'Span of the request, 16 lowercase hexadecimal digits; sent with pipe.executed and pipe.error, absent outside a request',
+            example: '$SPAN_ID',
+            category: 'pipe',
+          },
+          {
+            name: 'PARENT_SPAN_ID',
+            label: 'Parent Span ID',
+            description:
+              "The caller's span named in the request's traceparent; absent when the request named none",
+            example: '$PARENT_SPAN_ID',
+            category: 'pipe',
+          },
+          {
+            name: 'TRACE_SOURCE',
+            label: 'Trace Source',
+            description:
+              "Where the trace id came from: header (the caller's traceparent or X-Gateway-Trace-Id) or minted",
+            example: '$TRACE_SOURCE',
+            category: 'pipe',
+          },
+          {
             name: 'EVENT_TYPE',
             label: 'Event Type',
             description: 'Type of pipe event',

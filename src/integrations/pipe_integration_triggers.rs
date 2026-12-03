@@ -1647,6 +1647,34 @@ mod error_and_attribution_tests {
         }
     }
 
+    #[test]
+    fn a_surface_template_may_use_every_trace_value_a_pipe_event_fills() {
+        let span = crate::observability::request_context::RequestSpan {
+            span_id: Some("b7ad6b7169203331".to_string()),
+            parent_span_id: Some("00f067aa0ba902b7".to_string()),
+            trace_source: Some(crate::observability::trace_context::TraceSource::Header),
+        };
+        let mut values = HashMap::new();
+        insert_trace_values(&mut values, Some("4bf92f3577b34da6a3ce929d0e0e4736"), &span);
+        let mut filled: Vec<&str> = values
+            .keys()
+            .map(String::as_str)
+            .collect();
+        filled.sort_unstable();
+        assert_eq!(filled, ["PARENT_SPAN_ID", "SPAN_ID", "TRACE_ID", "TRACE_SOURCE"]);
+
+        let template = filled
+            .iter()
+            .map(|name| format!("${{{name}}}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(
+            crate::integrations::runtime_variables::validate_template_variables(&template, "pipe"),
+            Vec::<String>::new(),
+            "a Surface template naming {template} is refused on save"
+        );
+    }
+
     #[tokio::test]
     async fn a_pipe_error_carries_the_request_span_ids() {
         use crate::observability::request_context::{RequestContext, scope};
