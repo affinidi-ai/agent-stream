@@ -872,12 +872,13 @@ impl StreamMeter {
 /// Accumulates the assistant completion text from the OpenAI-shaped SSE lines a
 /// stream forwards to the client, so a streamed interaction can be recorded with
 /// the same fidelity as a buffered one. Off (zero-cost) unless `enabled`. Handles
-/// partial lines split across network chunks via an internal line buffer, and
-/// skips role/finish/`[DONE]` chunks that carry no `content`.
+/// partial lines split across network chunks, a multi-byte character included,
+/// via an internal byte buffer, and skips role/finish/`[DONE]` chunks that carry
+/// no `content`.
 #[derive(Default)]
 struct CompletionAccumulator {
     enabled: bool,
-    pending: String,
+    pending: Vec<u8>,
     text: String,
     /// Whether the upstream's terminal frame went past — a `finish_reason` or
     /// the `[DONE]` sentinel.
@@ -895,21 +896,31 @@ impl CompletionAccumulator {
         Self { enabled, ..Default::default() }
     }
 
-    /// Feed a slice of outgoing SSE text (one or more `data:` lines, possibly
-    /// ending mid-line). Appends any `choices[0].delta.content` to the buffer.
+    /// Feed a slice of outgoing SSE bytes (one or more `data:` lines, possibly
+    /// ending mid-line or mid-character). Appends any
+    /// `choices[0].delta.content` to the buffer.
     fn feed(
         &mut self,
-        chunk: &str,
+        chunk: impl AsRef<[u8]>,
     ) {
         if !self.enabled {
             return;
         }
-        self.pending.push_str(chunk);
-        while let Some(idx) = self.pending.find('\n') {
-            let line = self.pending[..idx]
-                .trim_end_matches('\r')
-                .to_string();
-            self.pending.drain(..=idx);
+        self.pending
+            .extend_from_slice(chunk.as_ref());
+        while let Some(idx) = self
+            .pending
+            .iter()
+            .position(|byte| *byte == b'\n')
+        {
+            let raw: Vec<u8> = self
+                .pending
+                .drain(..=idx)
+                .collect();
+            let Ok(line) = std::str::from_utf8(&raw) else {
+                continue;
+            };
+            let line = line.trim_end_matches(['\n', '\r']);
             let Some(payload) = line.strip_prefix("data:") else {
                 continue;
             };
@@ -992,8 +1003,8 @@ async fn forward_sse(
     match rehydrator.as_mut() {
         Some(rh) => {
             let out = rh.feed(&raw);
-            if capture && let Ok(text) = std::str::from_utf8(&out) {
-                completion.feed(text);
+            if capture {
+                completion.feed(&out);
             }
             if out.is_empty() {
                 return false;
@@ -1003,8 +1014,8 @@ async fn forward_sse(
                 .is_err()
         }
         None => {
-            if capture && let Ok(text) = std::str::from_utf8(&raw) {
-                completion.feed(text);
+            if capture {
+                completion.feed(&raw);
             }
             tx.send(Ok(raw))
                 .await
@@ -1028,8 +1039,8 @@ async fn flush_sse(
     if tail.is_empty() {
         return 0;
     }
-    if capture && let Ok(text) = std::str::from_utf8(&tail) {
-        completion.feed(text);
+    if capture {
+        completion.feed(&tail);
     }
     let bytes = tail.len() as u64;
     let _ = tx
@@ -2555,6 +2566,17 @@ mod tests {
         }
         assert!(completion.saw_finish(), "message_stop ends the answer");
         assert_eq!(completion.finish().as_deref(), Some("hello there"));
+    }
+
+    #[test]
+    fn a_character_split_across_chunks_stays_in_the_completion() {
+        let sse = anthropic_sse_of(&anthropic_events("héllo ✓"));
+        let mut completion = CompletionAccumulator::new(true);
+        for byte in sse.as_bytes() {
+            completion.feed([*byte]);
+        }
+        assert!(completion.saw_finish());
+        assert_eq!(completion.finish().as_deref(), Some("héllo ✓"));
     }
 
     #[test]

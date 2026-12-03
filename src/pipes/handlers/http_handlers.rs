@@ -160,7 +160,8 @@ struct UpstreamVerbatim;
 /// token count, or a refusal. A refusal of the call's credentials gets a
 /// generic Anthropic error in place of the provider's body, which can echo
 /// part of the key; every other answer keeps its status, content type,
-/// `retry-after` and body.
+/// `retry-after` and body. An answer whose body cannot be read is a 502
+/// `api_error`, never the upstream's status with an empty body.
 async fn relay_passthrough_response(
     response: reqwest::Response,
     sent_caller_credential: bool,
@@ -175,10 +176,24 @@ async fn relay_passthrough_response(
     };
     let content_type = header(reqwest::header::CONTENT_TYPE);
     let retry_after = header(reqwest::header::RETRY_AFTER);
-    let body = response
-        .bytes()
-        .await
-        .unwrap_or_default();
+    let body = match response.bytes().await {
+        Ok(body) => body,
+        Err(e) => {
+            error!(upstream_status = %upstream_status, reason = %e, "Failed to read an Anthropic pass-through upstream's answer");
+            let mut failed = (
+                StatusCode::BAD_GATEWAY,
+                Json(crate::pipes::ingress::anthropic_error_body(
+                    StatusCode::BAD_GATEWAY.as_u16(),
+                    "Failed to read the upstream response",
+                )),
+            )
+                .into_response();
+            failed
+                .extensions_mut()
+                .insert(UpstreamVerbatim);
+            return failed;
+        }
+    };
 
     let mut relayed = if !upstream_status.is_success()
         && crate::pipes::executor::refuses_credentials(upstream_status, &String::from_utf8_lossy(&body))
@@ -2078,6 +2093,16 @@ async fn handle_chat_completions_inner(
         } else {
             crate::pipes::ingress::IngressSchema::OpenAiChat
         };
+    // An IDE Surface with Anthropic pass-through sends an Anthropic Messages
+    // request to its member as the caller wrote it (see
+    // `crate::pipes::anthropic_passthrough`). A token count is such a request
+    // too, so the Surface's accepted formats admit it as Anthropic Messages.
+    let passthrough_endpoint = crate::pipes::anthropic_passthrough::endpoint_for(&_pipe, &path_suffix);
+    let ingress_skin = if passthrough_endpoint.is_some() {
+        crate::pipes::ingress::IngressSchema::AnthropicMessages
+    } else {
+        ingress_skin
+    };
 
     // The client's dialect was negotiated from the path. Reject it (as if the
     // route did not exist for that format) unless the surface accepts it, then
@@ -2101,17 +2126,10 @@ async fn handle_chat_completions_inner(
         )
             .into_response();
     }
-    // An IDE Surface with Anthropic pass-through sends an Anthropic Messages
-    // request to its member as the caller wrote it (see
-    // `crate::pipes::anthropic_passthrough`). The caller's body is kept for the
-    // upstream; every gate below reads the normalized form, as on any request.
-    let mut passthrough_body = match &_pipe.pipe_type {
-        crate::pipes::PipeType::IDECatalog { config } if config.anthropic_passthrough_enabled() => {
-            crate::pipes::anthropic_passthrough::PassthroughEndpoint::of_path(&path_suffix)
-                .map(|endpoint| (endpoint, payload.clone()))
-        }
-        _ => None,
-    };
+    // A pass-through request's body is kept for the upstream. The member's
+    // Router reads it, since it is what the upstream receives; every other
+    // gate below reads the normalized form, as on any request.
+    let mut passthrough_body = passthrough_endpoint.map(|endpoint| (endpoint, payload.clone()));
     let mut payload = normalize_ingress_request(ingress_skin, payload);
     // Governor: clamp the caller's requested reasoning budget to the surface
     // ceiling before the request enters the pipeline, so budget- and
@@ -2550,7 +2568,10 @@ async fn handle_chat_completions_inner(
     // (swapped into the resolved config after variant resolution). The chosen
     // alias drives variant resolution, executor caching, policy/cache scope, and
     // telemetry attribution uniformly.
-    let route_decision = resolve_route_decision(&_pipe, variant_alias, &headers, &payload);
+    let routed_body = passthrough_body
+        .as_ref()
+        .map_or(&payload, |(_, body)| body);
+    let route_decision = resolve_route_decision(&_pipe, variant_alias, &headers, routed_body);
     let inline_route_target = route_decision.inline_target;
     let variant_alias = route_decision.alias;
 
@@ -2832,13 +2853,27 @@ async fn handle_chat_completions_inner(
     // cap is already exhausted. The decision is surface-type agnostic: it only
     // needs the inbound request and the caller identity. The returned context
     // is used to record this execution's spend against those teams below.
-    let team_ctx = match crate::teams::team_pre_check(
+    //
+    // The caller's model allow-list is checked against the model the body
+    // names, or, on a request an IDE Surface dispatched (whose `model` was
+    // removed for the member's provider to supply), the model that provider
+    // runs, which is the model discovery lists.
+    let gated_model: Option<String> = if front_door_attribution.is_some() {
+        llm_model_of(&resolved_pipe.pipe_type).map(|(model, _)| model)
+    } else {
+        payload
+            .get("model")
+            .and_then(|m| m.as_str())
+            .map(str::to_string)
+    };
+    let team_ctx = match crate::teams::team_pre_check_for_model(
         resolved_pipe
             .team_attribution
             .as_ref(),
         &headers,
         caller_identity.as_ref(),
         &payload,
+        gated_model.as_deref(),
     )
     .await
     {
@@ -2916,18 +2951,9 @@ async fn handle_chat_completions_inner(
     // Skipped) but authenticated the caller, still enforce the caller member's
     // model allow-list ("virtual key" scope) resolved from the source-auth
     // identity. With attribution active, `team_pre_check` already applied it.
-    if team_ctx.is_none()
-        && !crate::teams::model_scope_allows(
-            caller_identity.as_ref(),
-            payload
-                .get("model")
-                .and_then(|m| m.as_str()),
-        )
-        .await
-    {
-        let requested = payload
-            .get("model")
-            .and_then(|m| m.as_str())
+    if team_ctx.is_none() && !crate::teams::model_scope_allows(caller_identity.as_ref(), gated_model.as_deref()).await {
+        let requested = gated_model
+            .as_deref()
             .unwrap_or("");
         warn!(pipe_id = %pipe_id, model = requested, "Model not permitted for caller — 403");
         return (
@@ -4670,7 +4696,15 @@ async fn stream_chat_completion(
 ) -> Response {
     let stream_task_id = format!("pipe-{}", pipe_id);
     let front_door_fail = front_door.clone();
+    // A pass-through token count is not a model call: it costs nothing, and is
+    // neither metered nor recorded, whatever its outcome.
+    let counts_tokens = passthrough
+        .as_ref()
+        .is_some_and(|call| call.endpoint == crate::pipes::anthropic_passthrough::PassthroughEndpoint::CountTokens);
     let record_failure = || {
+        if counts_tokens {
+            return;
+        }
         // Feed a failure signal so the surface's error-rate alert can fire.
         if resolved_pipe.usage_alerts_enabled
             && let Some(alerts) = resolved_pipe
@@ -4738,7 +4772,8 @@ async fn stream_chat_completion(
     // (prompt) before `payload` is moved into the executor; `include_streaming`
     // gates whether streamed calls are recorded and drives SSE completion
     // reassembly for full fidelity.
-    let governance_stream_active = crate::governance::is_ready()
+    let governance_stream_active = !counts_tokens
+        && crate::governance::is_ready()
         && resolved_pipe
             .governance_recording
             .as_ref()
@@ -5096,9 +5131,12 @@ async fn stream_chat_completion(
     };
 
     // A pass-through answer that is not a model's answer goes back as the
-    // upstream wrote it and is not metered: a refusal, recorded as a failed
-    // request, or a token count, which costs nothing.
-    if let Some(call) = &passthrough {
+    // upstream wrote it and is not metered: a token count, which costs nothing
+    // and is not recorded, or a refusal, recorded as a failed request.
+    if passthrough.is_some() {
+        if counts_tokens {
+            return relay_passthrough_response(upstream.response, upstream.sent_caller_credential).await;
+        }
         let status = upstream.response.status();
         if !status.is_success() {
             warn!("[PIPE:{}] Anthropic pass-through upstream answered HTTP {}", pipe_id, status);
@@ -5116,9 +5154,6 @@ async fn stream_chat_completion(
                 },
                 governance_sink.clone(),
             );
-            return relay_passthrough_response(upstream.response, upstream.sent_caller_credential).await;
-        }
-        if call.endpoint == crate::pipes::anthropic_passthrough::PassthroughEndpoint::CountTokens {
             return relay_passthrough_response(upstream.response, upstream.sent_caller_credential).await;
         }
     }

@@ -147,21 +147,27 @@ pub(crate) fn anthropic_message_body(
 }
 
 /// Send an Anthropic Messages request for `model` to the IDE Surface's
-/// `/v1/messages`, with `anthropic-version` and [`ANTHROPIC_BETA`].
+/// `/v1/messages`, with `anthropic-version` and [`ANTHROPIC_BETA`], and the
+/// top-level body `field` with its value when given.
 pub(crate) async fn send_anthropic_message(
     world: &mut SurfaceWorld,
     surface_name: &str,
     model: &str,
     stream: bool,
+    field: Option<(&str, &str)>,
 ) {
     let route = route_for_surface(world, surface_name);
     let path = format!("{}/v1/messages", route.trim_end_matches('/'));
+    let mut body = anthropic_message_body(model, stream);
+    if let Some((name, value)) = field {
+        body[name] = json!(value);
+    }
     world.caller_response = Some(
         world
             .admin_client()
             .post_caller_json_with_headers(
                 &path,
-                anthropic_message_body(model, stream),
+                body,
                 [("anthropic-version", "2023-06-01"), ("anthropic-beta", ANTHROPIC_BETA)],
             )
             .await,

@@ -188,7 +188,10 @@ See [POLICY.md](POLICY.md).
 | 400 | `passthrough_not_supported` | An Anthropic pass-through request reached a member that cannot take one; see [Anthropic pass-through](#anthropic-pass-through) |
 
 After dispatch, refusals are the member LLM Surface's own; see
-[ARCHITECTURE.md](../ARCHITECTURE.md#front-door-and-gates).
+[ARCHITECTURE.md](../ARCHITECTURE.md#front-door-and-gates). Its team gate and the
+standalone model scope check the caller's model allow-list against the model the member
+runs, as discovery does, so a model discovery hides for that reason is refused with
+`403 model_not_allowed`.
 
 ### Credentials on a dispatched request
 
@@ -231,11 +234,12 @@ is sent to its member as the caller wrote it
 
 | Path on the IDE Surface | What happens |
 | --- | --- |
-| `{route}/v1/messages` | The body goes upstream unchanged, apart from `model`, which becomes the member's model. `anthropic-version` and `anthropic-beta` are sent as the caller sent them, in place of the provider's own. The answer, streamed or not, comes back unchanged, metered from Anthropic's own `usage`. |
-| `{route}/v1/messages/count_tokens` | Sent to the upstream's `count_tokens` endpoint and answered unchanged. A count costs nothing, so it is not metered or recorded. |
+| `{route}/v1/messages` | The body goes upstream unchanged, apart from `model`, which becomes the member's model, and a body `api_key`, which is removed. `anthropic-version` and `anthropic-beta` are sent as the caller sent them, in place of the provider's own. The answer, streamed or not, comes back unchanged, metered from Anthropic's own `usage`. |
+| `{route}/v1/messages/count_tokens` | Sent to the upstream's `count_tokens` endpoint and answered unchanged. A count costs nothing, so it is not metered or recorded, whether it succeeds or fails. |
 
-A query string such as `?beta=true` is ignored. OpenAI Chat and Responses requests on the
-same IDE Surface are converted as before.
+A query string such as `?beta=true` is ignored. Both paths are Anthropic Messages requests,
+so the IDE Surface's accepted client API formats must include Anthropic Messages. OpenAI
+Chat and Responses requests on the same IDE Surface are converted as before.
 
 The member's upstream must take the Anthropic Messages format: an `anthropic` provider, or
 an OpenAI-compatible provider with `api_schema: "anthropic"`, whose base URL gets the
@@ -245,8 +249,11 @@ caller's path.
 
 Every gate up to the content stages runs as for any dispatched request: the IDE front door,
 then the member's Router and Variant stage, inbound policy, team gate, model allow-list and
-Surface usage limits. Before the call the executor checks the circuit breaker, the rate
-limit, the platform-key budget and metering, and the shared-credential rules. The answer
+Surface usage limits. The Router reads the body as the caller wrote it, since that is what
+the upstream receives; the other gates read its converted form. Before the call the executor checks the circuit breaker, the rate
+limit, the platform-key budget and metering, and the shared-credential rules. A streamed
+call is bounded only while it connects; a buffered call and a token count end at the
+member's `request_timeout_seconds`, like any buffered call. The answer
 is recorded like a streamed call on the member and mirrored onto the IDE Surface: usage,
 cost, Governance Records (with the text of the answer), `pipe.executed`, usage alerts and
 drift.
@@ -258,12 +265,15 @@ Prompt Guard rules, a Judge, a Jury, a Decider, an Expert Witness, the response 
 server tools, or forwards the caller's token (`forward_caller_token`), cannot take
 pass-through. Saving the IDE Surface refuses such a member (base or the Variant it names).
 A request that still reaches one, after a later edit or through a Variant or routing rule,
-is refused with 400 `passthrough_not_supported`.
+is refused with 400 `passthrough_not_supported`. On `/v1/messages` the refusal is an
+Anthropic `invalid_request_error`, whose envelope has no code; its message says the model
+cannot be served as an Anthropic pass-through.
 
 ### Answers and errors
 
 A refusal from the upstream comes back with its status, body and `retry-after`,
-unconverted, and is recorded as a failed request. A refusal of the credentials sent (see
+unconverted, and is recorded as a failed request. An answer whose body cannot be read is a
+502 `api_error`. A refusal of the credentials sent (see
 [PROVIDERS_AND_CREDENTIALS.md](PROVIDERS_AND_CREDENTIALS.md#a-refused-caller-key-is-final))
 gets a generic Anthropic error in place of the provider's body, which can echo part of a
 key. The circuit breaker counts a server error or a 429 as a failure; any other refusal is

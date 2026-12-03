@@ -2569,9 +2569,15 @@ impl PipeExecutor {
     /// metering checks and the shared-credential check, as a streamed call
     /// does. No content stage runs: a member that configures one is refused
     /// before this is called. The body is sent unchanged apart from `model`,
-    /// which the surface's provider supplies when the body names none, and a
-    /// `service_tier` that only raises a platform-key call's cost.
+    /// which the surface's provider supplies when the body names none, a
+    /// `service_tier` that only raises a platform-key call's cost, and a
+    /// caller-supplied `api_key`, which the Messages API does not take and
+    /// which must never reach an upstream the caller's key is not offered to.
     /// `client_headers` replace the provider's own headers of the same name.
+    ///
+    /// A streamed Messages call uses the streaming client, which bounds only
+    /// the connection; a buffered call and a token count are bounded by the
+    /// surface's `request_timeout_seconds`, as any buffered call is.
     ///
     /// The upstream's response is returned whatever its status, for the caller
     /// to relay; a server error or a 429 counts against the circuit breaker,
@@ -2607,6 +2613,7 @@ impl PipeExecutor {
             return Err(PipeError::RequestFailed("Only LLM pipes support Anthropic pass-through".to_string()));
         };
         let provider = provider.as_ref();
+        strip_caller_body_key(&mut request_body);
         if request_body
             .get("model")
             .is_none()
@@ -2664,8 +2671,17 @@ impl PipeExecutor {
             model_profile(provider, &model).reasoning,
         );
 
-        let mut request = self
-            .streaming_client
+        let streamed = endpoint == crate::pipes::anthropic_passthrough::PassthroughEndpoint::Messages
+            && request_body
+                .get("stream")
+                .and_then(Value::as_bool)
+                == Some(true);
+        let client = if streamed {
+            &self.streaming_client
+        } else {
+            &self.client
+        };
+        let mut request = client
             .post(&request_url)
             .header("Content-Type", "application/json")
             .body(request_json);
@@ -10149,6 +10165,62 @@ mod tests {
                 .await;
             assert!(matches!(second, Err(PipeError::CircuitBreakerOpen(_))), "a server error opens the breaker");
             assert_eq!(failing.requests(), 1);
+        }
+
+        #[tokio::test]
+        async fn a_pass_through_call_never_sends_a_body_api_key() {
+            use crate::pipes::anthropic_passthrough::PassthroughEndpoint;
+            let base = CaptureUpstream::replying(vec![json!({ "input_tokens": 1 })]).await;
+            let target = CaptureUpstream::replying(vec![json!({ "input_tokens": 1 })]).await;
+            let _allowed = allow_passthrough(&[&base, &target]);
+            let mut body = anthropic_body();
+            body["stream"] = json!(false);
+            body["api_key"] = json!("sk-caller-body-key");
+
+            pass_through(&anthropic_surface(&origin(&base)), body.clone(), PassthroughEndpoint::Messages)
+                .await
+                .expect("the surface's own upstream answers");
+            PipeExecutor::for_target(&anthropic_surface(&origin(&target)), Some(store()))
+                .execute_anthropic_passthrough(
+                    body,
+                    PassthroughEndpoint::Messages,
+                    CallerCredentials::default(),
+                    &anthropic_headers(),
+                )
+                .await
+                .expect("a routed target answers");
+
+            assert_eq!(base.bodies_naming("api_key"), 0, "the surface's own upstream gets no body key");
+            assert_eq!(target.bodies_naming("api_key"), 0, "a routed target gets no body key");
+            assert_eq!(base.bodies()[0]["context_management"], anthropic_body()["context_management"]);
+        }
+
+        #[tokio::test]
+        async fn a_buffered_pass_through_call_is_bounded_by_the_request_timeout() {
+            use crate::pipes::anthropic_passthrough::PassthroughEndpoint;
+            let stalled = CaptureUpstream::stalling().await;
+            let _allowed = allow_passthrough(&[&stalled]);
+            let mut config = anthropic_surface(&origin(&stalled));
+            config.request_timeout_seconds = 1;
+            let mut buffered = anthropic_body();
+            buffered["stream"] = json!(false);
+            let count = json!({ "messages": [{ "role": "user", "content": "hello" }] });
+
+            for (body, endpoint) in
+                [(buffered, PassthroughEndpoint::Messages), (count, PassthroughEndpoint::CountTokens)]
+            {
+                let outcome = tokio::time::timeout(StdDuration::from_secs(10), pass_through(&config, body, endpoint))
+                    .await
+                    .expect("the call ends at the surface's request timeout");
+                assert!(matches!(outcome, Err(PipeError::RequestFailed(_))), "{endpoint:?}: {:?}", outcome.err());
+            }
+
+            let streamed = tokio::time::timeout(
+                StdDuration::from_secs(3),
+                pass_through(&config, anthropic_body(), PassthroughEndpoint::Messages),
+            )
+            .await;
+            assert!(streamed.is_err(), "a streamed call is not cut at the buffered request timeout");
         }
 
         #[tokio::test]

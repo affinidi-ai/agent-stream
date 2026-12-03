@@ -58,6 +58,21 @@ impl PassthroughEndpoint {
     }
 }
 
+/// The endpoint a request to `surface` at `path` is passed through to: one
+/// that [`PassthroughEndpoint::of_path`] names, on an IDE Surface with
+/// pass-through on. `None` for every other request, which is converted.
+pub fn endpoint_for(
+    surface: &PipeConfig,
+    path: &str,
+) -> Option<PassthroughEndpoint> {
+    match &surface.pipe_type {
+        crate::pipes::PipeType::IDECatalog { config } if config.anthropic_passthrough_enabled() => {
+            PassthroughEndpoint::of_path(path)
+        }
+        _ => None,
+    }
+}
+
 /// What a pass-through request sends upstream besides its body: the endpoint
 /// it names and the caller's [`FORWARDED_HEADERS`].
 #[derive(Debug, Clone)]
@@ -238,6 +253,30 @@ mod tests {
         for (path, expected) in cases {
             assert_eq!(PassthroughEndpoint::of_path(path), expected, "{path}");
         }
+    }
+
+    fn ide_surface(passthrough: bool) -> PipeConfig {
+        let config = serde_json::from_value(serde_json::json!({
+            "members": [],
+            "anthropic_passthrough": { "enabled": passthrough }
+        }))
+        .expect("an IDE Catalogue config");
+        PipeConfig::new("ide".to_string(), "IDE".to_string(), crate::pipes::PipeType::IDECatalog { config })
+    }
+
+    #[test]
+    fn only_an_ide_surface_with_pass_through_on_passes_a_messages_path_through() {
+        let on = ide_surface(true);
+        assert_eq!(endpoint_for(&on, "/v1/messages"), Some(PassthroughEndpoint::Messages));
+        assert_eq!(
+            endpoint_for(&on, "/v1/messages/count_tokens"),
+            Some(PassthroughEndpoint::CountTokens),
+            "a token count is passed through, and so admitted as Anthropic Messages"
+        );
+        assert_eq!(endpoint_for(&on, "/v1/chat/completions"), None);
+
+        assert_eq!(endpoint_for(&ide_surface(false), "/v1/messages/count_tokens"), None);
+        assert_eq!(endpoint_for(&anthropic_member(), "/v1/messages"), None, "an LLM Surface converts");
     }
 
     #[test]

@@ -56,6 +56,7 @@ pub(crate) async fn create_member(
     requests_per_minute: Option<u32>,
     monthly_token_cap: Option<u64>,
     monthly_budget_usd: Option<f64>,
+    allowed_models: Option<&[&str]>,
 ) {
     let response = world
         .admin_client()
@@ -67,7 +68,8 @@ pub(crate) async fn create_member(
             "identifiers": [{ "kind": "email", "email": identifier }],
             "monthly_token_cap": monthly_token_cap,
             "monthly_budget_usd": monthly_budget_usd,
-            "requests_per_minute": requests_per_minute
+            "requests_per_minute": requests_per_minute,
+            "allowed_models": allowed_models
         }))
         .await;
     assert_eq!(response.status, 200, "expected member creation to succeed, got {}: {}", response.status, response.text);

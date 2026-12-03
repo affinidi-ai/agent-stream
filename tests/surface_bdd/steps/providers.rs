@@ -279,6 +279,19 @@ async fn provider_received_chat_prompt(
     );
 }
 
+#[then(expr = "provider {string} received no Anthropic Messages requests")]
+async fn provider_received_no_anthropic_messages(
+    world: &mut SurfaceWorld,
+    provider_name: String,
+) {
+    let requests = world
+        .provider(&provider_name)
+        .server
+        .received_anthropic_messages()
+        .await;
+    assert!(requests.is_empty(), "expected provider {provider_name:?} to receive no Anthropic Messages requests");
+}
+
 #[then(expr = "provider {string} received the Anthropic Messages request unchanged")]
 async fn provider_received_anthropic_message_unchanged(
     world: &mut SurfaceWorld,

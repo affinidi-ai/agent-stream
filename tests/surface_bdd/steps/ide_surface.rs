@@ -58,7 +58,20 @@ async fn caller_sends_anthropic_message_to_ide_surface(
     model: String,
     surface_name: String,
 ) {
-    send_anthropic_message(world, &surface_name, &model, false).await;
+    send_anthropic_message(world, &surface_name, &model, false, None).await;
+}
+
+#[when(
+    expr = "the caller sends an Anthropic Messages request with body field {string} value {string} for model {string} to IDE Surface {string}"
+)]
+async fn caller_sends_anthropic_message_with_body_field_to_ide_surface(
+    world: &mut SurfaceWorld,
+    field: String,
+    value: String,
+    model: String,
+    surface_name: String,
+) {
+    send_anthropic_message(world, &surface_name, &model, false, Some((field.as_str(), value.as_str()))).await;
 }
 
 #[when(expr = "the caller sends a streamed Anthropic Messages request for model {string} to IDE Surface {string}")]
@@ -67,7 +80,25 @@ async fn caller_sends_streamed_anthropic_message_to_ide_surface(
     model: String,
     surface_name: String,
 ) {
-    send_anthropic_message(world, &surface_name, &model, true).await;
+    send_anthropic_message(world, &surface_name, &model, true, None).await;
+}
+
+#[then(expr = "the caller is told the model cannot be served as an Anthropic pass-through")]
+async fn caller_is_told_model_cannot_be_passed_through(world: &mut SurfaceWorld) {
+    let response = world
+        .caller_response
+        .as_ref()
+        .expect("caller response should be recorded");
+    assert_eq!(response.status, 400, "expected a pass-through refusal, got {}: {}", response.status, response.text);
+    assert_eq!(response.body["type"], "error", "expected an Anthropic error, got {}", response.text);
+    assert_eq!(response.body["error"]["type"], "invalid_request_error", "got {}", response.text);
+    assert!(
+        response.body["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("cannot be served as an Anthropic pass-through")),
+        "expected the pass-through refusal, got {}",
+        response.text
+    );
 }
 
 #[then(expr = "the caller receives the Anthropic message from provider {string} unchanged")]
