@@ -152,8 +152,9 @@ changes:
         one task per request, each holding its event or record and the request and response
         content until its retries ended. At most `max_in_flight_integration_deliveries` (new
         in `config.toml`, at least 1, default 1024) now run at once, shared by both; an event
-        or export raised while all of them run is not delivered, logged once as a warning
-        without its content, and counted in the new
+        or export raised while all of them run is not delivered, logged as a warning without
+        its content at most once every 10 seconds with the number of drops it stands for, and
+        counted in the new
         `agent_stream_integration_deliveries_dropped_total`. A dropped export leaves its
         Governance Record stored and its OpenTelemetry log line emitted. The request never
         waits.

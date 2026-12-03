@@ -471,11 +471,28 @@ fn deliver_off_request_path(delivery: impl std::future::Future<Output = ()> + Se
 }
 
 /// Spawn `delivery` holding one of `slots` until it finishes, retries
-/// included. With no slot free it is dropped, with a warning that names no
-/// event content and a count in `agent_stream_integration_deliveries_dropped_total`,
-/// so the request never waits and held events stay bounded.
+/// included. With no slot free it is dropped and counted in
+/// `agent_stream_integration_deliveries_dropped_total`, with a warning that
+/// names no event content, logged at most once every 10 seconds with the
+/// number of drops it stands for, so the request never waits and held events
+/// stay bounded.
 pub(crate) fn admit_delivery(
     slots: &std::sync::Arc<tokio::sync::Semaphore>,
+    delivery: impl std::future::Future<Output = ()> + Send + 'static,
+) -> Option<tokio::task::JoinHandle<()>> {
+    admit_delivery_warning_through(slots, &DROP_WARNINGS, delivery)
+}
+
+/// Rate limit for the dropped-delivery warning: a destination that hangs
+/// drops every event raised while the slots are full.
+static DROP_WARNINGS: crate::observability::warn_throttle::WarnThrottle =
+    crate::observability::warn_throttle::WarnThrottle::new();
+
+/// [`admit_delivery`], rate-limiting the dropped-delivery warning with
+/// `warnings`.
+fn admit_delivery_warning_through(
+    slots: &std::sync::Arc<tokio::sync::Semaphore>,
+    warnings: &crate::observability::warn_throttle::WarnThrottle,
     delivery: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Option<tokio::task::JoinHandle<()>> {
     let Ok(slot) = slots
@@ -483,9 +500,12 @@ pub(crate) fn admit_delivery(
         .try_acquire_owned()
     else {
         crate::metrics::backends::prometheus::INTEGRATION_DELIVERIES_DROPPED.inc();
-        warn!(
-            "Dropped a Surface event or Governance Record export delivery: max_in_flight_integration_deliveries deliveries are already running"
-        );
+        if let Some(dropped) = warnings.record() {
+            warn!(
+                dropped,
+                "Dropped a Surface event or Governance Record export delivery: max_in_flight_integration_deliveries deliveries are already running"
+            );
+        }
         return None;
     };
     let request = crate::observability::request_context::current();
@@ -1997,6 +2017,34 @@ mod off_request_path_tests {
         held.await
             .expect("the held delivery finishes");
         assert!(!ran.load(Ordering::SeqCst), "the dropped delivery ran");
+    }
+
+    #[tokio::test]
+    async fn a_burst_of_dropped_deliveries_is_warned_about_once_per_interval() {
+        use crate::metrics::backends::prometheus::INTEGRATION_DELIVERIES_DROPPED;
+        use crate::observability::warn_throttle::WarnThrottle;
+
+        let no_free_slot = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+        let throttle = WarnThrottle::new();
+        let dropped_before = INTEGRATION_DELIVERIES_DROPPED.get();
+
+        let (logs, ()) = crate::observability::log_capture::capture_logs(async {
+            for _ in 0..3 {
+                assert!(admit_delivery_warning_through(&no_free_slot, &throttle, async {}).is_none());
+            }
+            throttle.expire();
+            assert!(admit_delivery_warning_through(&no_free_slot, &throttle, async {}).is_none());
+        })
+        .await;
+
+        let warnings: Vec<&str> = logs
+            .lines()
+            .filter(|line| line.contains("Dropped a Surface event"))
+            .collect();
+        assert_eq!(warnings.len(), 2, "one warning in each interval: {logs}");
+        assert!(warnings[0].contains("dropped=1"), "{logs}");
+        assert!(warnings[1].contains("dropped=3"), "the next warning counts the two held back and its own: {logs}");
+        assert!(INTEGRATION_DELIVERIES_DROPPED.get() >= dropped_before + 4, "every drop is counted");
     }
 
     #[tokio::test]

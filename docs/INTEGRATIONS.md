@@ -767,8 +767,9 @@ Where a delivery runs:
 The capped tasks share `max_in_flight_integration_deliveries` slots (`config.toml`, at least
 1, default 1024). Each holds one until it ends, retries and waits included. A Surface event
 or Governance Record export raised while every slot is taken is not delivered: the appliance
-logs one warning, which names no event content, and counts it in
-`agent_stream_integration_deliveries_dropped_total`, so a slow or failing destination holds
+counts it in `agent_stream_integration_deliveries_dropped_total` and logs a warning that names
+no event content, at most once every 10 seconds, whose `dropped` field counts the drops it
+stands for, so a slow or failing destination holds
 at most that many events and their request and response content, and the request never
 waits for a slot. A dropped export leaves its record stored.
 
