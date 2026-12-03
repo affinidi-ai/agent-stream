@@ -158,6 +158,7 @@ Do not summarise these here. Update the owning document in the same change as th
 | Retries, failover, load balancing, circuit breaker, rate limit, response cache | [`docs/RESILIENCE_AND_CACHING.md`](docs/RESILIENCE_AND_CACHING.md) |
 | Images, audio, documents, realtime voice, multimedia store | [`docs/MODALITIES.md`](docs/MODALITIES.md) |
 | Upstream headers, secrets, key sources, shared credentials, pricing, billed cost, model catalog | [`docs/PROVIDERS_AND_CREDENTIALS.md`](docs/PROVIDERS_AND_CREDENTIALS.md) |
+| Model lifecycle policy: states, notice period, notices, retirement day | [`docs/MODEL_LIFECYCLE.md`](docs/MODEL_LIFECYCLE.md) |
 | IDE Surfaces, bootstrap contract, OAuth identifiers | [`docs/IDE_SURFACES.md`](docs/IDE_SURFACES.md) |
 | Microsoft 365 Copilot provider | [`docs/M365_COPILOT.md`](docs/M365_COPILOT.md) |
 | Prompts | [`docs/PROMPTS.md`](docs/PROMPTS.md) |

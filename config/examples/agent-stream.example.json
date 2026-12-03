@@ -1199,6 +1199,60 @@
                   "description": "Overall drift status after leaving drift (stable, warn or unknown)"
                 }
               ]
+            },
+            {
+              "event_type": "model.deprecated",
+              "name": "Model Deprecated",
+              "description": "Triggered once when a model the surface uses is deprecated and retires in more than 30 days",
+              "runtime_variables": [
+                { "name": "NEW_STATE", "description": "Lifecycle details as JSON (surface_id, surface_name, model, stage, retires_at, replacement, config_url, tenant_id)" },
+                { "name": "OLD_STATE", "description": "Empty for model lifecycle events" },
+                { "name": "EVENT_TYPE", "description": "Always 'model.deprecated'" },
+                { "name": "TIMESTAMP", "description": "ISO 8601 timestamp when the notice was sent" },
+                { "name": "SURFACE_ID", "description": "Unique Surface identifier" },
+                { "name": "SURFACE_NAME", "description": "Human-readable Surface name" },
+                { "name": "MODEL", "description": "The deprecated model" },
+                { "name": "MODEL_LIFECYCLE_STAGE", "description": "Always 'deprecated'" },
+                { "name": "MODEL_RETIRES_AT", "description": "RFC 3339 time the model retires" },
+                { "name": "MODEL_REPLACEMENT", "description": "The replacement model; empty when none is listed" },
+                { "name": "MODEL_CONFIG_URL", "description": "Dashboard path of the configuration that uses the model" }
+              ]
+            },
+            {
+              "event_type": "model.retiring",
+              "name": "Model Retiring",
+              "description": "Triggered once 30 days and once 7 days before a model the surface uses retires",
+              "runtime_variables": [
+                { "name": "NEW_STATE", "description": "Lifecycle details as JSON (surface_id, surface_name, model, stage, retires_at, replacement, config_url, tenant_id)" },
+                { "name": "OLD_STATE", "description": "Empty for model lifecycle events" },
+                { "name": "EVENT_TYPE", "description": "Always 'model.retiring'" },
+                { "name": "TIMESTAMP", "description": "ISO 8601 timestamp when the notice was sent" },
+                { "name": "SURFACE_ID", "description": "Unique Surface identifier" },
+                { "name": "SURFACE_NAME", "description": "Human-readable Surface name" },
+                { "name": "MODEL", "description": "The retiring model" },
+                { "name": "MODEL_LIFECYCLE_STAGE", "description": "'retiring_30_days' or 'retiring_7_days'" },
+                { "name": "MODEL_RETIRES_AT", "description": "RFC 3339 time the model retires" },
+                { "name": "MODEL_REPLACEMENT", "description": "The replacement model; empty when none is listed" },
+                { "name": "MODEL_CONFIG_URL", "description": "Dashboard path of the configuration that uses the model" }
+              ]
+            },
+            {
+              "event_type": "model.retired",
+              "name": "Model Retired",
+              "description": "Triggered once when a model the surface uses retires; requests to the surface fail until it is switched",
+              "runtime_variables": [
+                { "name": "NEW_STATE", "description": "Lifecycle details as JSON (surface_id, surface_name, model, stage, retires_at, replacement, config_url, tenant_id)" },
+                { "name": "OLD_STATE", "description": "Empty for model lifecycle events" },
+                { "name": "EVENT_TYPE", "description": "Always 'model.retired'" },
+                { "name": "TIMESTAMP", "description": "ISO 8601 timestamp when the notice was sent" },
+                { "name": "SURFACE_ID", "description": "Unique Surface identifier" },
+                { "name": "SURFACE_NAME", "description": "Human-readable Surface name" },
+                { "name": "MODEL", "description": "The retired model" },
+                { "name": "MODEL_LIFECYCLE_STAGE", "description": "Always 'retired'" },
+                { "name": "MODEL_RETIRES_AT", "description": "RFC 3339 time the model retired" },
+                { "name": "MODEL_REPLACEMENT", "description": "The replacement model; empty when none is listed" },
+                { "name": "MODEL_CONFIG_URL", "description": "Dashboard path of the configuration that uses the model" }
+              ]
             }
           ]
         }
@@ -1647,7 +1701,7 @@
       "prefix": "/models"
     }
   ],
-  "_note_llm_catalog": "Optional. Set `llm_catalog.refresh_url` to the published master llm.json so the Models page's 'Refresh Builtin Models' button can pull, validate, and install the latest built-in providers (previous kept as llm.json.bak). Omit to disable the action. The URL must be https on a public host without credentials, and the download refuses any address that is not public; set `allow_insecure_source` to true only for an internal mirror (plain http or a private network). Loopback, link-local and cloud metadata hosts are always refused.",
+  "_note_llm_catalog": "Optional. Set `llm_catalog.refresh_url` to the published catalog manifest (not a catalog file) so the appliance checks it daily and installs each newer model list automatically: download the catalog the manifest names, check its hash and size, and update the models, endpoints and prices of the built-in providers (previous kept as llm.json.bak). A list that retires a model a Surface uses within 14 days is held back until an operator installs it with POST /api/v1/llm-providers/refresh. Base URLs and API key settings stay as stored; local edits to built-in models are replaced, so keep local prices in a Surface's declared price or cost_tracking override and local providers in custom_llm.json. Omit to disable checking and installing; Atlas-managed appliances set it by default. The URL must be https on a public host without credentials, and the download refuses any address that is not public; set `allow_insecure_source` to true only for an internal mirror (plain http or a private network). Loopback, link-local and cloud metadata hosts are always refused, also when a name resolves to one at connect time. Downloads ignore HTTP_PROXY and HTTPS_PROXY, so a mirror must be reachable directly.",
   "llm_catalog": {
     "refresh_url": "",
     "allow_insecure_source": false

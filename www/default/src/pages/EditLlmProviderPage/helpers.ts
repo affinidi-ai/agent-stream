@@ -154,3 +154,16 @@ export const normalizeProvider = (raw: Record<string, unknown>): LlmProviderForm
       : [],
   };
 };
+
+/** Whether a model list install added the provider and no one has enabled it since. */
+export const awaitsApproval = (raw: Record<string, unknown>): boolean =>
+  raw.added_by_refresh === true && raw.enabled !== true;
+
+/** The stored provider with it and each of its models enabled, which approves it. */
+export const approvedProvider = (raw: Record<string, unknown>): Record<string, unknown> => ({
+  ...raw,
+  enabled: true,
+  models: Array.isArray(raw.models)
+    ? raw.models.map(m => ({ ...(m as Record<string, unknown>), enabled: true }))
+    : raw.models,
+});

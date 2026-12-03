@@ -1,4 +1,5 @@
 import type { MarketplaceProviderMeta } from '../../utils/marketplaceProviders';
+import type { ModelLifecycleFields } from '../../utils/modelVisibility';
 import type { EntityStatus } from '../../generated/EntityStatus';
 import type { SourceAuthConfig } from '../../types';
 import type { PromptGuardConfig } from './tabs/promptGuardTypes';
@@ -22,7 +23,7 @@ export interface ModelParameter {
   applies_to_models?: string[];
 }
 
-export interface LLMModel {
+export interface LLMModel extends ModelLifecycleFields {
   name: string;
   value: string;
   enabled?: boolean;

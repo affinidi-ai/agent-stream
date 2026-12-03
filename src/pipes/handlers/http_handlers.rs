@@ -717,11 +717,7 @@ pub(crate) fn resolve_route_decision(
     if pipe.routing_enabled
         && let Some(target) = select_routing_target(&pipe.routing_rules, headers, payload)
     {
-        match target
-            .variant
-            .as_ref()
-            .filter(|a| !a.trim().is_empty())
-        {
+        match target.variant_alias() {
             Some(alias) => {
                 debug!(route_variant = %alias, "Routing rule matched → variant");
                 return RouteDecision {
@@ -2713,6 +2709,10 @@ async fn handle_chat_completions_inner(
         {
             return denied;
         }
+    }
+
+    if let Err(retired) = crate::pipes::model_lifecycle::check_request_models(&resolved_pipe, Some(&payload)) {
+        return crate::pipes::model_lifecycle::retired_model_response(&retired);
     }
 
     // ── Team quota gate ──────────────────────────────────────────────────────

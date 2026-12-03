@@ -222,6 +222,17 @@ fn sandbox_caller_credentials(authorization: Option<String>) -> crate::pipes::ke
     }
 }
 
+/// Refuse a Sandbox run once a model the resolved Surface `pipe` dispatches
+/// to, or the model the request `body` names, has retired: `410 Gone` with
+/// the retirement message as plain text.
+fn check_sandbox_models(
+    pipe: &crate::pipes::PipeConfig,
+    body: Option<&Value>,
+) -> Result<(), (StatusCode, String)> {
+    crate::pipes::model_lifecycle::check_request_models(pipe, body)
+        .map_err(|retired| (StatusCode::GONE, crate::pipes::model_lifecycle::retired_model_message(&retired)))
+}
+
 /// Shared setup for the sandbox execute endpoints (buffered and streaming):
 /// load the pipe, verify it is enabled, resolve the requested variant, fetch
 /// (or build) the cached executor, derive the default LLM path suffix, and
@@ -280,6 +291,7 @@ pub(crate) async fn prepare_pipe_execution(
             return Err((status, e.to_string()));
         }
     };
+    check_sandbox_models(&pipe_config, None)?;
 
     // Fetch the executor from the shared global cache so rate-limit and
     // circuit-breaker state persist across sandbox requests (and stay in sync
@@ -484,6 +496,7 @@ async fn execute_pipe_in_context(
             }
             Err(e) => return Err(e),
         };
+    check_sandbox_models(&pipe_config, Some(&request.request))?;
 
     // Normalise the optional caller token into an `Authorization` header value
     // (`Bearer {token}`) so the sandbox can forward a delegated identity to
@@ -911,6 +924,9 @@ async fn execute_pipe_stream_in_context(
             }
             Err((code, msg)) => return (code, msg).into_response(),
         };
+    if let Err(refused) = check_sandbox_models(&pipe_config, Some(&request.request)) {
+        return refused.into_response();
+    }
 
     // Streaming bypasses response-side stages, so a surface with a Jury /
     // Mirror decider / response prompt guard (or a non-streamable schema) cannot
