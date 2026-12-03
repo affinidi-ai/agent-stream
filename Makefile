@@ -50,6 +50,9 @@ RUST_LLVM_DEPS := $(if $(RUST_LLVM_MAJOR),llvm@$(RUST_LLVM_MAJOR),llvm)
 # pkg-config can find, rdkafka's sasl2-sys falls back to `-L /usr/lib`, and that
 # search path makes the linker take macOS's libxml2 and libxslt from the SDK.
 RUST_DEPS := sccache keith/formulae/ld64.lld protobuf xmlsec1 cmake libxml2 libxslt cyrus-sasl $(RUST_LLVM_DEPS)
+# What verify-rust-deps checks off macOS, where the system package manager
+# installs the build dependencies (docs/development/GETTING_STARTED.md).
+LINUX_BUILD_TOOLS := cmake pkg-config protoc xmlsec1
 BREW_PREFIX := $(shell brew --prefix 2>/dev/null)
 XML_PKG_CONFIG_PATH := $(BREW_PREFIX)/opt/libxml2/lib/pkgconfig:$(BREW_PREFIX)/opt/libxslt/lib/pkgconfig:$(BREW_PREFIX)/opt/libxmlsec1/lib/pkgconfig:$(BREW_PREFIX)/opt/cyrus-sasl/lib/pkgconfig
 # Every cargo build make starts links the Homebrew XML libraries, never the
@@ -131,7 +134,13 @@ install-rust-deps: ## Install Rust build toolchain dependencies (sccache, lld, e
 
 verify-rust-deps: ## Verify Rust build toolchain dependencies (sccache, lld, etc.)
 	@echo "$(BLUE)📦 Verifying Rust build dependencies...$(NC)"
-	@brew ls --version $(RUST_DEPS) 2>/dev/null || (echo "$(RED)❌ Rust dependencies are not installed. Please run 'make install-rust-deps' to install them.$(NC)" && exit 1)
+	@if [ "$$(uname -s)" = "Darwin" ]; then \
+		brew ls --version $(RUST_DEPS) 2>/dev/null || { echo "$(RED)❌ Rust dependencies are not installed. Please run 'make install-rust-deps' to install them.$(NC)"; exit 1; }; \
+	else \
+		for tool in $(LINUX_BUILD_TOOLS); do \
+			command -v $$tool >/dev/null 2>&1 || { echo "$(RED)❌ $$tool not found. Install the build dependencies listed under 'Linux (native)' in docs/development/GETTING_STARTED.md.$(NC)"; exit 1; }; \
+		done; \
+	fi
 	@for tool in $(VERIFY_CARGO_TOOLS); do \
 		command -v $$tool >/dev/null 2>&1 || (echo "$(RED)❌ $$tool not found. Please run 'make install-rust-deps' to install it.$(NC)" && exit 1); \
 	done

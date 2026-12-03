@@ -20,14 +20,7 @@ changes:
         artifacts untouched for `SWEEP_KEEP_DAYS` (7). `make local` and `make ci-happy-*` run it
         first; `SKIP_CLEAN_STALE=1` skips it. The `local-tooling` CI job tests it.
   changed: []
-  fixed:
-    - timestamp: '2026-12-03T12:00:00.000Z'
-      title: Stop CI test and coverage jobs being killed for lack of memory while compiling
-      description: >-
-        The unit and component test job and the coverage job add up to 16 GiB of swap on /mnt,
-        sized to the free space there, before building. Coverage builds with two jobs and no
-        debug info, both jobs stop after 90 minutes instead of GitHub's six-hour default, and
-        the build steps print the peak memory of the largest process.
+  fixed: []
   removed: []
   security: []
   breaking: []
