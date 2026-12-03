@@ -212,6 +212,9 @@ Surface's dispatch settings below its member list. **Anthropic pass-through**
 `anthropic_passthrough`, seeded by `nodesFromIde` from
 `pipe_type.config.anthropic_passthrough.enabled`, and saved by `readIdeDispatch` in
 `composeIdePayload` as `anthropic_passthrough: { enabled: true }`, left out while off.
+Its help text names what keeps a member from taking pass-through, as
+`anthropic_passthrough::unsupported_reason` refuses it, and says every member must be an
+Anthropic LLM Surface that takes it.
 
 ### Caller Context
 

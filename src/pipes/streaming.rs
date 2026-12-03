@@ -598,6 +598,9 @@ pub(crate) struct StreamMeter {
     running_usage: bool,
     /// The `[DONE]` sentinel went past.
     done: bool,
+    /// An `error` event went past: the upstream gave up after its 200, as an
+    /// Anthropic stream does with `overloaded_error`.
+    error_event: bool,
     output_text: TextCounts,
     /// The bytes of the line being received.
     pending: Vec<u8>,
@@ -695,6 +698,9 @@ impl StreamMeter {
         let kind = event
             .get("type")
             .and_then(Value::as_str);
+        if kind == Some("error") {
+            self.error_event = true;
+        }
         if let Some(usage) = event
             .get("usage")
             .filter(|usage| usage.is_object())
@@ -846,6 +852,12 @@ impl StreamMeter {
     /// [`StreamOutcome::usage_reported`]).
     pub(crate) fn final_seen(&self) -> bool {
         self.final_usage
+    }
+
+    /// Whether the upstream sent an `error` event, failing the stream it had
+    /// begun with a 200.
+    pub(crate) fn saw_error_event(&self) -> bool {
+        self.error_event
     }
 
     /// Whether the usage counts as reported: a final usage event, or a running
@@ -1575,7 +1587,7 @@ where
             input_tokens,
             output_tokens,
             response_bytes,
-            completed: !errored && !aborted,
+            completed: !errored && !aborted && !meter.saw_error_event(),
             answer_complete: completion.saw_finish(),
             flushed_response_bytes,
             flushed_input_tokens: 0,
@@ -2680,6 +2692,22 @@ mod tests {
         .await;
         assert!(running.usage_reported);
         assert_eq!(running.output_tokens, 2);
+    }
+
+    #[tokio::test]
+    async fn a_pass_through_stream_that_sends_an_error_event_does_not_complete() {
+        let schema = crate::pipes::anthropic_passthrough::PASSTHROUGH_SCHEMA;
+        let mut events = anthropic_events("Hi");
+        events.truncate(3);
+        events.push(json!({ "type": "error", "error": { "type": "overloaded_error", "message": "Overloaded" } }));
+        let (failed, relayed) = run_stream(upstream_of(&sse_of(&events), 16, false), schema, None, false).await;
+        assert!(!failed.completed, "an error event after the 200 fails the stream");
+        assert!(!failed.answer_complete);
+        assert!(relayed.contains("overloaded_error"), "the error event reaches the caller unchanged: {relayed}");
+
+        let (whole, _) =
+            run_stream(upstream_of(&sse_of(&anthropic_events("Hi")), 16, false), schema, None, false).await;
+        assert!(whole.completed, "a stream without an error event completes");
     }
 
     #[tokio::test]

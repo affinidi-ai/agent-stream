@@ -409,10 +409,11 @@ export const IdeCatalogPanel: React.FC<ConfigPanelProps> = ({
         </label>
       </div>
       <p className="text-muted small mb-0">
-        Send Anthropic Messages requests (<code>/v1/messages</code>) to Anthropic LLM Surfaces
-        unchanged, for Anthropic-native clients such as Claude Code. An LLM Surface that runs Prompt
-        Guard, a Judge, Jury or Decider, an Expert Witness, the response cache or server tools
-        cannot take pass-through.
+        Send Anthropic Messages requests (<code>/v1/messages</code>) to the Catalogue&apos;s members
+        unchanged, for Anthropic-native clients such as Claude Code. Every member must then be an
+        Anthropic LLM Surface that takes pass-through: one that runs Prompt Guard, a Judge, Jury or
+        Decider, an Expert Witness, the response cache or server tools, overrides request
+        parameters, or forwards the caller&apos;s sign-in token cannot.
       </p>
     </div>
   );

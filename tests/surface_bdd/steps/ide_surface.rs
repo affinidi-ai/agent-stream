@@ -58,7 +58,79 @@ async fn caller_sends_anthropic_message_to_ide_surface(
     model: String,
     surface_name: String,
 ) {
-    send_anthropic_message(world, &surface_name, &model, false, None).await;
+    send_anthropic_message(world, &surface_name, &model, false, None, None).await;
+}
+
+#[given(
+    expr = "the caller has sent an Anthropic Messages request for model {string} to IDE Surface {string} with caller API key {string}"
+)]
+async fn caller_has_sent_anthropic_message_with_api_key(
+    world: &mut SurfaceWorld,
+    model: String,
+    surface_name: String,
+    api_key: String,
+) {
+    send_anthropic_message(world, &surface_name, &model, false, None, Some(&api_key)).await;
+    let response = caller_response(world);
+    assert_eq!(response.status, 200, "expected the message to be served, got {}: {}", response.status, response.text);
+}
+
+#[when(
+    expr = "the caller counts the tokens of an Anthropic Messages request for model {string} on IDE Surface {string}"
+)]
+async fn caller_counts_anthropic_tokens(
+    world: &mut SurfaceWorld,
+    model: String,
+    surface_name: String,
+) {
+    count_anthropic_tokens(world, &surface_name, &model, None).await;
+}
+
+#[when(
+    expr = "the caller counts the tokens of an Anthropic Messages request for model {string} on IDE Surface {string} with caller API key {string}"
+)]
+async fn caller_counts_anthropic_tokens_with_api_key(
+    world: &mut SurfaceWorld,
+    model: String,
+    surface_name: String,
+    api_key: String,
+) {
+    count_anthropic_tokens(world, &surface_name, &model, Some(&api_key)).await;
+}
+
+#[then(expr = "the caller receives the token count from provider {string} unchanged")]
+async fn caller_receives_token_count_unchanged(
+    world: &mut SurfaceWorld,
+    provider_name: String,
+) {
+    let response = caller_response(world);
+    assert_eq!(response.status, 200, "expected a token count, got {}: {}", response.status, response.text);
+    assert_eq!(
+        response.body,
+        json!({ "input_tokens": 11 }),
+        "expected provider {provider_name:?}'s own count, got {}",
+        response.text
+    );
+}
+
+#[then(expr = "the caller is rejected by source authentication in the Anthropic error format")]
+async fn caller_is_rejected_by_source_authentication_as_anthropic(world: &mut SurfaceWorld) {
+    let response = caller_response(world);
+    assert_eq!(
+        response.status, 401,
+        "expected a source authentication rejection, got {}: {}",
+        response.status, response.text
+    );
+    assert_eq!(response.body["type"], "error", "expected an Anthropic error, got {}", response.text);
+    assert_eq!(response.body["error"]["type"], "authentication_error", "got {}", response.text);
+    assert_eq!(
+        response
+            .headers
+            .get("x-agent-stream-ingress-skin")
+            .map(String::as_str),
+        Some("anthropic_messages"),
+        "expected the Anthropic Messages skin"
+    );
 }
 
 #[when(
@@ -71,7 +143,7 @@ async fn caller_sends_anthropic_message_with_body_field_to_ide_surface(
     model: String,
     surface_name: String,
 ) {
-    send_anthropic_message(world, &surface_name, &model, false, Some((field.as_str(), value.as_str()))).await;
+    send_anthropic_message(world, &surface_name, &model, false, Some((field.as_str(), value.as_str())), None).await;
 }
 
 #[when(expr = "the caller sends a streamed Anthropic Messages request for model {string} to IDE Surface {string}")]
@@ -80,7 +152,7 @@ async fn caller_sends_streamed_anthropic_message_to_ide_surface(
     model: String,
     surface_name: String,
 ) {
-    send_anthropic_message(world, &surface_name, &model, true, None).await;
+    send_anthropic_message(world, &surface_name, &model, true, None, None).await;
 }
 
 #[then(expr = "the caller is told the model cannot be served as an Anthropic pass-through")]

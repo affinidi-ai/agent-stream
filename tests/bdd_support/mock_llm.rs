@@ -53,6 +53,7 @@ struct State {
     guardrail_verdict: Mutex<GuardrailVerdict>,
     requests: Mutex<Vec<ReceivedChatCompletion>>,
     anthropic_messages: Mutex<Vec<ReceivedChatCompletion>>,
+    token_counts: Mutex<Vec<ReceivedChatCompletion>>,
     api_requests: Mutex<Vec<ReceivedApiRequest>>,
     guardrail_inspections: Mutex<Vec<ReceivedGuardrailInspection>>,
 }
@@ -77,6 +78,7 @@ impl MockLlmProvider {
             guardrail_verdict: Mutex::new(GuardrailVerdict::Allow),
             requests: Mutex::new(Vec::new()),
             anthropic_messages: Mutex::new(Vec::new()),
+            token_counts: Mutex::new(Vec::new()),
             api_requests: Mutex::new(Vec::new()),
             guardrail_inspections: Mutex::new(Vec::new()),
         });
@@ -206,6 +208,15 @@ impl MockLlmProvider {
     pub async fn received_anthropic_messages(&self) -> Vec<ReceivedChatCompletion> {
         self.state
             .anthropic_messages
+            .lock()
+            .await
+            .clone()
+    }
+
+    /// The token counts received at `/v1/messages/count_tokens`.
+    pub async fn received_token_counts(&self) -> Vec<ReceivedChatCompletion> {
+        self.state
+            .token_counts
             .lock()
             .await
             .clone()
@@ -397,7 +408,20 @@ async fn anthropic_message(
     .into_response()
 }
 
-async fn anthropic_count_tokens(Json(_body): Json<Value>) -> Json<Value> {
+async fn anthropic_count_tokens(
+    axum::extract::State(state): axum::extract::State<Arc<State>>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    state
+        .token_counts
+        .lock()
+        .await
+        .push(ReceivedChatCompletion {
+            body,
+            headers: header_map(&headers),
+            received_at: Instant::now(),
+        });
     Json(serde_json::json!({ "input_tokens": 11 }))
 }
 

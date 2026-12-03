@@ -231,6 +231,23 @@ async fn relay_passthrough_response(
     relayed
 }
 
+/// The conversation a drift session replays, in the OpenAI-canonical form
+/// replay sends. A pass-through body is in the Anthropic dialect, with its
+/// system prompt beside `messages`, so it is converted first.
+fn drift_messages(
+    payload: &Value,
+    passthrough: bool,
+) -> Option<Value> {
+    if passthrough {
+        return crate::pipes::request_shaping::transform_from_anthropic_request(payload.clone())
+            .get("messages")
+            .cloned();
+    }
+    payload
+        .get("messages")
+        .cloned()
+}
+
 /// Skin an OpenAI-canonical success body to the requested ingress dialect for
 /// buffered (non-streaming) responses.
 fn skin_success_body(
@@ -1688,14 +1705,22 @@ pub async fn handle_chat_completions(
     }
 
     let ingress_skin = crate::pipes::ingress::detect_ingress_schema(uri.path());
+    // A token count is an Anthropic Messages endpoint whatever the Surface does
+    // with it, so Agent Stream's own errors on it, and the skin header, are
+    // Anthropic Messages.
+    let response_skin = if crate::pipes::anthropic_passthrough::PassthroughEndpoint::of_path(uri.path())
+        == Some(crate::pipes::anthropic_passthrough::PassthroughEndpoint::CountTokens)
+    {
+        IngressSchema::AnthropicMessages
+    } else {
+        ingress_skin
+    };
 
     // Native Anthropic clients authenticate with `x-api-key`, on Messages and
     // on its token count; map it to `Authorization: Bearer` so source auth /
     // OPA (which only read `Authorization`) work unchanged. Never overrides an
     // explicit Authorization.
-    if (ingress_skin == IngressSchema::AnthropicMessages
-        || crate::pipes::anthropic_passthrough::PassthroughEndpoint::of_path(uri.path())
-            == Some(crate::pipes::anthropic_passthrough::PassthroughEndpoint::CountTokens))
+    if response_skin == IngressSchema::AnthropicMessages
         && !headers.contains_key(axum::http::header::AUTHORIZATION)
         && let Some(api_key) = headers
             .get("x-api-key")
@@ -1718,10 +1743,10 @@ pub async fn handle_chat_completions(
     }
 
     let response = run_in_request_context(State(state), headers, uri, peer_cert, body, ingress_skin).await;
-    let mut response = reskin_error_response(ingress_skin, response).await;
+    let mut response = reskin_error_response(response_skin, response).await;
     // Surface the negotiated client dialect for observability (logs, traces,
     // governance sinks that read response headers).
-    if let Ok(value) = axum::http::HeaderValue::from_str(ingress_skin.as_str()) {
+    if let Ok(value) = axum::http::HeaderValue::from_str(response_skin.as_str()) {
         response
             .headers_mut()
             .insert("x-agent-stream-ingress-skin", value);
@@ -2133,8 +2158,16 @@ async fn handle_chat_completions_inner(
     let mut payload = normalize_ingress_request(ingress_skin, payload);
     // Governor: clamp the caller's requested reasoning budget to the surface
     // ceiling before the request enters the pipeline, so budget- and
-    // effort-based upstreams are both bounded.
-    if let Some(cap) = _pipe.max_reasoning_tokens {
+    // effort-based upstreams are both bounded. A pass-through request goes
+    // upstream as the caller wrote it, which the cap cannot bound, so it is
+    // left unclamped for the gates to judge as sent, and refused below when
+    // the Surface sets a cap.
+    let reasoning_capped = _pipe
+        .max_reasoning_tokens
+        .is_some_and(|cap| cap > 0);
+    if let Some(cap) = _pipe.max_reasoning_tokens
+        && passthrough_body.is_none()
+    {
         crate::pipes::reasoning::apply_cap(&mut payload, cap);
     }
     // A non-OpenAI ingress dialect has been normalized to an OpenAI Chat body,
@@ -2620,26 +2653,6 @@ async fn handle_chat_completions_inner(
         }
     };
 
-    // A pass-through request reaches only a member that takes it, as resolved
-    // for this request (its Variant or routing target included): saving the
-    // IDE Surface checked the member, but the member may have changed since.
-    if passthrough_body.is_some()
-        && let Some(reason) = crate::pipes::anthropic_passthrough::unsupported_reason(&resolved_pipe)
-    {
-        warn!(pipe_id = %pipe_id, reason, "Member Surface cannot take an Anthropic pass-through request — returning 400");
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "error": {
-                    "message": format!("This model cannot be served as an Anthropic pass-through: {reason}"),
-                    "type": "invalid_request_error",
-                    "code": "passthrough_not_supported"
-                }
-            })),
-        )
-            .into_response();
-    }
-
     // The caller's own key or token goes only to the surface's default
     // upstream. A routing rule's inline target, and a variant (a canary split,
     // a routing rule or a `$alias`) that swaps the provider or the origin, run
@@ -2969,35 +2982,6 @@ async fn handle_chat_completions_inner(
             .into_response();
     }
 
-    // ── Anthropic pass-through ──
-    // Every gate that reads the request as a whole has run. The body goes
-    // upstream as the caller wrote it, so the stages below, which read or
-    // rewrite the conversation, do not apply (a pass-through member runs none
-    // of the configurable ones, see `unsupported_reason` above).
-    if let Some((endpoint, body)) = passthrough_body {
-        let call = crate::pipes::anthropic_passthrough::PassthroughCall {
-            endpoint,
-            client_headers: crate::pipes::anthropic_passthrough::client_headers(&headers),
-        };
-        return Box::pin(stream_chat_completion(
-            &state,
-            &executor,
-            &_pipe,
-            &resolved_pipe,
-            &pipe_id,
-            &pipe_name,
-            body,
-            path_suffix,
-            caller,
-            team_ctx,
-            front_door_attribution.clone(),
-            crate::pipes::ingress::IngressSchema::OpenAiChat,
-            None,
-            Some(call),
-        ))
-        .await;
-    }
-
     // ── Prompt reference expansion ──
     // When the request body carries a `prompt` block, resolve the stored prompt
     // and render it into `messages` before the request enters the pipeline (and
@@ -3151,12 +3135,18 @@ async fn handle_chat_completions_inner(
     // `image_url` parts fail closed before the upstream call. Images a tool
     // returned are dropped instead on such a surface, so an agent session
     // carrying a tool screenshot is still served.
-    let dropped_tool_images = crate::pipes::image_input::drop_tool_images(
-        &mut payload,
-        resolved_pipe
-            .image_input
-            .as_ref(),
-    );
+    // A pass-through request's own body goes upstream, so a tool's image
+    // cannot be left out of it: it is gated like the caller's own images.
+    let dropped_tool_images = if passthrough_body.is_some() {
+        0
+    } else {
+        crate::pipes::image_input::drop_tool_images(
+            &mut payload,
+            resolved_pipe
+                .image_input
+                .as_ref(),
+        )
+    };
     if dropped_tool_images > 0 {
         debug!(pipe_id = %pipe_id, dropped_tool_images, "Tool-result images dropped: the surface does not accept image input");
     }
@@ -3178,6 +3168,58 @@ async fn handle_chat_completions_inner(
                 .into_response();
         }
     };
+
+    // ── Anthropic pass-through ──
+    // Every gate that reads the request as a whole has run, on the normalized
+    // form of the body the upstream receives. The body goes upstream as the
+    // caller wrote it, so the stages below, which read or rewrite the
+    // conversation, do not apply: a member that configures one of them, or an
+    // IDE Surface that caps reasoning, is refused here. Saving the IDE Surface
+    // checked its members, but a member may have changed since, and its
+    // Variant or routing target is only known now. The reason is logged, not
+    // told to the caller.
+    if let Some((endpoint, body)) = passthrough_body {
+        let unsupported = if reasoning_capped {
+            Some("the IDE Surface caps reasoning tokens")
+        } else {
+            crate::pipes::anthropic_passthrough::unsupported_reason(&resolved_pipe)
+        };
+        if let Some(reason) = unsupported {
+            warn!(pipe_id = %pipe_id, reason, "Member Surface cannot take an Anthropic pass-through request — returning 400");
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": {
+                        "message": "This model cannot be served as an Anthropic pass-through",
+                        "type": "invalid_request_error",
+                        "code": "passthrough_not_supported"
+                    }
+                })),
+            )
+                .into_response();
+        }
+        let call = crate::pipes::anthropic_passthrough::PassthroughCall {
+            endpoint,
+            client_headers: crate::pipes::anthropic_passthrough::client_headers(&headers),
+        };
+        return Box::pin(stream_chat_completion(
+            &state,
+            &executor,
+            &_pipe,
+            &resolved_pipe,
+            &pipe_id,
+            &pipe_name,
+            body,
+            path_suffix,
+            caller,
+            team_ctx,
+            front_door_attribution.clone(),
+            crate::pipes::ingress::IngressSchema::OpenAiChat,
+            None,
+            Some(call),
+        ))
+        .await;
+    }
 
     // ── Context-window guard (middle-out compression) ──
     // Before the upstream call, compress an over-window prompt by dropping the
@@ -4822,11 +4864,7 @@ async fn stream_chat_completion(
         .drift
         .as_ref()
         .filter(|c| c.enabled)
-        .and_then(|_| {
-            payload
-                .get("messages")
-                .cloned()
-        });
+        .and_then(|_| drift_messages(&payload, passthrough.is_some()));
 
     let execution = match &passthrough {
         Some(call) => {
@@ -5092,7 +5130,9 @@ async fn stream_chat_completion(
                     failure_metrics,
                     governance_sink.clone(),
                 );
-                trigger_block_event(state, pipe, refused.stage, refused.code, &refused.body.to_string(), &[]);
+                if !counts_tokens {
+                    trigger_block_event(state, pipe, refused.stage, refused.code, &refused.body.to_string(), &[]);
+                }
                 return refused.response;
             }
             error!("[PIPE:{}] Streaming execution failed: {:?}", pipe_id, e);
@@ -7957,5 +7997,141 @@ mod stage_stream_keep_alive_tests {
             Some("event: stage\ndata: {}\n\n")
         );
         assert_eq!(next_frame(&mut body).await, None, "the keep-alive never holds a finished stream open");
+    }
+}
+
+#[cfg(test)]
+mod passthrough_relay_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn upstream(
+        status: u16,
+        headers: &[(&str, &str)],
+        body: impl Into<reqwest::Body>,
+    ) -> reqwest::Response {
+        let mut builder = axum::http::Response::builder().status(status);
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        reqwest::Response::from(
+            builder
+                .body(body.into())
+                .expect("an upstream response"),
+        )
+    }
+
+    async fn relayed(
+        response: reqwest::Response,
+        sent_caller_credential: bool,
+    ) -> (StatusCode, axum::http::HeaderMap, Value, bool) {
+        let relayed = relay_passthrough_response(response, sent_caller_credential).await;
+        let verbatim = relayed
+            .extensions()
+            .get::<UpstreamVerbatim>()
+            .is_some();
+        let status = relayed.status();
+        let headers = relayed.headers().clone();
+        let bytes = axum::body::to_bytes(relayed.into_body(), usize::MAX)
+            .await
+            .expect("the relayed body");
+        (status, headers, serde_json::from_slice(&bytes).unwrap_or(Value::Null), verbatim)
+    }
+
+    const JSON: (&str, &str) = ("content-type", "application/json");
+
+    #[tokio::test]
+    async fn a_credential_refusal_comes_back_generic_without_the_providers_body() {
+        let echoed = r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key sk-ant-echoed-SECRET"}}"#;
+        for (sent_caller_credential, message) in [
+            (false, "The upstream provider refused the credentials this Surface sent"),
+            (true, "The upstream provider refused the credentials you sent"),
+        ] {
+            let (status, _, body, verbatim) = relayed(upstream(401, &[JSON], echoed), sent_caller_credential).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+            assert_eq!(
+                body,
+                json!({ "type": "error", "error": { "type": "authentication_error", "message": message } })
+            );
+            assert!(
+                !body
+                    .to_string()
+                    .contains("SECRET"),
+                "the provider's body never reaches the caller"
+            );
+            assert!(verbatim, "never re-skinned");
+        }
+
+        let (status, _, body, _) = relayed(upstream(403, &[JSON], echoed), false).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["error"]["type"], "permission_error");
+        assert!(
+            !body
+                .to_string()
+                .contains("SECRET")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rate_limit_keeps_its_retry_after_and_body() {
+        let limited = json!({ "type": "error", "error": { "type": "rate_limit_error", "message": "slow down" } });
+        let (status, headers, body, verbatim) =
+            relayed(upstream(429, &[JSON, ("retry-after", "17")], limited.to_string()), false).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(headers[axum::http::header::RETRY_AFTER], "17");
+        assert_eq!(headers[axum::http::header::CONTENT_TYPE], "application/json");
+        assert_eq!(body, limited);
+        assert!(verbatim);
+    }
+
+    #[tokio::test]
+    async fn a_plain_refusal_and_a_token_count_come_back_unchanged() {
+        let refusal =
+            json!({ "type": "error", "error": { "type": "invalid_request_error", "message": "prompt is too long" } });
+        let (status, headers, body, _) = relayed(upstream(400, &[JSON], refusal.to_string()), false).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body, refusal);
+        assert!(
+            headers
+                .get(axum::http::header::RETRY_AFTER)
+                .is_none()
+        );
+
+        let (status, _, body, _) = relayed(upstream(200, &[JSON], r#"{"input_tokens":42}"#), false).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, json!({ "input_tokens": 42 }));
+    }
+
+    #[test]
+    fn a_pass_through_drift_session_keeps_the_system_prompt_in_the_canonical_form() {
+        let anthropic = json!({
+            "model": "claude",
+            "system": "Answer in French",
+            "messages": [{ "role": "user", "content": [{ "type": "text", "text": "hello" }] }]
+        });
+        let messages = drift_messages(&anthropic, true).expect("the conversation");
+        assert_eq!(messages[0], json!({ "role": "system", "content": "Answer in French" }));
+        assert_eq!(messages[1]["role"], "user");
+        assert_eq!(
+            messages
+                .as_array()
+                .map(Vec::len),
+            Some(2)
+        );
+
+        let canonical = json!({ "messages": [{ "role": "user", "content": "hello" }] });
+        assert_eq!(drift_messages(&canonical, false), Some(canonical["messages"].clone()));
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_answer_is_a_502_api_error() {
+        let broken = reqwest::Body::wrap_stream(futures::stream::iter([Err::<axum::body::Bytes, std::io::Error>(
+            std::io::Error::other("connection reset"),
+        )]));
+        let (status, _, body, verbatim) = relayed(upstream(200, &[JSON], broken), false).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(body["type"], "error");
+        assert_eq!(body["error"]["type"], "api_error");
+        assert!(verbatim);
     }
 }

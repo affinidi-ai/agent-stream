@@ -10,9 +10,11 @@
 //! headers and body fields it depends on.
 
 use axum::http::HeaderMap;
+use serde_json::Value;
 
 use crate::pipes::config::PipeConfig;
-use crate::pipes::types::llm::LLMProvider;
+use crate::pipes::metering::Unmetered;
+use crate::pipes::types::llm::{LLMProvider, OverridePolicy, ParameterOverrideConfig};
 use crate::pipes::types::llm_provider_ext::LLMProviderExt;
 
 /// The wire schema a pass-through stream is relayed in: unchanged, so neither
@@ -22,6 +24,11 @@ pub const PASSTHROUGH_SCHEMA: &str = "anthropic-passthrough";
 /// The request headers sent upstream as the caller sent them, in place of the
 /// provider's own.
 pub const FORWARDED_HEADERS: [&str; 2] = ["anthropic-version", "anthropic-beta"];
+
+/// The input size, in tokens, above which a request that opens Anthropic's
+/// 1M-token context window with a `context-1m` beta is billed at the
+/// long-context premium.
+const LONG_CONTEXT_BETA_THRESHOLD: u64 = 200_000;
 
 /// The Anthropic Messages endpoints a pass-through serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +119,62 @@ pub fn apply_client_headers(
     provider_headers.extend(client.iter().cloned());
 }
 
+/// Whether Agent Stream meters what a pass-through call spends beyond what
+/// [`crate::pipes::metering::request_body`] checks of every model call (which
+/// already refuses a server tool, an MCP toolset or code execution: any
+/// `tools[]` entry with a `type` other than `custom`). A request that opens the
+/// 1M-token context window with an `anthropic-beta` naming `context-1m` and is
+/// estimated above 200,000 input tokens is billed at the long-context premium,
+/// which the catalog price does not meter. Asked only of a platform-key call
+/// while a budget is in scope, as every metering check is.
+pub fn metered(
+    body: &Value,
+    client_headers: &[(String, String)],
+) -> Result<(), Unmetered> {
+    let long_context_beta = client_headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("anthropic-beta"))
+        .flat_map(|(_, value)| value.split(','))
+        .any(|beta| {
+            beta.trim()
+                .starts_with("context-1m")
+        });
+    if long_context_beta && crate::pipes::streaming::estimate_request_tokens(body) > LONG_CONTEXT_BETA_THRESHOLD {
+        return Err(Unmetered::LongContext);
+    }
+    Ok(())
+}
+
+/// Whether `policy` would change a field of the request a pass-through sends:
+/// a `temperature`, `max_tokens`, `top_p`, `frequency_penalty` or
+/// `presence_penalty` the provider sets, or a reasoning effort, under
+/// `gateway_wins` or `inject_if_missing`. A pass-through sends the caller's
+/// body, so it could not apply them.
+fn overrides_a_sent_field(
+    provider: &LLMProvider,
+    policy: &ParameterOverrideConfig,
+) -> bool {
+    let applies = |rule: &Option<OverridePolicy>| {
+        matches!(rule, Some(OverridePolicy::GatewayWins | OverridePolicy::InjectIfMissing))
+    };
+    let parameters = [
+        (&policy.temperature, "temperature"),
+        (&policy.max_tokens, "max_tokens"),
+        (&policy.top_p, "top_p"),
+        (&policy.frequency_penalty, "frequency_penalty"),
+        (&policy.presence_penalty, "presence_penalty"),
+    ];
+    parameters
+        .into_iter()
+        .any(|(rule, name)| {
+            applies(rule)
+                && provider
+                    .get_parameter(name)
+                    .is_some()
+        })
+        || applies(&policy.reasoning_effort)
+}
+
 /// The URL `endpoint` is served at on `provider`: the caller's path after an
 /// upstream that takes one (an OpenAI-compatible base URL set to the Anthropic
 /// schema), else the provider's fixed Messages endpoint, with `/count_tokens`
@@ -135,8 +198,9 @@ pub fn upstream_url(
 /// upstream must take the Anthropic Messages format, and it must run no stage
 /// that reads or rewrites the conversation or its answer, since the body and
 /// the response are never converted to the form those stages read. It must not
-/// forward the caller's front-door token either: an Anthropic upstream would
-/// receive a credential it does not take.
+/// override a request parameter the caller's body would carry (see
+/// [`overrides_a_sent_field`]), nor forward the caller's front-door token: an
+/// Anthropic upstream would receive a credential it does not take.
 pub fn unsupported_reason(config: &PipeConfig) -> Option<&'static str> {
     let crate::pipes::PipeType::LLM { provider, .. } = &config.pipe_type else {
         return Some("it is not an LLM Surface");
@@ -200,6 +264,13 @@ pub fn unsupported_reason(config: &PipeConfig) -> Option<&'static str> {
                 .as_ref()
                 .is_some_and(|tools| tools.is_active()),
             "it runs server tools",
+        ),
+        (
+            config
+                .override_policy
+                .as_ref()
+                .is_some_and(|policy| overrides_a_sent_field(provider, policy)),
+            "it overrides request parameters",
         ),
         (config.forward_caller_token, "it forwards the caller's sign-in token"),
     ];
@@ -410,6 +481,53 @@ mod tests {
         );
         assert_eq!(with(|m| m.forward_caller_token = true), Some("it forwards the caller's sign-in token"));
         assert_eq!(with(|m| m.prompt_guard = Some(prompt_guard(1))), Some("it runs Prompt Guard"));
+    }
+
+    #[test]
+    fn a_member_whose_override_policy_would_change_the_body_is_refused() {
+        let with = |max_tokens: Option<u32>, policy: ParameterOverrideConfig| {
+            let mut member = anthropic_member();
+            if let crate::pipes::PipeType::LLM { provider, .. } = &mut member.pipe_type
+                && let LLMProvider::Anthropic { max_tokens: configured, .. } = provider.as_mut()
+            {
+                *configured = max_tokens;
+            }
+            member.override_policy = Some(policy);
+            unsupported_reason(&member)
+        };
+        let capped = |rule| ParameterOverrideConfig {
+            max_tokens: Some(rule),
+            ..Default::default()
+        };
+        for rule in [OverridePolicy::GatewayWins, OverridePolicy::InjectIfMissing] {
+            assert_eq!(with(Some(4096), capped(rule.clone())), Some("it overrides request parameters"), "{rule:?}");
+        }
+        assert_eq!(with(Some(4096), capped(OverridePolicy::ClientWins)), None, "the caller's value wins anyway");
+        assert_eq!(with(None, capped(OverridePolicy::GatewayWins)), None, "no value of the Surface's own to set");
+        assert_eq!(with(None, ParameterOverrideConfig::default()), None);
+        let effort = ParameterOverrideConfig {
+            reasoning_effort: Some(OverridePolicy::GatewayWins),
+            reasoning_effort_value: Some("high".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(with(None, effort), Some("it overrides request parameters"), "a reasoning effort");
+    }
+
+    #[test]
+    fn a_long_context_beta_is_metered_only_below_its_premium_threshold() {
+        let beta = |value: &str| vec![("anthropic-beta".to_string(), value.to_string())];
+        let long = serde_json::json!({ "messages": [{ "role": "user", "content": "word ".repeat(250_000) }] });
+        let short = serde_json::json!({ "messages": [{ "role": "user", "content": "hello" }] });
+
+        assert_eq!(metered(&long, &beta("context-1m-2025-08-07")), Err(Unmetered::LongContext));
+        assert_eq!(
+            metered(&long, &beta("interleaved-thinking-2025-05-14, context-1m-2025-08-07")),
+            Err(Unmetered::LongContext),
+            "a beta among several"
+        );
+        assert_eq!(metered(&short, &beta("context-1m-2025-08-07")), Ok(()), "below the premium threshold");
+        assert_eq!(metered(&long, &beta("interleaved-thinking-2025-05-14")), Ok(()), "no long-context beta");
+        assert_eq!(metered(&long, &[]), Ok(()));
     }
 
     #[test]

@@ -23,6 +23,34 @@ Feature: IDE Surface Anthropic pass-through
     Then the caller receives the Anthropic event stream from provider "bravo" unchanged
     And provider "bravo" received the Anthropic Messages request unchanged
 
+  Scenario: A token count reaches the Anthropic LLM Surface unchanged and records no usage
+    Given provider "bravo" can return chat completions
+    And the operator can use the Admin API
+    And the operator has published Anthropic LLM Surface "claude-chat" for route "/ide-claude-chat" targeting provider "bravo"
+    And the operator has published IDE Surface "developer-tools" for route "/ide-chat"
+    And IDE Surface "developer-tools" publishes LLM Surface "claude-chat" as model "claude"
+    And IDE Surface "developer-tools" passes Anthropic Messages requests through
+    And secret "ide-api-keys" contains caller API key "valid-ide-key"
+    And IDE Surface "developer-tools" requires "API Key" source authentication using secret "ide-api-keys"
+    And the caller has sent an Anthropic Messages request for model "claude" to IDE Surface "developer-tools" with caller API key "valid-ide-key"
+    When the caller counts the tokens of an Anthropic Messages request for model "claude" on IDE Surface "developer-tools" with caller API key "valid-ide-key"
+    Then the caller receives the token count from provider "bravo" unchanged
+    And provider "bravo" received the token count request unchanged
+    And LLM Surface "claude-chat" telemetry reports 18 total tokens
+
+  Scenario: A token count without the caller's API key is refused in the Anthropic error format
+    Given provider "bravo" can return chat completions
+    And the operator can use the Admin API
+    And the operator has published Anthropic LLM Surface "claude-chat" for route "/ide-claude-chat" targeting provider "bravo"
+    And the operator has published IDE Surface "developer-tools" for route "/ide-chat"
+    And IDE Surface "developer-tools" publishes LLM Surface "claude-chat" as model "claude"
+    And IDE Surface "developer-tools" passes Anthropic Messages requests through
+    And secret "ide-api-keys" contains caller API key "valid-ide-key"
+    And IDE Surface "developer-tools" requires "API Key" source authentication using secret "ide-api-keys"
+    When the caller counts the tokens of an Anthropic Messages request for model "claude" on IDE Surface "developer-tools"
+    Then the caller is rejected by source authentication in the Anthropic error format
+    And provider "bravo" received no token count requests
+
   Scenario: A routing rule reads the Anthropic Messages request as the caller wrote it
     Given provider "bravo" can return chat completions
     And provider "delta" can return chat completions
