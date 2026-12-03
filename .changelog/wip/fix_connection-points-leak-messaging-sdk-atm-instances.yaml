@@ -8,8 +8,10 @@ changes:
         Homebrew's externally managed python3 refuses to install into, so the changelog check
         failed on a fresh macOS setup. make install-python-deps now installs a pinned PyYAML
         into a repository-local .venv, and make install-deps runs it. make lint-changelog
-        validates the fragments as CI does, and the CI changelog job uses the .venv when it
-        has PyYAML. make shellcheck lints the tracked shell scripts. make lint now runs both.
+        validates every fragment as CI does, then requires the current branch's fragment, and
+        the CI changelog job uses the .venv when it has PyYAML. make shellcheck lints the
+        tracked shell scripts, and make install-deps installs ShellCheck. make lint now runs
+        both.
         The workflows install the same pinned PyYAML.
     - timestamp: '2026-12-03T00:00:00.000Z'
       title: Make install-deps finish every step and explain why Git hooks were skipped
@@ -34,7 +36,8 @@ changes:
         be enabled, when a connection point listener stops, is replaced or is never registered
         during start-up or reconnect, on every exit from out-of-band invitation and acceptance,
         after out-of-band approval and trust ping, including a trust ping cancelled mid-flight,
-        and when a mediator compatibility probe times out or is cancelled. Reconnect behaviour and runtime
+        and when a mediator compatibility probe times out or is cancelled. A shutdown keeps
+        running when the task that started it is cancelled. Reconnect behaviour and runtime
         status reporting are unchanged.
   removed: []
   security: []

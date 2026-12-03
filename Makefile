@@ -80,7 +80,7 @@ SKIP_CLEAN_STALE ?= 0
 # narrows it to the cargo tools its checks run.
 VERIFY_CARGO_TOOLS ?= $(CARGO_TOOLS)
 VERIFY_LLVM_TOOLS ?= 1
-DEPS := jq pre-commit gitleaks
+DEPS := jq pre-commit gitleaks shellcheck
 # Python packages the changelog tooling imports. Homebrew's python3 is
 # externally managed (PEP 668), so a plain `pip install` into it fails; these go
 # into a repo-local venv instead. lint-changelog falls back to whatever python3
@@ -734,9 +734,8 @@ lint-changelog: ## Validate changelog fragments like CI, requiring the current b
 		exit 1; \
 	}; \
 	branch="$$(git rev-parse --abbrev-ref HEAD)"; \
-	if [ "$$branch" = "main" ] || [ "$$branch" = "HEAD" ]; then \
-		"$$py" .github/scripts/changelog.py check; \
-	else \
+	"$$py" .github/scripts/changelog.py check; \
+	if [ "$$branch" != "main" ] && [ "$$branch" != "HEAD" ]; then \
 		"$$py" .github/scripts/changelog.py check --require "$$branch"; \
 	fi
 	@echo "$(GREEN)✅ Changelog fragments are valid!$(NC)"

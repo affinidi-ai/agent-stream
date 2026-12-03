@@ -302,7 +302,7 @@ impl ShutdownGuard {
 
     pub async fn shutdown(mut self) {
         if let Some(atm) = self.atm.take() {
-            atm.graceful_shutdown().await;
+            let _ = tokio::spawn(async move { atm.graceful_shutdown().await }).await;
         }
     }
 
