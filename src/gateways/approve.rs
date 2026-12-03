@@ -163,6 +163,7 @@ pub async fn approve_gateway<
     )
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to build DIDComm client: {}", e)))?;
+    let shutdown = client.shutdown_guard();
 
     client
         .register_profile()
@@ -318,16 +319,17 @@ pub async fn approve_gateway<
     .thid(uuid::Uuid::new_v4().to_string())
     .finalize();
 
-    client
+    let sent = client
         .pack_and_send_message(
             &connection_accepted_msg,
             &pending_conn.their_temporary_did,
             &pending_conn.our_temporary_did,
         )
-        .await
-        .map_err(|e| {
-            (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to send connection-accepted message: {}", e))
-        })?;
+        .await;
+    shutdown.shutdown().await;
+    sent.map_err(|e| {
+        (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to send connection-accepted message: {}", e))
+    })?;
 
     info!("✓ Connection-accepted sent successfully with gateway CP DID: {}", gateway_cp_did);
 

@@ -956,8 +956,12 @@ pub async fn trust_ping_mediator<S: MediatorStore>(
     tracing::info!("🔵 [{request_id}] Sending trust ping...");
     let ping = client
         .trust_ping_mediator(&mediator.did, std::time::Duration::from_secs(5))
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Trust ping failed: {}", e)))?;
+        .await;
+    client
+        .shutdown_guard()
+        .shutdown()
+        .await;
+    let ping = ping.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Trust ping failed: {}", e)))?;
 
     let total_elapsed = total_start.elapsed();
     tracing::warn!("🏁 [{request_id}] Trust ping operation COMPLETE - total time: {}ms", total_elapsed.as_millis());

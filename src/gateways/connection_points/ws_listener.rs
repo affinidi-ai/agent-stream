@@ -2126,9 +2126,16 @@ async fn create_atm_instance(
     .await?;
 
     info!("Adding profile to ATM with WebSocket enabled...");
-    client
+    if let Err(e) = client
         .enable_websocket()
-        .await?;
+        .await
+    {
+        client
+            .shutdown_guard()
+            .shutdown()
+            .await;
+        return Err(e);
+    }
 
     Ok(client)
 }

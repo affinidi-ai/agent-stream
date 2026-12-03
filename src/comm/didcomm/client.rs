@@ -136,9 +136,13 @@ impl DIDCommClient {
             .await
             .map_err(|e| format!("Failed to initialize ATM: {}", e))?;
 
-        let profile = ATMProfile::new(&atm, alias, did, mediator_did)
-            .await
-            .map_err(|e| format!("Failed to create ATM profile: {:?}", e))?;
+        let profile = match ATMProfile::new(&atm, alias, did, mediator_did).await {
+            Ok(profile) => profile,
+            Err(e) => {
+                atm.graceful_shutdown().await;
+                return Err(format!("Failed to create ATM profile: {:?}", e));
+            }
+        };
 
         Ok(Self {
             atm: Arc::new(atm),
@@ -246,6 +250,15 @@ impl DIDCommClient {
         &self.atm
     }
 
+    /// Returns a guard that shuts this client's ATM down when dropped. The ATM
+    /// runs background tasks that keep it alive after the client is dropped, so
+    /// a client that is not handed on must be shut down on every return path.
+    pub fn shutdown_guard(&self) -> ShutdownGuard {
+        ShutdownGuard {
+            atm: Some(self.atm.as_ref().clone()),
+        }
+    }
+
     pub fn profile(&self) -> &Arc<ATMProfile> {
         &self.profile
     }
@@ -261,6 +274,39 @@ impl DIDCommClient {
             .map_err(|_| "System clock is before Unix epoch".to_string())?
             .as_secs();
         decode_oob_invite(&body, now)
+    }
+}
+
+/// Shuts an ATM down when dropped, unless it was shut down in place with
+/// [`ShutdownGuard::shutdown`] or released with [`ShutdownGuard::disarm`].
+#[must_use]
+pub struct ShutdownGuard {
+    atm: Option<ATM>,
+}
+
+impl ShutdownGuard {
+    pub async fn shutdown(mut self) {
+        if let Some(atm) = self.atm.take() {
+            atm.graceful_shutdown().await;
+        }
+    }
+
+    pub fn disarm(mut self) {
+        self.atm = None;
+    }
+}
+
+impl Drop for ShutdownGuard {
+    fn drop(&mut self) {
+        let Some(atm) = self.atm.take() else {
+            return;
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                handle.spawn(async move { atm.graceful_shutdown().await });
+            }
+            Err(_) => tracing::warn!("ATM dropped outside a Tokio runtime; it could not be shut down"),
+        }
     }
 }
 
@@ -291,5 +337,69 @@ mod tests {
         assert!(decode_oob_invite(&response(100), 100).is_err());
         assert!(decode_oob_invite(br#"{"data":"not-base64"}"#, 100).is_err());
         assert!(decode_oob_invite(br#"{"unexpected":true}"#, 100).is_err());
+    }
+
+    async fn client() -> DIDCommClient {
+        DIDCommClient::new("did:example:client".to_string(), Vec::new(), None, None)
+            .await
+            .unwrap()
+    }
+
+    fn alive_tasks() -> usize {
+        tokio::runtime::Handle::current()
+            .metrics()
+            .num_alive_tasks()
+    }
+
+    async fn alive_tasks_drop_below(limit: usize) -> bool {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while alive_tasks() >= limit {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .is_ok()
+    }
+
+    #[tokio::test]
+    async fn shutting_a_guard_down_stops_the_client_background_tasks() {
+        let client = client().await;
+        let running = alive_tasks();
+        assert!(running > 0);
+
+        client
+            .shutdown_guard()
+            .shutdown()
+            .await;
+
+        assert!(alive_tasks_drop_below(running).await);
+    }
+
+    #[tokio::test]
+    async fn dropping_a_guard_stops_the_client_background_tasks() {
+        let client = client().await;
+        let running = alive_tasks();
+        assert!(running > 0);
+
+        drop(client.shutdown_guard());
+
+        assert!(alive_tasks_drop_below(running).await);
+    }
+
+    #[tokio::test]
+    async fn a_disarmed_guard_leaves_the_client_running() {
+        let client = client().await;
+        let running = alive_tasks();
+
+        client
+            .shutdown_guard()
+            .disarm();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        assert_eq!(alive_tasks(), running);
+        client
+            .shutdown_guard()
+            .shutdown()
+            .await;
     }
 }
