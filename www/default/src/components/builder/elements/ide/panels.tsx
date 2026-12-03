@@ -445,6 +445,20 @@ export const IdeCatalogPanel: React.FC<ConfigPanelProps> = ({
         Team budgets do not apply. Needs Caller Context that reads neither header, such as mTLS or
         an API key in its own header.
       </p>
+      {config?.anthropic_passthrough === true && config?.forward_caller_credential === true && (
+        <div
+          className="alert alert-warning py-2 mt-2 mb-0 ms-3"
+          role="note"
+          data-testid="ide-catalog-forward-caller-credential-warning"
+          style={{ fontSize: '11px' }}
+        >
+          <i className="fas fa-exclamation-triangle me-1" />
+          Each caller&apos;s credential goes to the host its member LLM Surface calls, which can be
+          a host other than Anthropic&apos;s. Anyone who can edit a member can point it at a host of
+          their own and receive those credentials, and a host that does not check them serves
+          callers outside their budgets.
+        </div>
+      )}
     </div>
   );
 };

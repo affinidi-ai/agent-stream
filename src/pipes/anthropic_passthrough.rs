@@ -148,6 +148,30 @@ pub fn forwarding_unsupported_reason(config: &PipeConfig) -> Option<&'static str
     (!checks_the_credential).then_some("its upstream stores no key and is not Anthropic's own API")
 }
 
+/// The host a member that takes pass-through sends its callers' own
+/// credential to, when that is not Anthropic's own API: a compatible host the
+/// operator chose, which receives every caller's credential. `None` for an
+/// Anthropic provider, which always calls Anthropic's own API.
+pub fn non_anthropic_credential_host(config: &PipeConfig) -> Option<String> {
+    let crate::pipes::PipeType::LLM { provider, .. } = &config.pipe_type else {
+        return None;
+    };
+    if matches!(provider.as_ref(), LLMProvider::Anthropic { .. }) {
+        return None;
+    }
+    let url = upstream_url(provider, PassthroughEndpoint::Messages);
+    Some(
+        url::Url::parse(&url)
+            .ok()
+            .and_then(|parsed| {
+                parsed
+                    .host_str()
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| "an unreadable endpoint".to_string()),
+    )
+}
+
 /// Why an IDE Surface whose caller authentication is `source_auth` cannot
 /// forward its callers' own Anthropic credential, or `None` when it can. The
 /// credential travels in `x-api-key` or `Authorization`, so the front door
@@ -512,6 +536,12 @@ mod tests {
             forwarding_unsupported_reason(&without_stored_key(compatible_gateway())),
             Some("its upstream stores no key and is not Anthropic's own API"),
             "a keyless gateway may serve any value, priced from the catalog or not"
+        );
+        assert_eq!(non_anthropic_credential_host(&anthropic_member()), None);
+        assert_eq!(
+            non_anthropic_credential_host(&compatible_gateway()).as_deref(),
+            Some("gateway.example"),
+            "a compatible host the operator chose is named"
         );
     }
 

@@ -7,7 +7,13 @@ function renderPanel(config: Record<string, unknown>) {
   const updateFields = jest.fn();
   render(
     <IdeCatalogPanel
-      node={{ id: 'ide-catalog', type: 'ide-catalog', config } as any}
+      node={{
+        id: 'ide-catalog',
+        type: 'ide-catalog',
+        label: 'Catalogue',
+        configured: true,
+        config,
+      }}
       config={config}
       updateField={updateField}
       updateFields={updateFields}
@@ -33,6 +39,15 @@ describe('IdeCatalogPanel — Anthropic pass-through', () => {
 
     expect(forwarding.disabled).toBe(true);
     expect(forwarding.checked).toBe(false);
+    expect(screen.queryByTestId('ide-catalog-forward-caller-credential-warning')).toBeNull();
+  });
+
+  it('warns that a member host receives the callers credentials while forwarding is on', () => {
+    renderPanel({ anthropic_passthrough: true, forward_caller_credential: true });
+
+    expect(
+      screen.getByTestId('ide-catalog-forward-caller-credential-warning').textContent
+    ).toContain('point it at a host of their own');
   });
 
   it('offers credential forwarding once pass-through is on', () => {
@@ -40,6 +55,7 @@ describe('IdeCatalogPanel — Anthropic pass-through', () => {
 
     expect(forwarding.disabled).toBe(false);
     expect(forwarding.checked).toBe(false);
+    expect(screen.queryByTestId('ide-catalog-forward-caller-credential-warning')).toBeNull();
     fireEvent.click(forwarding);
     expect(updateField).toHaveBeenCalledWith('forward_caller_credential', true);
   });

@@ -295,13 +295,20 @@ async fn validate_ide_catalog(
                     member.pipe_id, reason
                 )));
             }
-            if config.forwards_caller_credential()
-                && let Some(reason) = crate::pipes::anthropic_passthrough::forwarding_unsupported_reason(&resolved)
-            {
-                return Err(AppError::InvalidInput(format!(
-                    "IDE catalog member '{}' cannot be sent its callers' own credential: {}",
-                    member.pipe_id, reason
-                )));
+            if config.forwards_caller_credential() {
+                if let Some(reason) = crate::pipes::anthropic_passthrough::forwarding_unsupported_reason(&resolved) {
+                    return Err(AppError::InvalidInput(format!(
+                        "IDE catalog member '{}' cannot be sent its callers' own credential: {}",
+                        member.pipe_id, reason
+                    )));
+                }
+                if let Some(host) = crate::pipes::anthropic_passthrough::non_anthropic_credential_host(&resolved) {
+                    warn!(
+                        member = %member.pipe_id,
+                        host = %host,
+                        "IDE catalog member sends its callers' own Anthropic credential to a host other than Anthropic's own API; anyone who can edit it can repoint it"
+                    );
+                }
             }
         }
     }
