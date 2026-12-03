@@ -187,14 +187,12 @@ fn surface_names_text(names: &[String]) -> String {
     }
 }
 
-/// The models of `retiring` an installed notice names when `surfaces`
-/// Surfaces are affected: all of them up to `MAX_NAMED_SURFACES` Surfaces,
-/// else the first `MAX_COUNTED_MODELS`.
-pub(crate) fn named_models(
-    retiring: &[RetiringModel],
-    surfaces: usize,
-) -> &[RetiringModel] {
-    if surfaces <= MAX_NAMED_SURFACES {
+/// The `retiring` models an installed notice's message names: all of them
+/// up to `MAX_NAMED_SURFACES` Surfaces, else the first `MAX_COUNTED_MODELS`
+/// in the notice's earliest-retirement-first order.
+pub(crate) fn named_models(notice: &UpdateNotice) -> &[RetiringModel] {
+    let retiring = notice.retiring.as_slice();
+    if notice.surfaces.len() <= MAX_NAMED_SURFACES {
         return retiring;
     }
     &retiring[..retiring
@@ -247,7 +245,7 @@ fn affected_surfaces_text(notice: &UpdateNotice) -> String {
             ));
         }
     } else {
-        for model in named_models(&notice.retiring, surfaces) {
+        for model in named_models(notice) {
             text.push_str(&format!(
                 " {}: {}, {}.",
                 display_text(&model.model),
@@ -714,21 +712,34 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn test_named_models_are_every_model_up_to_named_surfaces_else_the_counted_ones() {
-        let models: Vec<RetiringModel> = ["a", "b", "c", "d"]
+    fn test_named_models_are_every_model_up_to_named_surfaces_else_the_earliest_counted_ones() {
+        let models = |count: usize| -> Vec<RetiringModel> {
+            [
+                ("a", "2027-03-01T00:00:00Z"),
+                ("b", "2027-03-01T00:00:00Z"),
+                ("c", "2027-03-01T00:00:00Z"),
+                ("d", "2027-02-01T00:00:00Z"),
+            ]
             .iter()
-            .map(|model| retiring(model, None, &["Surface alpha"]))
-            .collect();
-        let names = |surfaces| -> Vec<String> {
-            named_models(&models, surfaces)
+            .take(count)
+            .map(|(model, retires_at)| retiring(model, Some(retires_at), &["Surface alpha"]))
+            .collect()
+        };
+        let names = |models: Vec<RetiringModel>, surfaces: usize| -> Vec<String> {
+            let surfaces = (0..surfaces)
+                .map(|index| format!("s{index}"))
+                .collect();
+            let notice =
+                UpdateNotice::installed(manifest(4), true, Vec::new(), surfaces, Vec::new()).with_retiring(models);
+            named_models(&notice)
                 .iter()
                 .map(|model| model.model.clone())
                 .collect()
         };
 
-        assert_eq!(names(MAX_NAMED_SURFACES), vec!["a", "b", "c", "d"]);
-        assert_eq!(names(MAX_NAMED_SURFACES + 1), vec!["a", "b", "c"]);
-        assert_eq!(named_models(&models[..2], MAX_NAMED_SURFACES + 1).len(), 2);
+        assert_eq!(names(models(4), MAX_NAMED_SURFACES), vec!["d", "a", "b", "c"]);
+        assert_eq!(names(models(4), MAX_NAMED_SURFACES + 1), vec!["d", "a", "b"]);
+        assert_eq!(names(models(2), MAX_NAMED_SURFACES + 1), vec!["a", "b"]);
     }
 
     fn held_back(sequence: u64) -> UpdateNotice {

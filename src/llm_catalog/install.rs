@@ -89,10 +89,6 @@ impl PostInstall {
         };
         let affected = affected_pipes(&usage, &lifecycle_providers(&changes.removed)).pipes;
         let retiring = retiring_models(&affected);
-        let announced: BTreeSet<String> = named_models(&retiring, affected.len())
-            .iter()
-            .map(|model| model.model.clone())
-            .collect();
         let surfaces: Vec<String> = affected
             .into_iter()
             .map(|pipe| pipe.pipe_name)
@@ -109,6 +105,10 @@ impl PostInstall {
             changes.overwritten.clone(),
         )
         .with_retiring(retiring);
+        let announced: BTreeSet<String> = named_models(&notice)
+            .iter()
+            .map(|model| model.model.clone())
+            .collect();
         self.notify(&notice).await;
         if let (Some(pipe_store), Some(notifications)) = (&self.pipe_store, &self.notifications) {
             super::lifecycle_notices::run_lifecycle_notices(
