@@ -301,7 +301,9 @@ changes:
         lowercase hexadecimal digits instead of a hyphenated UUID, the form Agent Gateway and
         Agent Watch use. An `X-Gateway-Trace-Id` in the hyphenated form is still continued and
         is written without hyphens; a braced or `urn:uuid:` value and an all-zero id are no
-        longer continued. Migration: a consumer that stores or compares these ids must remove
+        longer continued. The `trace_id` field of a Sandbox run follows the same rule: a
+        valid id is kept in this form, and any other value is replaced by a new trace id
+        instead of being recorded as sent. Migration: a consumer that stores or compares these ids must remove
         the hyphens and lowercase the ids it already holds before matching them.
     - timestamp: '2026-11-24T18:00:00.000Z'
       title: Send event_id and occurred_at at the top level of webhook and stream deliveries
