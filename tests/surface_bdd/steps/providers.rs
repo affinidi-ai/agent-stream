@@ -279,6 +279,86 @@ async fn provider_received_chat_prompt(
     );
 }
 
+#[then(expr = "provider {string} received no Anthropic Messages requests")]
+async fn provider_received_no_anthropic_messages(
+    world: &mut SurfaceWorld,
+    provider_name: String,
+) {
+    let requests = world
+        .provider(&provider_name)
+        .server
+        .received_anthropic_messages()
+        .await;
+    assert!(requests.is_empty(), "expected provider {provider_name:?} to receive no Anthropic Messages requests");
+}
+
+#[then(expr = "provider {string} received no token count requests")]
+async fn provider_received_no_token_counts(
+    world: &mut SurfaceWorld,
+    provider_name: String,
+) {
+    let requests = world
+        .provider(&provider_name)
+        .server
+        .received_token_counts()
+        .await;
+    assert!(requests.is_empty(), "expected provider {provider_name:?} to receive no token count requests");
+}
+
+#[then(expr = "provider {string} received the token count request unchanged")]
+async fn provider_received_token_count_unchanged(
+    world: &mut SurfaceWorld,
+    provider_name: String,
+) {
+    let requests = world
+        .provider(&provider_name)
+        .server
+        .received_token_counts()
+        .await;
+    assert_eq!(requests.len(), 1, "expected provider {provider_name:?} to receive one token count request");
+    let received = &requests[0];
+    let sent = anthropic_token_count_body("");
+    for field in ["messages", "context_management"] {
+        assert_eq!(received.body[field], sent[field], "expected {field} to reach the provider unchanged");
+    }
+    assert_eq!(received.body["model"], "mock-small", "expected the LLM Surface's own model");
+    assert_eq!(
+        received
+            .headers
+            .get("anthropic-beta")
+            .map(String::as_str),
+        Some(ANTHROPIC_BETA),
+        "expected the caller's anthropic-beta header"
+    );
+}
+
+#[then(expr = "provider {string} received the Anthropic Messages request unchanged")]
+async fn provider_received_anthropic_message_unchanged(
+    world: &mut SurfaceWorld,
+    provider_name: String,
+) {
+    let requests = world
+        .provider(&provider_name)
+        .server
+        .received_anthropic_messages()
+        .await;
+    assert_eq!(requests.len(), 1, "expected provider {provider_name:?} to receive one Anthropic Messages request");
+    let received = &requests[0];
+    let sent = anthropic_message_body("", false);
+    for field in ["max_tokens", "messages", "context_management"] {
+        assert_eq!(received.body[field], sent[field], "expected {field} to reach the provider unchanged");
+    }
+    assert_eq!(received.body["model"], "mock-small", "expected the LLM Surface's own model");
+    assert_eq!(
+        received
+            .headers
+            .get("anthropic-beta")
+            .map(String::as_str),
+        Some(ANTHROPIC_BETA),
+        "expected the caller's anthropic-beta header"
+    );
+}
+
 #[then(expr = "provider {string} received the chat completion request")]
 async fn provider_received_chat_completion_request(
     world: &mut SurfaceWorld,

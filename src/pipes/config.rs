@@ -2226,6 +2226,7 @@ mod tests {
                     },
                 ],
                 client_auth: None,
+                anthropic_passthrough: None,
             },
         };
 

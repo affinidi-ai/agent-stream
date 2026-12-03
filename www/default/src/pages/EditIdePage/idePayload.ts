@@ -4,6 +4,7 @@ import type { CanvasNode } from '../../components/builder/SurfaceCanvas';
 import {
   composeIdeRoute,
   readIdeClientAuth,
+  readIdeDispatch,
   readIdeMembers,
   readIdeOpaPolicy,
   readIdeRateLimit,
@@ -52,6 +53,7 @@ export function composeIdePayload(args: ComposeIdePayloadArgs): Record<string, u
   const members = readIdeMembers(nodes);
   const src = readIdeSource(nodes);
   const clientAuth = readIdeClientAuth(nodes);
+  const dispatch = readIdeDispatch(nodes);
   const opa = readIdeOpaPolicy(nodes);
   const rl = readIdeRateLimit(nodes);
   const sourceAuth = readIdeSourceAuth(nodes, id);
@@ -95,6 +97,7 @@ export function composeIdePayload(args: ComposeIdePayloadArgs): Record<string, u
               oauth_identifier_id: clientAuth.oauth_identifier_id || undefined,
             }
           : undefined,
+        anthropic_passthrough: dispatch.anthropic_passthrough ? { enabled: true } : undefined,
       },
     },
     opa_policy: opa.present

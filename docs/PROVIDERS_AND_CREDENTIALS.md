@@ -1508,8 +1508,14 @@ credit left: `PipeError::NotMetered { unmetered, call: Upstream }`
   prices it; with no tier, reported input above the threshold bills at
   `LONG_CONTEXT_INPUT_RATIO` (2x) and `LONG_CONTEXT_OUTPUT_RATIO` (1.5x).
 
+An IDE Surface's Anthropic pass-through also refuses a request whose
+`anthropic-beta` names a `context-1m` beta and which is estimated above 200k
+input tokens (`context_not_metered`, `anthropic_passthrough::metered`; see
+[IDE_SURFACES.md](IDE_SURFACES.md#what-runs)).
+
 `strip_cost_raising_parameters` drops a `service_tier` other than `auto`,
-`default`, `flex` or `standard_only`.
+`default`, `flex` or `standard_only`, and a `speed` other than `standard`
+(Anthropic's fast mode, billed at a premium).
 
 `PipeError::platform_refusal` and `PlatformRefusal` carry either refusal
 (budget or metering) through retries, pools and Comparer or Summariser Candidates. The handlers
