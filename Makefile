@@ -18,9 +18,9 @@ SHELL := /bin/bash
         config-certs config-debug config-debug-dev config-debug-x config-test config-release install-deps install-rust-deps verify-rust-deps verify-xml-libs fix-xml-libs install-git-hooks \
         docker-build-local docker-build-local-dev docker-rebuild-local docker-rebuild-local-dev docker-run docker-run-dev docker-shell docker-network \
         config-docker \
-	test test-unit test-bins test-integration test-policies test-coverage test-junit test-rust-ci test-bdd npm-test npm-test-ci npm-build npm-build-ci npm-install npm-install-ci clippy clippy-ci fmt fmt-www-all fmt-check lint lint-bdd-gherkin npm-lint npm-lint-www-all npm-lint-ci check cargo-build-ci node-ci rust-ci node-local rust-local local audit-www-all audit-fix-www-all license-check \
+	test test-unit test-bins test-integration test-policies test-coverage test-junit test-rust-ci test-bdd npm-test npm-test-ci npm-build npm-build-ci npm-install npm-install-ci clippy clippy-ci fmt fmt-www-all fmt-check lint lint-bdd-gherkin npm-lint npm-lint-www-all npm-lint-ci check cargo-build-ci node-ci rust-ci ci-happy ci-happy-full ci-happy-quick ci-fmt ci-clippy ci-audit ci-deny ci-frontend ci-frontend-lint ci-local-tooling ci-docs ci-gherkin ci-changelog ci-toolchain ci-test ci-coverage ci-surface-bdd node-local rust-local local audit-www-all audit-fix-www-all license-check \
         www www-dev \
-        clean clean-all clear-storage clear-storage-local \
+        clean clean-all clean-stale clear-storage clear-storage-local \
         setup-dynamodb \
         generate-cert trust-cert mediator mediator-up mediator-down \
         ngrok pre-commit pre-commit-rust pre-commit-rust-test pre-commit-node dev full-setup release \
@@ -62,6 +62,21 @@ endif
 endif
 endif
 CARGO_TOOLS := cargo-llvm-cov cargo-nextest cargo-audit cargo-deny cargo-watch
+# Only clean-stale needs these, and a missing one costs disk, not a broken
+# build, so a failed install is not fatal and verify-rust-deps and clean-stale
+# only warn about it.
+OPTIONAL_CARGO_TOOLS := cargo-sweep@0.8.0
+# clean-stale keeps the newest incremental cache of each crate name and drops
+# the others once no build touched them for this many hours,
+INCREMENTAL_KEEP_HOURS ?= 168
+# and other build artifacts untouched for this many days.
+SWEEP_KEEP_DAYS ?= 7
+# 1 makes clean-stale, and so make local and ci-happy-*, prune nothing.
+SKIP_CLEAN_STALE ?= 0
+# What verify-rust-deps checks besides the Homebrew formulae; ci-happy-quick
+# narrows it to the cargo tools its checks run.
+VERIFY_CARGO_TOOLS ?= $(CARGO_TOOLS)
+VERIFY_LLVM_TOOLS ?= 1
 DEPS := jq pre-commit gitleaks
 COVERAGE_THRESHOLD ?= 37
 WWW_DIR ?= www/default
@@ -111,15 +126,19 @@ install-rust-deps: ## Install Rust build toolchain dependencies (sccache, lld, e
 	@brew install $(RUST_DEPS) 2>/dev/null || true
 	@rustup component add llvm-tools-preview
 	@for tool in $(CARGO_TOOLS); do cargo install $$tool --locked; done
+	@for tool in $(OPTIONAL_CARGO_TOOLS); do cargo install $$tool --locked || true; done
 	@echo "$(GREEN)✅ Rust dependencies installed!$(NC)"
 
 verify-rust-deps: ## Verify Rust build toolchain dependencies (sccache, lld, etc.)
 	@echo "$(BLUE)📦 Verifying Rust build dependencies...$(NC)"
 	@brew ls --version $(RUST_DEPS) 2>/dev/null || (echo "$(RED)❌ Rust dependencies are not installed. Please run 'make install-rust-deps' to install them.$(NC)" && exit 1)
-	@for tool in $(CARGO_TOOLS); do \
+	@for tool in $(VERIFY_CARGO_TOOLS); do \
 		command -v $$tool >/dev/null 2>&1 || (echo "$(RED)❌ $$tool not found. Please run 'make install-rust-deps' to install it.$(NC)" && exit 1); \
 	done
-	@rustup component list --installed 2>/dev/null | grep -q llvm-tools || (echo "$(RED)❌ llvm-tools-preview not installed. Please run 'make install-rust-deps'.$(NC)" && exit 1)
+	@[ "$(VERIFY_LLVM_TOOLS)" = 0 ] || rustup component list --installed 2>/dev/null | grep -q llvm-tools || (echo "$(RED)❌ llvm-tools-preview not installed. Please run 'make install-rust-deps'.$(NC)" && exit 1)
+	@for tool in $(OPTIONAL_CARGO_TOOLS); do \
+		command -v $${tool%@*} >/dev/null 2>&1 || echo "$(YELLOW)⚠️  $${tool%@*} not found, so make clean-stale prunes only the incremental caches. Install it with 'cargo install $$tool --locked'.$(NC)"; \
+	done
 	@$(MAKE) --no-print-directory verify-xml-libs
 	@echo "$(GREEN)✅ Rust dependencies verified!$(NC)"
 
@@ -623,6 +642,115 @@ confidence-full: ## Run the full release-confidence suite, including the applian
 	@$(MAKE) test-integration
 	@echo "$(GREEN)✅ Full release-confidence suite passed!$(NC)"
 
+# --- ci-happy: each target runs one job of .github/workflows/{ci,checks,release-guards}.yml
+# with that job's own commands. Keep them in step with the workflows. Not mirrored:
+# the smoke job (non-blocking in CI, and it takes port 8443 and rewrites envs/local),
+# rust-scan (needs repository secrets), the PR title check and the release workflows.
+# Unlike CI, the tools are the ones installed locally, not CI's pinned versions.
+
+# The commit the changelog job diffs the branch against, as CI diffs the PR base.
+CI_BASE ?= origin/main
+# Clippy builds into a target directory of its own, so it runs beside the tests
+# instead of waiting on the lock of theirs.
+CI_CLIPPY_TARGET_DIR ?= target/ci-clippy
+
+ci-fmt: ## CI job fmt: rustfmt check
+	@cargo fmt --all -- --check
+
+ci-clippy: ## CI job clippy-all-targets: Clippy on the binary, the surface BDD target and the BDD support target, warnings fail
+	@for target in "--bin agent-stream" "--test surface_bdd" "--test bdd_support_tests"; do \
+		echo "$(BLUE)📎 cargo clippy $$target$(NC)"; \
+		CARGO_TARGET_DIR=$(CI_CLIPPY_TARGET_DIR) cargo clippy $$target --all-features -- -D warnings; \
+	done
+
+ci-audit: ## CI job audit: cargo audit of the Rust dependencies
+	@cargo audit
+
+ci-deny: ## CI job cargo-deny: bans, licenses and sources
+	@cargo deny check bans licenses sources
+
+ci-frontend: ## CI job frontend: npm ci, audit (non-blocking), format check, lint, test, build
+	@cd $(WWW_DIR) && npm ci
+	@cd $(WWW_DIR) && npm audit --omit=dev --audit-level=high || echo "$(YELLOW)⚠️  npm audit found advisories (non-blocking, as in CI)$(NC)"
+	@cd $(WWW_DIR) && npm run format:check
+	@cd $(WWW_DIR) && npm run lint
+	@cd $(WWW_DIR) && CI=true npm test -- --watchAll=false
+	@cd $(WWW_DIR) && npm run build
+
+ci-frontend-lint: ## The frontend job's install, format check and lint, without its tests and build
+	@cd $(WWW_DIR) && npm ci
+	@cd $(WWW_DIR) && npm run format:check
+	@cd $(WWW_DIR) && npm run lint
+
+ci-docs: ## CI job docs: local links and documented Make targets
+	@python3 .github/scripts/check_docs.py
+
+ci-gherkin: ## CI job gherkin: the linter's self-test, then the feature files and step bindings
+	@python3 -m py_compile scripts/bdd-gherkin.py
+	@python3 scripts/bdd-gherkin.py --self-test
+	@python3 scripts/bdd-gherkin.py --lint
+
+ci-changelog: ## CI job changelog: validator tests, then, off main, the release check and a committed fragment for this branch against CI_BASE (needs PyYAML)
+	@python3 -m unittest discover -s .github/scripts -p 'test_*.py'
+	@branch="$$(git rev-parse --abbrev-ref HEAD)"; \
+	if [ "$$branch" != "main" ] && [ "$$branch" != "HEAD" ]; then \
+		python3 .github/scripts/changelog.py check; \
+		if git diff --name-only "$(CI_BASE)...HEAD" | grep -Fxq "CHANGELOG.md"; then \
+			echo "$(RED)❌ Update changelog fragments, not CHANGELOG.md directly$(NC)"; exit 1; \
+		fi; \
+		fragment=".changelog/wip/$${branch//\//_}.yaml"; \
+		git diff --name-status --find-renames --diff-filter=AMR "$(CI_BASE)...HEAD" | awk -F '\t' -v expected="$$fragment" ' \
+			($$1 == "A" || $$1 == "M") && $$2 == expected { found = 1 } \
+			$$1 ~ /^R[0-9]+$$/ && $$3 == expected { found = 1 } \
+			END { exit !found }' || { echo "$(RED)❌ Commit a change to $$fragment (CI compares $(CI_BASE)...HEAD)$(NC)"; exit 1; }; \
+		python3 .github/scripts/changelog.py check --require "$$branch"; \
+	fi
+
+ci-toolchain: ## CI job release guards: workflow toolchain pins match the MSRV
+	@bash scripts/check-toolchain-sync.sh
+
+ci-local-tooling: ## CI job local-tooling: tests of scripts/local/parallel.sh, the runner behind make local and ci-happy-*, and of scripts/local/clean-stale.sh
+	@bash scripts/local/test-parallel.sh
+	@bash scripts/local/test-clean-stale.sh
+
+ci-test: ## CI job test: unit and component tests of the appliance binary (needs make config-test)
+	@cargo test --bin agent-stream --all-features --no-run
+	$(call rust_test,cargo test --bin agent-stream --all-features --no-fail-fast)
+
+ci-coverage: ## CI job coverage: line coverage of the appliance binary against COVERAGE_THRESHOLD (needs make config-test)
+	$(call rust_test,$(LLVM_COV_ENV) cargo llvm-cov --bin agent-stream --all-features --summary-only --fail-under-lines $(COVERAGE_THRESHOLD))
+
+ci-surface-bdd: ## CI job surface-bdd: the surface BDD suite
+	@cargo test --test surface_bdd
+
+# The groups run side by side (scripts/local/parallel.sh; logs in tmp/local/latest/).
+# Coverage runs the same tests as ci-test (CI runs both), so ci-test is left out.
+# Coverage builds in target/llvm-cov-target, Clippy in CI_CLIPPY_TARGET_DIR and
+# the surface suite in target/, so the three builds run beside each other.
+CI_CHECK_GROUPS := "fmt=ci-fmt" "toolchain=ci-toolchain" "docs=ci-docs" "gherkin=ci-gherkin" \
+	"changelog=ci-changelog" "audit=ci-audit" "deny=ci-deny" "clippy=ci-clippy" \
+	"local-tooling=ci-local-tooling"
+CI_HAPPY_GROUPS := $(CI_CHECK_GROUPS) \
+	"frontend=ci-frontend" "coverage=ci-coverage" "surface-bdd=ci-surface-bdd"
+CI_HAPPY_QUICK_GROUPS := $(CI_CHECK_GROUPS) "frontend-lint=ci-frontend-lint"
+
+ci-happy-full: ## Run the blocking CI jobs locally as CI runs them, side by side, no autofix (PARALLEL=0: one at a time; CI_BASE=origin/main)
+	@$(MAKE) --no-print-directory clean-stale
+	@$(MAKE) --no-print-directory verify-rust-deps
+	@$(MAKE) --no-print-directory config-test
+	@MAKE="$(MAKE)" PARALLEL=$(PARALLEL) bash scripts/local/parallel.sh "CI" $(CI_HAPPY_GROUPS)
+	@secs=$$(( $$(date +%s) - $(LOCAL_STARTED) )); \
+	  echo "$(GREEN)✅ CI is happy, in $$((secs / 60))m $$((secs % 60))s.$(NC)"
+
+ci-happy: ci-happy-full ## Alias of ci-happy-full
+
+ci-happy-quick: ## Run the CI format, lint and dependency checks side by side, no tests or frontend build (PARALLEL=0: one at a time)
+	@$(MAKE) --no-print-directory clean-stale
+	@$(MAKE) --no-print-directory verify-rust-deps VERIFY_CARGO_TOOLS="cargo-audit cargo-deny" VERIFY_LLVM_TOOLS=0
+	@MAKE="$(MAKE)" PARALLEL=$(PARALLEL) bash scripts/local/parallel.sh "CI checks" $(CI_HAPPY_QUICK_GROUPS)
+	@secs=$$(( $$(date +%s) - $(LOCAL_STARTED) )); \
+	  echo "$(GREEN)✅ CI checks are happy, in $$((secs / 60))m $$((secs % 60))s; the tests are left to make ci-happy-full.$(NC)"
+
 # --- Local targets: autofix, for development workflow ---
 
 node-local: ## Run frontend checks locally with autofix (fmt + lint --fix + build + test)
@@ -644,8 +772,8 @@ rust-local: ## Run Rust checks locally with autofix (fmt + clippy --fix + audit 
 # When this make started, for the run's total on local's last line.
 LOCAL_STARTED := $(shell date +%s)
 
-# `make local`: formatting first, alone, since everything after it reads the
-# files it rewrites. Then the checks as groups side by side, then the tests
+# `make local`: clean-stale first, then formatting, alone, since everything
+# after it reads the files it rewrites. Then the checks as groups side by side, then the tests
 # (scripts/local/parallel.sh; each run's logs and summary in
 # tmp/local/<date>_<time>/, tmp/local/latest the newest). The frontend and
 # backend groups touch different folders, so nothing writes what another reads;
@@ -656,7 +784,8 @@ LOCAL_STARTED := $(shell date +%s)
 PARALLEL ?= 1
 LOCAL_CHECKS := "frontend=node-local audit" "backend=clippy cargo-build"
 LOCAL_TESTS := "backend-tests=test"
-local: ## Run all local checks with autofix: fmt, then the frontend and backend checks side by side, then the tests (PARALLEL=0: one at a time); ends with the time taken
+local: ## Run all local checks with autofix: clean-stale, fmt, then the frontend and backend checks side by side, then the tests (PARALLEL=0: one at a time); ends with the time taken
+	@$(MAKE) --no-print-directory clean-stale
 	@$(MAKE) fmt
 	@MAKE="$(MAKE)" PARALLEL=$(PARALLEL) bash scripts/local/parallel.sh "Checks" $(LOCAL_CHECKS)
 	@MAKE="$(MAKE)" PARALLEL=$(PARALLEL) bash scripts/local/parallel.sh "Tests" $(LOCAL_TESTS)
@@ -766,6 +895,12 @@ clean-cargo: INFO="cargo build artifacts"
 clean-cargo: clean-info ## Clean cargo build artifacts
 	@cargo clean 2>/dev/null || true
 	@echo "$(GREEN)✅ Cargo build artifacts cleaned!$(NC)"
+
+# scripts/local/clean-stale.sh says what it prunes and why. A bad setting stops
+# it; every other failure is only a warning.
+clean-stale: ## Keep the newest incremental cache per crate name and remove the others once untouched for INCREMENTAL_KEEP_HOURS hours (168), and build artifacts for SWEEP_KEEP_DAYS days (7), in target/ and in CARGO_TARGET_DIR too when set, saying what it cleans as it starts, showing its size before and after, the incremental folders it removed and their size, and the time taken; make local and ci-happy-* run it first (SKIP_CLEAN_STALE=1: skip it)
+	@SKIP_CLEAN_STALE='$(SKIP_CLEAN_STALE)' INCREMENTAL_KEEP_HOURS='$(INCREMENTAL_KEEP_HOURS)' SWEEP_KEEP_DAYS='$(SWEEP_KEEP_DAYS)' \
+		CI_CLIPPY_TARGET_DIR='$(CI_CLIPPY_TARGET_DIR)' bash scripts/local/clean-stale.sh
 
 clean-www: INFO="www artifacts"
 clean-www: clean-info ## Clean www artifacts

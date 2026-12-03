@@ -201,6 +201,8 @@ Do not summarise these here. Update the owning document in the same change as th
 | Frontend unit tests | `make npm-test` |
 | Playwright UI tests | `make ui-test` |
 | Lint with autofix (fmt check, Clippy `--fix`, ESLint `--fix`) | `make lint` |
+| CI's format, lint and dependency checks, no tests | `make ci-happy-quick` |
+| Blocking CI jobs as CI runs them, side by side | `make ci-happy-full` (alias `make ci-happy`) |
 | Format Rust and frontend | `make fmt` |
 | Local CI preflight | `make ci` |
 
