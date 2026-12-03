@@ -76,7 +76,22 @@ async fn caller_sends_anthropic_message_with_own_key(
     header: String,
     value: String,
 ) {
-    send_anthropic_message_with_front_door_header(world, &surface_name, &model, &header, &value, true).await;
+    let own_key = Some(("x-api-key", OWN_ANTHROPIC_KEY));
+    send_anthropic_message_with_front_door_header(world, &surface_name, &model, &header, &value, own_key).await;
+}
+
+#[when(
+    expr = "the caller sends an Anthropic Messages request for model {string} to IDE Surface {string} with their own Anthropic sign-in and header {string} value {string}"
+)]
+async fn caller_sends_anthropic_message_with_own_sign_in(
+    world: &mut SurfaceWorld,
+    model: String,
+    surface_name: String,
+    header: String,
+    value: String,
+) {
+    let own_sign_in = Some(("authorization", OWN_ANTHROPIC_SIGN_IN));
+    send_anthropic_message_with_front_door_header(world, &surface_name, &model, &header, &value, own_sign_in).await;
 }
 
 #[when(
@@ -89,23 +104,59 @@ async fn caller_sends_anthropic_message_without_own_key(
     header: String,
     value: String,
 ) {
-    send_anthropic_message_with_front_door_header(world, &surface_name, &model, &header, &value, false).await;
+    send_anthropic_message_with_front_door_header(world, &surface_name, &model, &header, &value, None).await;
 }
 
-#[then(expr = "the caller is told to send their own Anthropic credential")]
+#[then(expr = "the caller is told in the Anthropic error format to send their own Anthropic credential")]
 async fn caller_is_told_to_send_own_anthropic_credential(world: &mut SurfaceWorld) {
     let response = world
         .caller_response
         .as_ref()
         .expect("caller response should be recorded");
     assert_eq!(response.status, 401, "expected the request to be refused, got {}: {}", response.status, response.text);
+    assert_eq!(response.body["type"], "error", "expected an Anthropic error, got {}", response.text);
+    assert_eq!(response.body["error"]["type"], "authentication_error", "got {}", response.text);
     assert!(
-        response
-            .text
-            .contains("your own Anthropic credential"),
+        response.body["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("your own Anthropic credential")),
         "expected the refusal to ask for the caller's own credential, got {}",
         response.text
     );
+}
+
+#[when(
+    expr = "the caller sends a chat completion request for model {string} to IDE Surface {string} with header {string} value {string}"
+)]
+async fn caller_sends_chat_completion_with_front_door_header(
+    world: &mut SurfaceWorld,
+    model: String,
+    surface_name: String,
+    header: String,
+    value: String,
+) {
+    let route = route_for_surface(world, &surface_name);
+    let path = format!("{}/v1/chat/completions", route.trim_end_matches('/'));
+    let body = json!({
+        "model": model,
+        "messages": [{ "role": "user", "content": DEFAULT_CALLER_PROMPT }]
+    });
+    let response = world
+        .admin_client()
+        .post_caller_json_with_header(&path, body, &header, &value)
+        .await;
+    world.last_caller_prompt = Some(DEFAULT_CALLER_PROMPT.to_string());
+    world.caller_response = Some(response);
+}
+
+#[then(expr = "the caller is told the IDE Surface does not accept that API format")]
+async fn caller_is_told_the_api_format_is_not_accepted(world: &mut SurfaceWorld) {
+    let response = world
+        .caller_response
+        .as_ref()
+        .expect("caller response should be recorded");
+    assert_eq!(response.status, 404, "expected the request to be refused, got {}: {}", response.status, response.text);
+    assert_eq!(response.body["error"]["code"], "ingress_format_not_accepted", "got {}", response.text);
 }
 
 #[when(expr = "the caller sends an Anthropic Messages request for model {string} to IDE Surface {string}")]

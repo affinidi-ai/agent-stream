@@ -335,7 +335,7 @@ impl LLMHandler {
     /// priced and billed to the operator when keyless, and labelled the
     /// caller's (billing nothing) as soon as the caller offers any key, which
     /// an upstream that checks no key would still serve.
-    fn keyless_upstream_declares_a_price(pipe_config: &PipeConfig) -> bool {
+    pub(crate) fn keyless_upstream_declares_a_price(pipe_config: &PipeConfig) -> bool {
         use crate::pipes::types::llm_provider_ext::LLMProviderExt;
 
         let crate::pipes::PipeType::LLM { provider, .. } = &pipe_config.pipe_type else {

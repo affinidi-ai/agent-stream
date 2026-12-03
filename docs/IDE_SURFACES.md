@@ -186,7 +186,8 @@ See [POLICY.md](POLICY.md).
 | 403 | `model_policy_denied` | Model Policy denied |
 | 403 | `model_policy_evaluation_error` | Model Policy could not be evaluated |
 | 400 | `passthrough_not_supported` | An Anthropic pass-through request reached a member that cannot take one, or one that cannot be sent the caller's own credential; see [Anthropic pass-through](#anthropic-pass-through) |
-| 401 | `caller_credential_required` | The IDE Surface forwards the caller's own Anthropic credential and the request carried none |
+| 401 | `caller_credential_required` | The IDE Surface forwards the caller's own Anthropic credential and the request carried none of its own |
+| 404 | `ingress_format_not_accepted` | The IDE Surface does not accept the request's API format; one that forwards the caller's own Anthropic credential accepts Anthropic Messages requests and token counts only |
 
 After dispatch, refusals are the member LLM Surface's own; see
 [ARCHITECTURE.md](../ARCHITECTURE.md#front-door-and-gates). Its team gate and the
@@ -198,8 +199,8 @@ runs, as discovery does, so a model discovery hides for that reason is refused w
 
 The IDE front door's credential authenticates the caller only:
 
-- A dispatched request never offers `Authorization` or
-  `X-Agent-Stream-Upstream-Authorization` to a member's provider as the
+- Apart from the caller's own credential below, a dispatched request never offers
+  `Authorization` or `X-Agent-Stream-Upstream-Authorization` to a member's provider as the
   caller's own provider key. The front door's source auth and tenant are
   captured before the request is re-pointed. See
   [PROVIDERS_AND_CREDENTIALS.md](PROVIDERS_AND_CREDENTIALS.md#where-the-callers-key-comes-from).
@@ -300,8 +301,9 @@ relayed, and `anthropic-ratelimit-*` would describe the member's stored key. An 
 whose body cannot be read is a 502 `api_error`. A refusal of the credentials sent (see
 [PROVIDERS_AND_CREDENTIALS.md](PROVIDERS_AND_CREDENTIALS.md#a-refused-caller-key-is-final))
 gets a generic Anthropic error in place of the provider's body, which can echo part of a
-key. The circuit breaker counts a failed send, a timeout, a server error or a 429 as a failure;
-any other refusal is the request's own and leaves it as it was. On both paths, errors
+key. The circuit breaker counts a failed send, a timeout, a server error or a 429 as a failure,
+except a 429 to a call sent the caller's own credential, which is that caller's limit; any
+other refusal is the request's own and leaves it as it was. On both paths, errors
 Agent Stream raises itself, such as a policy denial or a spent quota, use the Anthropic
 error envelope, as for any Anthropic Messages request.
 
@@ -316,29 +318,49 @@ its place, so the provider meters and bills each caller on their own key or sign
 ```
 
 - The caller's `x-api-key` is sent when it sent one, else its `Authorization`, unchanged
-  (`caller_credential` in
+  and whatever the member's `override_policy.api_key` (`caller_credential` in
   [`src/pipes/anthropic_passthrough.rs`](../src/pipes/anthropic_passthrough.rs)). The
   member's stored key and every other provider credential header are dropped, and
   `anthropic-beta` is forwarded as for any pass-through request, which a sign-in token
   needs.
-- The IDE Surface must authenticate its callers on another header, such as mTLS or an API
-  key in its own header: `x-api-key` and `Authorization` carry the caller's Anthropic
-  credential. Saving refuses forwarding without pass-through, without source auth, or with
-  source auth that reads either header.
-- Only the member's own upstream is sent the credential. A request a Variant or routing
-  rule sends to another upstream is refused with 400 `passthrough_not_supported`, rather
-  than sent the stored key; so is one whose front door, after an edit on disk, reads either
-  header.
-- A request that carries neither header is refused with 401 `caller_credential_required`
-  before any provider is called.
+- The IDE Surface's source auth must read neither `x-api-key` nor `Authorization`: use
+  mTLS, an API key in its own header, or a JWT read from its own `token_header`. JWT
+  sign-in on `Authorization`, and so the bootstrap sign-in and the VS Code extension, cannot
+  be used. Saving refuses forwarding without pass-through, without source auth, or with
+  source auth that reads either header. To record each developer against their own Member,
+  give each a front-door credential of their own (an API key per Member, or a certificate
+  bound by `email_san`).
+- The IDE Surface accepts Anthropic Messages requests and token counts only. A request in
+  another API format would be sent the member's stored key, so it is refused with 404
+  `ingress_format_not_accepted`.
+- Only the member's own upstream is sent the credential, and only one that checks it.
+  Saving refuses a member whose upstream stores no key but declares a price, since such an
+  upstream may not check the credential and any value would make its priced calls free. A
+  request that reaches such a member after a later edit, that a Variant, routing rule or
+  canary split sends to another upstream, or whose front door, after an edit on disk, reads
+  either header, is refused with 400 `passthrough_not_supported` rather than sent the stored
+  key. Saving does not check a Variant's upstream: a Catalogue member that names a Variant
+  on another upstream refuses every request, and an LLM Surface that splits traffic to
+  another upstream refuses that share. The reason is logged, not told to the caller.
+- A request that carries neither header, or carries a front-door credential in it (with or
+  without its scheme, or any key of an API-key front door's secret), is refused with 401
+  `caller_credential_required` before any provider is called. On `/v1/messages` it is an
+  Anthropic `authentication_error`, whose envelope has no code; its message asks for the
+  credential in `x-api-key` or `Authorization`. A token count is refused the same way.
 - The call is labelled `client`
   ([key sources](PROVIDERS_AND_CREDENTIALS.md#key-sources)): its billed cost is zero, its
   catalog cost is still recorded against the Member and Teams, and Member and Team budgets
-  do not refuse it; token caps still apply. An operator secret in the member's
-  `upstream_headers` makes the call `platform` again.
+  do not refuse it; token caps and Surface usage limits, which count catalog cost, still
+  apply. The platform-key rules above do not apply either: `service_tier` and `speed` are
+  kept, and server tools and the 1M-token window are not refused, so the recorded catalog
+  cost leaves out what they add. An operator secret in the member's `upstream_headers`
+  makes the call `platform` again.
 - An upstream refusal of the credential gets the generic Anthropic error described above,
   never the provider's body, and is never failed over or counted against the circuit
-  breaker. The credential is never logged.
+  breaker; nor is a 429. The credential is never logged.
+- Anyone who can edit a member LLM Surface can point it at another Anthropic-compatible
+  host, which then receives the callers' credentials. Give edit rights on the members of
+  such an IDE Surface only to people you would trust with those credentials.
 
 ### Clients
 
@@ -349,6 +371,13 @@ Catalogue does not list is refused with 404 `model_not_found`. The client authen
 the IDE Surface's own source auth (see [SOURCE_AUTH.md](SOURCE_AUTH.md)); an `x-api-key`
 header is read as `Authorization` on `/v1/messages` and `/v1/messages/count_tokens` (see
 [CLIENT_API_DIALECTS.md](CLIENT_API_DIALECTS.md#authentication-header-mapping)).
+
+With `forward_caller_credential`, the client keeps its own Anthropic credential and presents
+the IDE Surface's credential separately. For Claude Code, set `ANTHROPIC_BASE_URL` to the
+Access Point, then either sign in with a Claude subscription or set `ANTHROPIC_API_KEY`, and
+send the IDE Surface's key in the header its source auth reads, for example
+`ANTHROPIC_CUSTOM_HEADERS="X-Agent-Stream-Key: <key>"`, or use a client certificate for
+mTLS.
 
 ## Model discovery
 

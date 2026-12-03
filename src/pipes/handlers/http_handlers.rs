@@ -457,14 +457,7 @@ async fn caller_credentials(
         .filter(|_| !dispatched && !front_door_reads(axum::http::header::AUTHORIZATION.as_str()));
     let provider_key = match (from_authorization.or(from_upstream_header), front_door) {
         (Some(key), Some((auth, tenant))) => {
-            let front_door_credential = match middleware {
-                Some(middleware) => {
-                    middleware
-                        .is_front_door_credential(auth, headers, tenant, key)
-                        .await
-                }
-                None => auth.presents_credential(headers, key),
-            };
+            let front_door_credential = is_front_door_credential(middleware, auth, tenant, headers, key).await;
             if front_door_credential {
                 debug!("caller provider key withheld: it is a front-door credential");
             }
@@ -478,6 +471,51 @@ async fn caller_credentials(
         provider_key,
         passthrough_credential: None,
     }
+}
+
+/// Whether `candidate` is a credential the front door `auth` accepts (see
+/// [`crate::source_auth::SourceAuthMiddleware::is_front_door_credential`]);
+/// without `middleware`, whether it is the one the request presented.
+async fn is_front_door_credential(
+    middleware: Option<&crate::source_auth::SourceAuthMiddleware>,
+    auth: &crate::source_auth::SourceAuthConfig,
+    tenant: Option<&str>,
+    headers: &axum::http::HeaderMap,
+    candidate: &str,
+) -> bool {
+    match middleware {
+        Some(middleware) => {
+            middleware
+                .is_front_door_credential(auth, headers, tenant, candidate)
+                .await
+        }
+        None => auth.presents_credential(headers, candidate),
+    }
+}
+
+/// The caller's own Anthropic credential an IDE Surface forwards (see
+/// [`crate::pipes::anthropic_passthrough::caller_credential`]), or `None` when
+/// the caller sent none or sent a front-door credential, with or without its
+/// scheme: a client given the IDE Surface's key as its Anthropic key sends it
+/// in `x-api-key` too.
+async fn forwarded_credential(
+    middleware: Option<&crate::source_auth::SourceAuthMiddleware>,
+    headers: &axum::http::HeaderMap,
+    front_door: Option<(&crate::source_auth::SourceAuthConfig, Option<&str>)>,
+) -> Option<(String, String)> {
+    let (name, value) = crate::pipes::anthropic_passthrough::caller_credential(headers)?;
+    if let Some((auth, tenant)) = front_door {
+        let without_scheme = value
+            .split_once(' ')
+            .map(|(_, token)| token.trim());
+        for candidate in std::iter::once(value.as_str()).chain(without_scheme) {
+            if is_front_door_credential(middleware, auth, tenant, headers, candidate).await {
+                debug!("caller's Anthropic credential withheld: it is a front-door credential");
+                return None;
+            }
+        }
+    }
+    Some((name, value))
 }
 
 /// The response-cache scope of a request, or `None` when it must not use the
@@ -2120,6 +2158,10 @@ async fn handle_chat_completions_inner(
     // `crate::pipes::anthropic_passthrough`). A token count is such a request
     // too, so the Surface's accepted formats admit it as Anthropic Messages.
     let passthrough_endpoint = crate::pipes::anthropic_passthrough::endpoint_for(&_pipe, &path_suffix);
+    let forward_credential = matches!(
+        &_pipe.pipe_type,
+        crate::pipes::PipeType::IDECatalog { config } if config.forwards_caller_credential()
+    );
     let ingress_skin = if passthrough_endpoint.is_some() {
         crate::pipes::ingress::IngressSchema::AnthropicMessages
     } else {
@@ -2129,8 +2171,12 @@ async fn handle_chat_completions_inner(
     // The client's dialect was negotiated from the path. Reject it (as if the
     // route did not exist for that format) unless the surface accepts it, then
     // normalize the body to the OpenAI-canonical form the rest of the pipeline
-    // expects. OpenAI Chat is the identity transform.
-    if !crate::pipes::ingress::is_ingress_accepted(&_pipe.accepted_ingress_schemas, ingress_skin) {
+    // expects. OpenAI Chat is the identity transform. An IDE Surface that
+    // forwards its callers' own Anthropic credential takes pass-through
+    // requests only: any other would be sent the member's stored key.
+    if !crate::pipes::ingress::is_ingress_accepted(&_pipe.accepted_ingress_schemas, ingress_skin)
+        || (forward_credential && passthrough_endpoint.is_none())
+    {
         warn!(
             pipe_id = %pipe_id,
             skin = ingress_skin.as_str(),
@@ -2151,12 +2197,7 @@ async fn handle_chat_completions_inner(
     // A pass-through request's body is kept for the upstream. The member's
     // Router reads it, since it is what the upstream receives; every other
     // gate below reads the normalized form, as on any request.
-    let forward_credential = matches!(
-        &_pipe.pipe_type,
-        crate::pipes::PipeType::IDECatalog { config } if config.forwards_caller_credential()
-    );
-    let mut passthrough_body =
-        passthrough_endpoint.map(|endpoint| (endpoint, payload.clone(), forward_credential));
+    let mut passthrough_body = passthrough_endpoint.map(|endpoint| (endpoint, payload.clone()));
     let mut payload = normalize_ingress_request(ingress_skin, payload);
     // Governor: clamp the caller's requested reasoning budget to the surface
     // ceiling before the request enters the pipeline, so budget- and
@@ -2573,7 +2614,7 @@ async fn handle_chat_completions_inner(
         }
         if let Some(obj) = passthrough_body
             .as_mut()
-            .and_then(|(_, body, _)| body.as_object_mut())
+            .and_then(|(_, body)| body.as_object_mut())
         {
             obj.remove("model");
         }
@@ -2605,7 +2646,7 @@ async fn handle_chat_completions_inner(
     // telemetry attribution uniformly.
     let routed_body = passthrough_body
         .as_ref()
-        .map_or(&payload, |(_, body, _)| body);
+        .map_or(&payload, |(_, body)| body);
     let route_decision = resolve_route_decision(&_pipe, variant_alias, &headers, routed_body);
     let inline_route_target = route_decision.inline_target;
     let variant_alias = route_decision.alias;
@@ -3184,7 +3225,7 @@ async fn handle_chat_completions_inner(
     // checked its members, but a member may have changed since, and its
     // Variant or routing target is only known now. The reason is logged, not
     // told to the caller.
-    if let Some((endpoint, body, forward_credential)) = passthrough_body {
+    if let Some((endpoint, body)) = passthrough_body {
         let unsupported = if reasoning_capped {
             Some("the IDE Surface caps reasoning tokens")
         } else {
@@ -3207,24 +3248,30 @@ async fn handle_chat_completions_inner(
         let mut caller = caller;
         // The caller's own Anthropic credential goes upstream in place of the
         // stored key: only behind a front door that authenticates the caller
-        // on another header, and only to the member's own upstream, which is
-        // the one offered a caller's credential (see `primary_upstream`).
+        // on another header, only to the member's own upstream, which is the
+        // one offered a caller's credential (see `primary_upstream`), and only
+        // to an upstream that checks it. A front-door credential is never sent.
         if forward_credential {
             let front_door = front_door_auth
                 .as_ref()
-                .and_then(|(auth, _)| auth.as_ref());
-            if let Some(reason) =
-                crate::pipes::anthropic_passthrough::forwarding_front_door_reason(front_door).or_else(|| {
-                    (!primary_upstream)
-                        .then_some("this request is routed to an upstream other than its LLM Surface's own")
-                })
-            {
+                .and_then(|(auth, tenant)| {
+                    auth.as_ref()
+                        .map(|auth| (auth, tenant.as_deref()))
+                });
+            let unsupported =
+                crate::pipes::anthropic_passthrough::forwarding_front_door_reason(front_door.map(|(auth, _)| auth))
+                    .or_else(|| {
+                        (!primary_upstream)
+                            .then_some("this request is routed to an upstream other than its LLM Surface's own")
+                    })
+                    .or_else(|| crate::pipes::anthropic_passthrough::forwarding_unsupported_reason(&resolved_pipe));
+            if let Some(reason) = unsupported {
                 warn!(pipe_id = %pipe_id, reason, "Anthropic pass-through cannot forward the caller's credential — returning 400");
                 return (
                     StatusCode::BAD_REQUEST,
                     Json(serde_json::json!({
                         "error": {
-                            "message": format!("This model cannot be served with your own credential: {reason}"),
+                            "message": "This model cannot be served with your own credential",
                             "type": "invalid_request_error",
                             "code": "passthrough_not_supported"
                         }
@@ -3232,7 +3279,16 @@ async fn handle_chat_completions_inner(
                 )
                     .into_response();
             }
-            let Some(credential) = crate::pipes::anthropic_passthrough::caller_credential(&headers) else {
+            let forwarded = forwarded_credential(
+                state
+                    .source_auth_middleware
+                    .as_deref(),
+                &headers,
+                front_door,
+            )
+            .await;
+            let Some(credential) = forwarded else {
+                debug!(pipe_id = %pipe_id, "Anthropic pass-through request carried no credential of the caller's own — returning 401");
                 return (
                     StatusCode::UNAUTHORIZED,
                     Json(serde_json::json!({
@@ -7898,7 +7954,7 @@ mod billing_header_tests {
                 authorization: Some("Bearer eyJ.secret".to_string()),
                 upstream_authorization: None,
                 provider_key: Some("sk-secret".to_string()),
-                passthrough_credential: None,
+                passthrough_credential: Some(("x-api-key".to_string(), "sk-ant-secret".to_string())),
             };
             let printed = format!("{credentials:?}");
             assert!(!printed.contains("secret"), "{printed}");
@@ -8184,5 +8240,54 @@ mod passthrough_relay_tests {
         assert_eq!(body["type"], "error");
         assert_eq!(body["error"]["type"], "api_error");
         assert!(verbatim);
+    }
+}
+
+#[cfg(test)]
+mod forwarded_credential_tests {
+    use axum::http::{HeaderMap, HeaderValue};
+
+    use super::forwarded_credential;
+
+    fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in pairs {
+            headers.insert(*name, HeaderValue::from_static(value));
+        }
+        headers
+    }
+
+    #[tokio::test]
+    async fn the_callers_own_credential_is_forwarded_but_never_a_front_door_credential() {
+        let front_door: crate::source_auth::SourceAuthConfig = serde_json::from_value(serde_json::json!({
+            "type": "api_key",
+            "extraction": { "source": "http_header", "field": "X-Agent-Stream-Key" },
+            "secret_id": "caller-keys"
+        }))
+        .expect("a source auth config");
+        let front_door = Some((&front_door, None));
+
+        let own = headers(&[("x-agent-stream-key", "developer-key"), ("x-api-key", "sk-ant-own")]);
+        assert_eq!(
+            forwarded_credential(None, &own, front_door).await,
+            Some(("x-api-key".to_string(), "sk-ant-own".to_string()))
+        );
+        let sign_in = headers(&[("x-agent-stream-key", "developer-key"), ("authorization", "Bearer sign-in")]);
+        assert_eq!(
+            forwarded_credential(None, &sign_in, front_door).await,
+            Some(("authorization".to_string(), "Bearer sign-in".to_string()))
+        );
+
+        for reused in [
+            headers(&[("x-agent-stream-key", "developer-key"), ("x-api-key", "developer-key")]),
+            headers(&[("x-agent-stream-key", "developer-key"), ("authorization", "Bearer developer-key")]),
+        ] {
+            assert_eq!(forwarded_credential(None, &reused, front_door).await, None, "{reused:?}");
+        }
+        assert_eq!(
+            forwarded_credential(None, &headers(&[("x-agent-stream-key", "developer-key")]), front_door).await,
+            None,
+            "no credential of the caller's own"
+        );
     }
 }

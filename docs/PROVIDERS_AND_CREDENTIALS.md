@@ -1178,9 +1178,13 @@ An IDE Surface with `anthropic_passthrough.forward_caller_credential` puts the c
 and labels the call `client`; an operator secret in the target headers makes it
 `platform`, as for any owned key sent beside one. `execute_anthropic_passthrough` refuses
 the call on any executor but the Surface's primary one, so the stored key is never sent
-in the caller's place. The IDE Surface's own source auth must read neither header. The
-upstream's refusal of the credential is relayed with a generic Anthropic error, never the
-provider's body, and does not count against the circuit breaker; see
+in the caller's place. The IDE Surface's own source auth must read neither header, a value
+equal to a front-door credential (`SourceAuthMiddleware::is_front_door_credential`, with
+or without its scheme) is never forwarded, and a member whose upstream stores no key but
+declares a price (`keyless_upstream_declares_a_price`) is refused, as for a caller's own
+key. The upstream's refusal of the credential, or its 429, is relayed with the caller's
+status and does not count against the circuit breaker, and a refusal of the credential
+gets a generic Anthropic error, never the provider's body; see
 [`IDE_SURFACES.md`](IDE_SURFACES.md#the-callers-own-credential).
 
 ### A refused caller key is final

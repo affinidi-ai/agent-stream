@@ -107,17 +107,39 @@ pub fn client_headers(headers: &HeaderMap) -> Vec<(String, String)> {
 /// one (an API key), else its `Authorization` header (a sign-in token), as
 /// `(header name, value)`. An `x-api-key` is also copied into `Authorization`
 /// before the front door runs, so the key's own header is the one forwarded.
+/// An `Authorization` with no token after its scheme, as the copy of a blank
+/// `x-api-key` is, is no credential.
 pub fn caller_credential(headers: &HeaderMap) -> Option<(String, String)> {
-    ["x-api-key", "authorization"]
-        .into_iter()
-        .find_map(|name| {
-            headers
-                .get(name)
-                .and_then(|value| value.to_str().ok())
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(|value| (name.to_string(), value.to_string()))
-        })
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+    };
+    let api_key = header("x-api-key")
+        .filter(|value| !value.is_empty())
+        .map(|value| ("x-api-key", value));
+    let authorization = || {
+        header("authorization")
+            .filter(|value| {
+                value
+                    .split_once(' ')
+                    .is_some_and(|(_, token)| !token.trim().is_empty())
+            })
+            .map(|value| ("authorization", value))
+    };
+    api_key
+        .or_else(authorization)
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+}
+
+/// Why `config`, a member that takes pass-through, cannot be sent its
+/// callers' own Anthropic credential, or `None` when it can: an upstream that
+/// stores no key but declares a price may not check the credential at all, so
+/// any value would make its priced calls the caller's, and free.
+pub fn forwarding_unsupported_reason(config: &PipeConfig) -> Option<&'static str> {
+    crate::pipes::handlers::llm_handler::LLMHandler::keyless_upstream_declares_a_price(config)
+        .then_some("its upstream stores no key but declares a price")
 }
 
 /// Why an IDE Surface whose caller authentication is `source_auth` cannot
@@ -425,6 +447,38 @@ mod tests {
         headers.insert("x-api-key", HeaderValue::from_static("  "));
         assert_eq!(caller_credential(&headers), None, "a blank header is no credential");
         assert_eq!(caller_credential(&HeaderMap::new()), None);
+
+        let mut headers = HeaderMap::new();
+        headers.insert("x-api-key", HeaderValue::from_static(""));
+        headers.insert("authorization", HeaderValue::from_static("Bearer "));
+        assert_eq!(caller_credential(&headers), None, "the ingress copy of a blank key is no credential");
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", HeaderValue::from_static("sign-in-token"));
+        assert_eq!(caller_credential(&headers), None, "an Authorization with no scheme is no credential");
+    }
+
+    #[test]
+    fn forwarding_refuses_a_keyless_upstream_that_declares_a_price() {
+        let keyless = |price: Option<f64>| {
+            let mut member = anthropic_member();
+            if let crate::pipes::PipeType::LLM { provider, .. } = &mut member.pipe_type
+                && let LLMProvider::Anthropic { api_key_secret, .. } = provider.as_mut()
+            {
+                *api_key_secret = None;
+            }
+            member.upstream_pricing = price.map(|price| crate::pipes::types::llm::TargetPricing {
+                input_per_million: price,
+                output_per_million: price,
+            });
+            member
+        };
+
+        assert_eq!(forwarding_unsupported_reason(&anthropic_member()), None, "a stored key is checked upstream");
+        assert_eq!(forwarding_unsupported_reason(&keyless(None)), None, "nothing priced, nothing made free");
+        assert_eq!(
+            forwarding_unsupported_reason(&keyless(Some(3.0))),
+            Some("its upstream stores no key but declares a price")
+        );
     }
 
     fn source_auth(value: serde_json::Value) -> crate::source_auth::SourceAuthConfig {

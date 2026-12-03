@@ -295,6 +295,14 @@ async fn validate_ide_catalog(
                     member.pipe_id, reason
                 )));
             }
+            if config.forwards_caller_credential()
+                && let Some(reason) = crate::pipes::anthropic_passthrough::forwarding_unsupported_reason(&resolved)
+            {
+                return Err(AppError::InvalidInput(format!(
+                    "IDE catalog member '{}' cannot be sent its callers' own credential: {}",
+                    member.pipe_id, reason
+                )));
+            }
         }
     }
     Ok(())
@@ -2428,6 +2436,47 @@ mod ide_catalog_validation_tests {
         let (store, _dir) = store_with(vec![anthropic_pipe("claude")]).await;
         assert!(
             validate(&passthrough_catalog(vec![member("claude", None)]), &store)
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn credential_forwarding_refuses_a_keyless_member_that_declares_a_price() {
+        let mut keyless = anthropic_pipe("keyless");
+        if let PipeType::LLM { provider, .. } = &mut keyless.pipe_type
+            && let LLMProvider::Anthropic { api_key_secret, .. } = provider.as_mut()
+        {
+            *api_key_secret = None;
+        }
+        keyless.upstream_pricing = Some(crate::pipes::types::llm::TargetPricing {
+            input_per_million: 3.0,
+            output_per_million: 15.0,
+        });
+        let (store, _dir) = store_with(vec![keyless, anthropic_pipe("claude")]).await;
+        let forwarding = |pipe_id: &str| IdeCatalogConfig {
+            anthropic_passthrough: Some(crate::pipes::catalog::AnthropicPassthroughConfig {
+                enabled: true,
+                forward_caller_credential: true,
+            }),
+            ..catalog(vec![member(pipe_id, None)])
+        };
+
+        let refused = validate(&forwarding("keyless"), &store).await;
+        assert!(
+            matches!(&refused, Err(AppError::InvalidInput(message))
+                if message.contains("cannot be sent its callers' own credential")
+                    && message.contains("stores no key but declares a price")),
+            "{refused:?}"
+        );
+        assert!(
+            validate(&passthrough_catalog(vec![member("keyless", None)]), &store)
+                .await
+                .is_ok(),
+            "the stored-key pass-through still takes it"
+        );
+        assert!(
+            validate(&forwarding("claude"), &store)
                 .await
                 .is_ok()
         );

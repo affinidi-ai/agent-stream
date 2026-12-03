@@ -102,5 +102,35 @@ Feature: IDE Surface Anthropic pass-through
     And IDE Surface "developer-tools" passes Anthropic Messages requests through
     And IDE Surface "developer-tools" forwards the caller's own Anthropic credential
     When the caller sends an Anthropic Messages request for model "claude" to IDE Surface "developer-tools" with header "X-Agent-Stream-Key" value "developer-key" and no Anthropic credential
-    Then the caller is told to send their own Anthropic credential
+    Then the caller is told in the Anthropic error format to send their own Anthropic credential
     And provider "bravo" received no Anthropic Messages requests
+
+  Scenario: The caller's own Anthropic sign-in is sent in place of the LLM Surface's stored key
+    Given provider "bravo" can return chat completions
+    And the operator can use the Admin API
+    And secret "ide-caller-keys" contains caller API key "developer-key"
+    And the operator has published Anthropic LLM Surface "claude-chat" for route "/ide-claude-chat" targeting provider "bravo"
+    And LLM Surface "claude-chat" sends the operator's provider key from secret "operator-anthropic-key"
+    And the operator has published IDE Surface "developer-tools" for route "/ide-chat"
+    And IDE Surface "developer-tools" requires API key source authentication in header "X-Agent-Stream-Key" using secret "ide-caller-keys"
+    And IDE Surface "developer-tools" publishes LLM Surface "claude-chat" as model "claude"
+    And IDE Surface "developer-tools" passes Anthropic Messages requests through
+    And IDE Surface "developer-tools" forwards the caller's own Anthropic credential
+    When the caller sends an Anthropic Messages request for model "claude" to IDE Surface "developer-tools" with their own Anthropic sign-in and header "X-Agent-Stream-Key" value "developer-key"
+    Then the caller receives the Anthropic message from provider "bravo" unchanged
+    And provider "bravo" received the caller's own Anthropic sign-in instead of the operator's key
+
+  Scenario: An IDE Surface that sends the caller's own credential refuses other API formats
+    Given provider "bravo" can return chat completions
+    And the operator can use the Admin API
+    And secret "ide-caller-keys" contains caller API key "developer-key"
+    And the operator has published Anthropic LLM Surface "claude-chat" for route "/ide-claude-chat" targeting provider "bravo"
+    And LLM Surface "claude-chat" sends the operator's provider key from secret "operator-anthropic-key"
+    And the operator has published IDE Surface "developer-tools" for route "/ide-chat"
+    And IDE Surface "developer-tools" requires API key source authentication in header "X-Agent-Stream-Key" using secret "ide-caller-keys"
+    And IDE Surface "developer-tools" publishes LLM Surface "claude-chat" as model "claude"
+    And IDE Surface "developer-tools" passes Anthropic Messages requests through
+    And IDE Surface "developer-tools" forwards the caller's own Anthropic credential
+    When the caller sends a chat completion request for model "claude" to IDE Surface "developer-tools" with header "X-Agent-Stream-Key" value "developer-key"
+    Then the caller is told the IDE Surface does not accept that API format
+    And provider "bravo" received no chat completion requests
