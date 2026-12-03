@@ -397,7 +397,7 @@ one at a time on a machine short of memory. Each group is reported as it ends, a
 mode only, every 30 seconds (`PROGRESS_SECS`, `0` for never) each group still running is named
 with its time so far and its log's last line; `make local` reports the same way. Clippy builds
 in `target/ci-clippy` and coverage in `target/llvm-cov-target`, beside the surface BDD suite in
-`target/`. The changelog job needs PyYAML and, as in CI, looks for the branch's fragment in the
+`target/`. The changelog job needs PyYAML (`make install-python-deps` installs it into `.venv`) and, as in CI, looks for the branch's fragment in the
 commits since `CI_BASE` (`origin/main`), so commit it first. Not run: the non-blocking smoke
 job, `rust-scan`, the PR title check and the release workflows.
 
@@ -418,6 +418,7 @@ checks expected before a pull request.
 | `npm-install`, `npm-build`                        | Install the dashboard dependencies, or build the dashboard                                                                                                                   |
 | `fmt-www-all`, `npm-lint-www-all`                 | Format, or lint with autofix, Rust and every frontend app                                                                                                                    |
 | `audit-www-all`, `audit-fix`, `audit-fix-www-all` | Audit Rust and every frontend app, or update dependencies to patched versions and audit again                                                                                |
+| `shellcheck`                                      | Lint every tracked `*.sh` with ShellCheck at `--severity=warning`; sourced helpers without a shebang declare `# shellcheck shell=bash`. `make lint` runs it                    |
 | `verify-rust-deps`, `verify-xml-libs`             | Check the Rust toolchain dependencies, or that the XML libraries resolve to one Homebrew copy                                                                                |
 | `fix-xml-libs`                                    | (macOS) Rebuild `libxml`, `samael` and `sasl2-sys` and the binary, then rerun `verify-xml-libs`; use it after a wrong link or a `brew upgrade`                                |
 | `local`                                           | `fmt`, then the frontend and backend checks side by side, then the tests; logs in `tmp/local/<date>_<time>/`, `PARALLEL=0` runs the groups one at a time                   |

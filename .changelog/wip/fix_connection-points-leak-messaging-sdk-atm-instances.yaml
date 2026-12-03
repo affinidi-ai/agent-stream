@@ -1,6 +1,26 @@
 branch: fix/connection-points-leak-messaging-sdk-atm-instances
 changes:
-  added: []
+  added:
+    - timestamp: '2026-12-03T00:00:00.000Z'
+      title: Add make lint-changelog, install-python-deps and shellcheck targets
+      description: >-
+        Checking changelog fragments locally needed PyYAML in the system python3, which
+        Homebrew's externally managed python3 refuses to install into, so the changelog check
+        failed on a fresh macOS setup. make install-python-deps now installs a pinned PyYAML
+        into a repository-local .venv, and make install-deps runs it. make lint-changelog
+        validates the fragments as CI does, and the CI changelog job uses the .venv when it
+        has PyYAML. make shellcheck lints the tracked shell scripts. make lint now runs both.
+        The workflows install the same pinned PyYAML.
+    - timestamp: '2026-12-03T00:00:00.000Z'
+      title: Make install-deps finish every step and explain why Git hooks were skipped
+      description: >-
+        make install-deps stopped at the first failing step and silenced brew, so a failed
+        formula or a refused hook install left no reason. It now runs every step, prints
+        brew's errors, and ends with a warning naming each step that did not finish and what
+        to run next. make install-git-hooks refuses while core.hooksPath is set, since
+        pre-commit would install hooks Git never runs, and prints the commands for the
+        configuration that holds it; SKIP_GIT_HOOKS=1 acknowledges that you manage the hooks
+        yourself.
   changed: []
   fixed:
     - timestamp: '2026-12-03T00:00:00.000Z'

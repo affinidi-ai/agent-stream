@@ -115,9 +115,10 @@ Install these before starting:
 | Homebrew | Used by `make install-deps` |
 | Rust `1.95.0` or newer | The minimum version is declared in [`Cargo.toml`](../../Cargo.toml) |
 | Node.js and npm | Required to build and run the dashboard |
+| Python 3 with `venv` | Used by `make install-deps` for the changelog tooling, which it installs into a repository-local `.venv`. Debian and Ubuntu ship the venv support separately, in `python3-venv` |
 | A WebAuthn-capable browser and authenticator | For example, Safari or Chrome with Touch ID, or a compatible security key |
 
-The dependency target installs the additional Rust tools, native packages, command-line tools, and Git hooks used by the repository.
+The dependency target installs the additional Rust tools, native packages, command-line tools, the Python packages the changelog tooling needs (into a repository-local `.venv`), and the Git hooks used by the repository.
 
 ### Build And Run
 
@@ -129,6 +130,11 @@ make run-debug
 ```
 
 `make install-deps` is a one-time macOS/Homebrew setup. `make run-debug` builds the dashboard and debug Rust binary, generates local certificates and keys, prepares the local environment, starts Agent Stream, and starts the frontend development server.
+
+`make install-deps` runs every step even when one cannot finish, and each warning says what to run next, so read its closing lines:
+
+- Git hooks are not installed when `core.hooksPath` is set in your Git configuration (the warning prints the commands for the configuration that holds it), or when you run `make install-deps SKIP_GIT_HOOKS=1` to manage this repository's hooks yourself. Without them the pre-commit checks, gitleaks included, do not run locally; `make install-git-hooks` installs them once the cause is resolved. A refused hook install is the one outcome that leaves the target non-zero, after the warnings; the acknowledged skip and every other warning end at zero.
+- The Python packages go into `.venv`. If that step cannot finish, everything else still completes and only `make lint-changelog` is affected; `make install-python-deps` retries it on its own.
 
 On macOS the certificate step adds the generated local certificate to the system keychain and asks for your password.
 
@@ -156,7 +162,7 @@ sudo apt-get install -y --no-install-recommends \
   pkg-config protobuf-compiler xmlsec1
 ```
 
-Then install Rust `1.95.0` or newer via [rustup](https://rustup.rs) and Node.js 22 or newer with npm (the [`Dockerfile`](../../Dockerfile) builds with 22), and run `make run-debug`. The setup and run scripts are portable bash. On Linux the self-signed certificate is not added to the system trust store; accept the browser warning or use `curl -k`.
+Then install Rust `1.95.0` or newer via [rustup](https://rustup.rs) and Node.js 22 or newer with npm (the [`Dockerfile`](../../Dockerfile) builds with 22), and run `make run-debug`. `make install-deps` is macOS-only, so run its two cross-platform targets yourself: `make install-git-hooks` installs the hooks in [`.pre-commit-config.yaml`](../../.pre-commit-config.yaml), which run gitleaks over your commits and need `pre-commit` on PATH first (from your distribution's package or `pipx install pre-commit`); `make install-python-deps` installs PyYAML into `.venv` for `make lint-changelog`, and names the package to install when `python3` cannot create a virtual environment. The setup and run scripts are portable bash. On Linux the self-signed certificate is not added to the system trust store; accept the browser warning or use `curl -k`.
 
 ### Open The Dashboard
 

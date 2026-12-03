@@ -1,5 +1,8 @@
 version: 2
 
+# The PyYAML pin the changelog tooling uses is maintained by hand in the
+# Makefile and in the three workflows that install it, and no ecosystem here
+# covers it.
 updates:
   - package-ecosystem: cargo
     directory: /
