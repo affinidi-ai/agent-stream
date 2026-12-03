@@ -741,10 +741,10 @@ check refuses, before the request or when the connection is made, a webhook, Sla
 Langfuse destination whose TLS certificate fails verification, a payload that cannot be
 serialised. A DNS lookup that fails or returns no address is a connection that cannot be
 made. A `Retry-After` of whole seconds on a
-`429` or `503` makes the next wait at least that long, up to 16 seconds; any other form,
-an HTTP date included, is ignored. One delivery stops after 120 seconds, attempts and
-waits included: an attempt still running then is cut off, and a wait that would end past it
-is not started. Each retried attempt logs one warning with the
+`429` or `503` makes the next wait at least that long; any other form, an HTTP date
+included, is ignored. One delivery stops after 120 seconds, attempts and waits included: an
+attempt still running then is cut off, and a wait that would end past it, such as a
+`Retry-After` longer than the time left, is not started and ends the delivery at once. Each retried attempt logs one warning with the
 integration, the attempt number and the wait, never the error text; the final failure is
 logged once. Every delivery's outcome, and every event an integration did not receive
 because it is inactive, missing, of an unknown type or the integration store is not

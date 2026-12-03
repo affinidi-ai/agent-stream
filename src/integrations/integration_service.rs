@@ -177,21 +177,17 @@ fn retry_backoff() -> std::iter::Take<ExponentialBackoff> {
         .take(5)
 }
 
-/// The longest wait before one retry, whatever a destination's `Retry-After`
-/// asks for.
-const MAX_RETRY_WAIT: Duration = Duration::from_secs(16);
-
 /// The longest one delivery takes, attempts and waits included.
 const DELIVERY_DEADLINE: Duration = Duration::from_secs(120);
 
 /// The wait before the next attempt: the jittered backoff, or the wait the
-/// destination asked for when that is longer, never more than
-/// [`MAX_RETRY_WAIT`].
+/// destination asked for when that is longer. [`deliver`] does not start a
+/// wait that would end past [`DELIVERY_DEADLINE`].
 fn retry_wait(
     backoff: Duration,
     retry_after: Option<Duration>,
 ) -> Duration {
-    retry_after.map_or(backoff, |asked| backoff.max(asked.min(MAX_RETRY_WAIT)))
+    retry_after.map_or(backoff, |asked| backoff.max(asked))
 }
 
 /// Deliver to `integration` through `publisher`, retrying as
@@ -276,7 +272,10 @@ async fn deliver(
             return Err((Undelivered::RetriesExhausted, error));
         };
         let wait = retry_wait(backoff, retry_after);
-        if tokio::time::Instant::now() + wait >= deadline {
+        if tokio::time::Instant::now()
+            .checked_add(wait)
+            .is_none_or(|resumes| resumes >= deadline)
+        {
             return Err((Undelivered::DeadlineExceeded, error));
         }
         warn!(
@@ -572,23 +571,37 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_429_is_retried_after_its_retry_after() {
-        let publisher = Scripted::in_order(vec![Err(webhook_answer(429, Some("10")).await)]);
+        let publisher = Scripted::in_order(vec![Err(webhook_answer(429, Some("60")).await)]);
 
         let delivered = publish_through(&publisher, &webhook()).await;
 
         let attempts = publisher.attempts();
         assert_eq!(attempts.len(), 2, "a 429, then the delivery");
         let waited = attempts[1] - attempts[0];
-        assert!(
-            Duration::from_secs(10) <= waited && waited <= Duration::from_secs(16),
-            "waited {waited:?} for a Retry-After of 10 seconds"
-        );
+        assert_eq!(waited, Duration::from_secs(60), "the wait for a Retry-After of 60 seconds");
         assert!(delivered.is_ok(), "{delivered:?}");
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_retry_after_past_the_deadline_ends_the_delivery_at_once() {
+        for value in ["200", "86400", "18446744073709551615"] {
+            let publisher = Scripted::in_order(vec![Err(webhook_answer(503, Some(value)).await)]);
+
+            let started = tokio::time::Instant::now();
+            let reason = deliver(publisher.as_ref(), &webhook(), "subject", "message", &HashMap::new())
+                .await
+                .err()
+                .map(|(reason, _)| reason);
+
+            assert_eq!(reason, Some(Undelivered::DeadlineExceeded), "Retry-After {value:?}");
+            assert_eq!(publisher.attempts().len(), 1, "Retry-After {value:?}: the 503 only");
+            assert_eq!(started.elapsed(), Duration::ZERO, "Retry-After {value:?}: the delivery waited");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_huge_or_malformed_retry_after_cannot_stall_a_delivery() {
-        for value in ["99999999999999999999999", "86400", "soon", "-5", "1.5", "Wed, 21 Oct 2015 07:28:00 GMT"] {
+        for value in ["99999999999999999999999", "soon", "-5", "1.5", "Wed, 21 Oct 2015 07:28:00 GMT"] {
             let publisher = Scripted::in_order(vec![Err(webhook_answer(503, Some(value)).await)]);
 
             let delivered = publish_through(&publisher, &webhook()).await;

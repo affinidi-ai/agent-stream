@@ -253,7 +253,8 @@ changes:
         request, was tried once and lost. Each publisher now marks a failure transient or
         permanent: a lost or refused connection, a timeout and the answers `408`, `425`,
         `429`, `500`, `502`, `503` and `504` are retried, honouring a `Retry-After` of whole
-        seconds up to 16 seconds; authentication and other request errors, configuration
+        seconds while it ends before the delivery's 120 second deadline, and ending the
+        delivery at once when it does not; authentication and other request errors, configuration
         errors, refused destinations and secrets that cannot be resolved are tried once. A
         destination whose address is refused when the connection is made, such as a host
         that rebinds to a private address, is tried once too, never dialled, and so is a
