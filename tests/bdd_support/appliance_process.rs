@@ -5,7 +5,8 @@ use std::time::Duration;
 use tokio::process::{Child, Command};
 
 use crate::bdd_support::config::{
-    EncryptionSettings, ScenarioConfig, endpoint_allowlist, write_prompt_guard_definitions, write_scenario_config,
+    EncryptionSettings, ScenarioConfig, endpoint_allowlist, write_model_list_source, write_prompt_guard_definitions,
+    write_scenario_config,
 };
 use crate::bdd_support::ports::{ReservedPort, reserve_free_port};
 
@@ -37,6 +38,9 @@ pub struct LaunchOptions<'a> {
     pub prompt_guard_definitions: Option<&'a str>,
     /// The deployment operator's `AS_KAFKA_PRIVATE_BROKER_ALLOWLIST`.
     pub kafka_private_brokers: Option<&'a str>,
+    /// The model list manifest and catalogue the appliance checks and
+    /// installs from; the first is `llm_catalog.refresh_url`.
+    pub model_list_urls: &'a [String],
 }
 
 /// How an appliance launch ended: serving requests, or exited before it was ready.
@@ -48,23 +52,13 @@ pub enum LaunchOutcome {
 }
 
 impl ApplianceProcess {
-    pub async fn start_with_terms(
+    /// Start an appliance on `options`, panicking with the log tail when it
+    /// exits before it is ready.
+    pub async fn start(
         root: &Path,
-        provider_base_urls: &[String],
-        integration_endpoints: &[String],
-        terms_enabled: bool,
-        affinidi_terms_url: Option<String>,
-        kafka_private_brokers: Option<&str>,
+        options: &LaunchOptions<'_>,
     ) -> Self {
-        let options = LaunchOptions {
-            provider_base_urls,
-            integration_endpoints,
-            terms_enabled,
-            affinidi_terms_url: affinidi_terms_url.as_deref(),
-            kafka_private_brokers,
-            ..LaunchOptions::default()
-        };
-        match Self::launch(root, &options).await {
+        match Self::launch(root, options).await {
             LaunchOutcome::Serving(appliance) => *appliance,
             LaunchOutcome::Exited { log_tail, .. } => {
                 panic!("agent-stream exited before it became ready\n\nagent-stream.log tail:\n{log_tail}")
@@ -91,8 +85,15 @@ impl ApplianceProcess {
         if let Some(definitions) = options.prompt_guard_definitions {
             write_prompt_guard_definitions(&config.config_dir, definitions);
         }
+        if let Some(refresh_url) = options
+            .model_list_urls
+            .first()
+        {
+            write_model_list_source(&config.config_dir, refresh_url);
+        }
         let base_url = format!("http://127.0.0.1:{port}");
-        let allowlist = endpoint_allowlist(options.provider_base_urls, options.integration_endpoints);
+        let loopback_endpoints = [options.integration_endpoints, options.model_list_urls].concat();
+        let allowlist = endpoint_allowlist(options.provider_base_urls, &loopback_endpoints);
         let log_path = root.join("agent-stream.log");
         let log_file = std::fs::File::create(&log_path).expect("agent-stream log should be created");
         let stderr_log = log_file
@@ -109,6 +110,7 @@ impl ApplianceProcess {
             .env("AS_TEST_ALLOW_ROLE_OVERRIDE", "true")
             .env("AS_TEST_SERVICE_ENDPOINT_ALLOWLIST", allowlist)
             .env("AFFINIDI_TERMS_REFRESH_INTERVAL_SECONDS", "1")
+            .env("AS_TEST_LLM_CATALOG_CHECK_SECONDS", "1")
             .env("RUST_LOG", "warn")
             .envs(
                 options

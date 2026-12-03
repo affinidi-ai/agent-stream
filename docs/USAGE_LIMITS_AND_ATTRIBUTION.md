@@ -130,8 +130,10 @@ It does nothing when `team_attribution` is absent or disabled. Otherwise, in ord
    enabled Team (`403 team_required`), or a caller in none of `allowed_teams`
    (`403 team_not_permitted`).
 4. **Model allow-list.** Refuse a requested `model` not in the Member's
-   `allowed_models` (`403 model_not_allowed`). A request that omits `model` is never
-   refused here.
+   `allowed_models` (`403 model_not_allowed`). On a request an IDE Surface dispatched,
+   the model checked is the one the member LLM Surface runs (after its Variant and
+   routing), the model that discovery lists, not the Catalogue id the caller named. A
+   request that omits `model` is never refused here.
 5. **Per-Member rate limits** (only with `enforce`). Over `requests_per_minute` or
    `tokens_per_minute` in the trailing 60 s: `429 member_rate_limit_exceeded`.
 6. **Token caps** (only with `enforce`). The Member's `monthly_token_cap` in its

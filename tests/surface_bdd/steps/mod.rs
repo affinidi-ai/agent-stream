@@ -12,6 +12,7 @@ mod invocation;
 mod judge;
 mod jury;
 mod load_balancing;
+mod model_list_updates;
 mod policy;
 mod prompt_guard;
 mod provider_timeout;

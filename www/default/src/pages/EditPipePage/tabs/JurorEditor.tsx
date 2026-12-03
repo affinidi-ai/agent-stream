@@ -7,7 +7,7 @@ import LLMProviderSelector, {
 import { Secret } from '../../../components/shared/SecretSelector';
 import DecisionEvaluator, { DecisionConfig } from '../../../components/shared/DecisionEvaluator';
 import { fetchMarketplaceProviders } from '../../../utils/marketplaceProviders';
-import { isModelEnabled } from '../../../utils/modelVisibility';
+import { isModelSelectable } from '../../../utils/modelVisibility';
 import { StrictnessLevel, FOCUS_AREAS } from './JudgeTab';
 import {
   JurorConfig,
@@ -118,7 +118,8 @@ const JurorEditor: React.FC<JurorEditorProps> = ({
         updatedLLM.endpoint_url = `${baseUrl}${versionPrefix}${chatEndpoint.path}`;
       }
       if (provider?.models?.[0]) {
-        const firstEnabled = provider.models.find(isModelEnabled) ?? provider.models[0];
+        const firstEnabled =
+          provider.models.find(model => isModelSelectable(model)) ?? provider.models[0];
         updatedLLM.model = firstEnabled.value;
         updatedLLM.capabilities = firstEnabled.capabilities || {};
       }

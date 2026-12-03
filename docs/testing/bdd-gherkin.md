@@ -80,6 +80,15 @@ Terms scenarios use the test-only authentication route to create real persisted 
 
 The identity and Terms endpoints are mounted at the appliance root in the BDD configuration. Management access tokens (`/api/v1/access-tokens`) and secrets (`/api/v1/secrets`) are the exceptions.
 
+## Model list updates
+
+The same per-scenario Affinidi Well serves model list publications below
+`/agent-stream/llm/v1/`. A scenario that sets `model_list_source` points
+`llm_catalog.refresh_url` at it, adds the manifest and catalogue URLs to the exact endpoint
+allowlist, and seeds a one-provider built-in catalogue. The harness sets
+`AS_TEST_LLM_CATALOG_CHECK_SECONDS=1`, so the appliance checks for a newer publication every
+second instead of daily.
+
 ## BDD Gherkin inventory and lint
 
 Use `scripts/bdd-gherkin.py` as the required inventory and validation tool.

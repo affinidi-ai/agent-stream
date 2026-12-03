@@ -128,7 +128,17 @@ async fn member_is_identified_with_request_limit(
     value: String,
     requests_per_minute: u32,
 ) {
-    create_member(world, &member_name, &header, &value, Some(requests_per_minute), None, None).await;
+    create_member(
+        world,
+        &member_name,
+        &header,
+        &value,
+        MemberLimits {
+            requests_per_minute: Some(requests_per_minute),
+            ..MemberLimits::default()
+        },
+    )
+    .await;
 }
 
 #[given(expr = "member {string} is identified by header {string} value {string} with a monthly token cap of {int}")]
@@ -139,7 +149,17 @@ async fn member_is_identified_with_monthly_token_cap(
     value: String,
     token_cap: u64,
 ) {
-    create_member(world, &member_name, &header, &value, None, Some(token_cap), None).await;
+    create_member(
+        world,
+        &member_name,
+        &header,
+        &value,
+        MemberLimits {
+            monthly_token_cap: Some(token_cap),
+            ..MemberLimits::default()
+        },
+    )
+    .await;
 }
 
 #[given(
@@ -152,7 +172,17 @@ async fn member_is_identified_with_monthly_budget(
     value: String,
     budget_usd: f64,
 ) {
-    create_member(world, &member_name, &header, &value, None, None, Some(budget_usd)).await;
+    create_member(
+        world,
+        &member_name,
+        &header,
+        &value,
+        MemberLimits {
+            monthly_budget_usd: Some(budget_usd),
+            ..MemberLimits::default()
+        },
+    )
+    .await;
 }
 
 #[given(expr = "LLM Surface {string} accepts the caller's own provider key")]
@@ -205,7 +235,52 @@ async fn member_is_identified(
     header: String,
     value: String,
 ) {
-    create_member(world, &member_name, &header, &value, None, None, None).await;
+    create_member(world, &member_name, &header, &value, MemberLimits::default()).await;
+}
+
+#[given(expr = "member {string} is identified by header {string} value {string} and may use only model {string}")]
+async fn member_is_identified_with_one_allowed_model(
+    world: &mut SurfaceWorld,
+    member_name: String,
+    header: String,
+    value: String,
+    model: String,
+) {
+    create_member(
+        world,
+        &member_name,
+        &header,
+        &value,
+        MemberLimits {
+            allowed_models: Some(vec![model]),
+            ..MemberLimits::default()
+        },
+    )
+    .await;
+}
+
+#[given(
+    expr = "member {string} is identified by header {string} value {string} and may use only the model LLM Surface {string} runs"
+)]
+async fn member_is_identified_with_the_surfaces_model_allowed(
+    world: &mut SurfaceWorld,
+    member_name: String,
+    header: String,
+    value: String,
+    surface_name: String,
+) {
+    let model = surface_model(world, &surface_name).await;
+    create_member(
+        world,
+        &member_name,
+        &header,
+        &value,
+        MemberLimits {
+            allowed_models: Some(vec![model]),
+            ..MemberLimits::default()
+        },
+    )
+    .await;
 }
 
 #[given(expr = "both governed LLM Surfaces enforce member and team usage")]
@@ -567,6 +642,24 @@ async fn member_is_rejected_because_model_requires_different_team(
     assert_eq!(
         response.body["error"]["code"], "team_not_permitted",
         "expected team entitlement code, got {}",
+        response.text
+    );
+}
+
+#[then(expr = "member {string} is rejected because the model is not permitted")]
+async fn member_is_rejected_because_model_is_not_permitted(
+    world: &mut SurfaceWorld,
+    _member_name: String,
+) {
+    let response = world
+        .caller_response
+        .as_ref()
+        .expect("caller response should be recorded");
+    assert_eq!(response.status, 403, "expected model allow-list rejection, got {}: {}", response.status, response.text);
+    assert_eq!(response.body["error"]["type"], "permission_error", "expected permission error, got {}", response.text);
+    assert_eq!(
+        response.body["error"]["code"], "model_not_allowed",
+        "expected model allow-list code, got {}",
         response.text
     );
 }

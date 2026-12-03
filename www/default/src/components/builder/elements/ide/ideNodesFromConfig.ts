@@ -97,6 +97,11 @@ export interface IdeConfigLike {
     config?: {
       members?: IdeMemberLike[];
       client_auth?: IdeClientAuthLike | null;
+      /**
+       * Anthropic Messages pass-through on dispatch. Mirrors
+       * `IdeCatalogConfig::anthropic_passthrough` in `catalog.rs`.
+       */
+      anthropic_passthrough?: { enabled?: boolean } | null;
     };
     [k: string]: unknown;
   };
@@ -165,6 +170,9 @@ export function nodesFromIde(
     configured: true,
     position: { x: 0, y: 0 },
     parentId: 'ide-source',
+    config: {
+      anthropic_passthrough: config?.pipe_type?.config?.anthropic_passthrough?.enabled === true,
+    },
   };
 
   const responseCfg =
@@ -594,6 +602,17 @@ export function readIdeClientAuth(nodes: CanvasNode[]): IdeClientAuthChange {
     scopes,
     oauth_identifier_id: oauthId,
   };
+}
+
+/** Catalogue dispatch settings read back off the canvas on save. */
+export interface IdeDispatchChange {
+  /** Send Anthropic Messages requests to Anthropic members unchanged. */
+  anthropic_passthrough: boolean;
+}
+
+export function readIdeDispatch(nodes: CanvasNode[]): IdeDispatchChange {
+  const catalog = nodes.find(n => n.id === 'ide-catalog');
+  return { anthropic_passthrough: catalog?.config?.anthropic_passthrough === true };
 }
 
 /** Front-door OPA gate read back off the canvas on save (`null` when absent). */

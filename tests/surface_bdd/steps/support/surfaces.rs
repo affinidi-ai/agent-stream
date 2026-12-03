@@ -30,6 +30,22 @@ where
     submit_surface_update_as(world.admin_client(), surface_name, mutate).await
 }
 
+/// The model LLM Surface `surface_name` runs, read back through the Admin API.
+pub(crate) async fn surface_model(
+    world: &SurfaceWorld,
+    surface_name: &str,
+) -> String {
+    let response = world
+        .admin_client()
+        .get_pipe(&surface_id(surface_name))
+        .await;
+    assert_eq!(response.status, 200, "expected Surface lookup to succeed, got {}: {}", response.status, response.text);
+    response.body["pipe_type"]["provider"]["model"]
+        .as_str()
+        .unwrap_or_else(|| panic!("LLM Surface {surface_name:?} should name its model: {}", response.text))
+        .to_string()
+}
+
 /// Read the Surface and save it back changed by `mutate`, both as `client`.
 pub(crate) async fn submit_surface_update_as<F>(
     client: &AdminClient,
@@ -157,6 +173,23 @@ fn mock_openai_provider(
         "model": "mock-small",
         "base_url": world.provider(provider_name).server.base_url()
     })
+}
+
+/// Publish an LLM Surface whose upstream is `provider_name` taking the
+/// Anthropic Messages format.
+pub(crate) async fn publish_anthropic_llm_surface(
+    world: &mut SurfaceWorld,
+    surface_name: String,
+    route: String,
+    provider_name: &str,
+) {
+    let provider = json!({
+        "provider_type": "ollama",
+        "model": "mock-small",
+        "base_url": world.provider(provider_name).server.base_url(),
+        "api_schema": "anthropic"
+    });
+    publish_llm_surface_with_provider(world, surface_name, route, provider, json!({}), None).await;
 }
 
 /// Publish an LLM Surface owned by `tenant_id` whose OpenAI-compatible provider

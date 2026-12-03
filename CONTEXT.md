@@ -21,6 +21,7 @@ term can be found in `src/`.
 | **IDE Surface** | A Surface that offers editors and agents one governed, per-caller model menu, the **Catalogue**, made of LLM Surfaces. Each dispatch runs the chosen LLM Surface's own pipeline. |
 | **Catalogue member** | One LLM Surface (optionally a Variant) listed in an IDE Surface's Catalogue. Distinct from a Member. |
 | **Bootstrap** | The public discovery document an IDE Surface serves so an editor can configure itself and sign in. |
+| **Anthropic pass-through** | An IDE Surface setting that sends Anthropic Messages requests to Anthropic Catalogue members as the caller wrote them, and returns the answer unchanged, instead of converting either. |
 | **Access Point** | Where callers reach a Surface: its URL on a Listener. Owns caller authentication. _Avoid: ingress, entry point, endpoint._ |
 | **Listener** | A configured network endpoint that serves Access Points. One Listener may serve many. _Avoid: port, socket, server._ |
 | **Upstream** | The provider endpoint a Surface sends model calls to, with its credentials. _Avoid: target, backend._ |
@@ -37,6 +38,7 @@ term can be found in `src/`.
 | --- | --- |
 | **Provider** | The vendor adapter behind an LLM Surface, such as OpenAI, Anthropic, Google Gemini, AWS Bedrock, Azure OpenAI, Microsoft 365 Copilot, or any OpenAI-compatible endpoint. |
 | **Model catalog** | The editable list of providers, models, and prices Agent Stream uses for routing and cost. Shown on the Models page. Spelled _catalog_, as the dashboard shows it; _Catalogue_ is the IDE Surface menu. |
+| **Model list** | A published version of the built-in Model catalog, identified by its version. Appliances install a newer one by themselves. |
 | **Client API dialect** | The request format a Caller uses: OpenAI Chat Completions, Anthropic Messages, or OpenAI Responses. Any dialect can reach any provider. Called a _skin_ in code. |
 | **Key source** | Where the credential sent on one model call came from: the Caller's own key (`client`), a secret stored by the Surface's tenant (`customer`), or the operator's key (`platform`). Client and customer keys are _owned_ keys. |
 | **Billed cost** | The part of a call's catalog-priced cost charged to the account: nothing on an owned key, all of it on a platform key. |

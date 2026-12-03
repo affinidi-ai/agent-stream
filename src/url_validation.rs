@@ -673,6 +673,20 @@ fn allowlist_from_env(_var: impl Fn(&str) -> Option<String>) -> Option<String> {
     None
 }
 
+/// Whether BDD test mode lists `raw` exactly. Always `false` in release
+/// builds; a cloud metadata endpoint is never listed.
+pub(crate) fn bdd_allowlist_lists(raw: &str) -> bool {
+    let Some(allowlist) = bdd_service_endpoint_allowlist() else {
+        return false;
+    };
+    let (Ok(candidate), Ok(allowed)) =
+        (validate_resolved_cloud_metadata_url_blocking(raw), parse_service_endpoint_allowlist_blocking(&allowlist))
+    else {
+        return false;
+    };
+    allowed.contains(&candidate)
+}
+
 fn parse_service_endpoint_allowlist_blocking(raw: &str) -> Result<Vec<Url>, String> {
     raw.split(',')
         .map(str::trim)

@@ -159,14 +159,15 @@ pub fn prompt_guard_definitions_with_unusable(key: &str) -> String {
 }
 
 /// The exact endpoints the appliance may reach on loopback: each provider's,
-/// then each integration destination's.
+/// then each other loopback endpoint, such as an integration destination or
+/// a model list source.
 pub fn endpoint_allowlist(
     provider_base_urls: &[String],
-    integration_endpoints: &[String],
+    other_endpoints: &[String],
 ) -> String {
     std::iter::once(provider_endpoint_allowlist(provider_base_urls))
         .chain(
-            integration_endpoints
+            other_endpoints
                 .iter()
                 .cloned(),
         )
@@ -174,6 +175,25 @@ pub fn endpoint_allowlist(
         .collect::<Vec<_>>()
         .join(",")
 }
+
+/// Point the appliance at `refresh_url` for model list updates, with a
+/// built-in catalogue the published model lists extend.
+pub fn write_model_list_source(
+    config_dir: &Path,
+    refresh_url: &str,
+) {
+    let network_path = config_dir.join("agent-stream.json");
+    let mut network: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&network_path).expect("network config should be readable"))
+            .expect("network config should be JSON");
+    network["llm_catalog"] = json!({ "refresh_url": refresh_url, "allow_insecure_source": true });
+    fs::write(&network_path, serde_json::to_string_pretty(&network).expect("network config should serialize"))
+        .expect("network config should be written");
+    fs::write(config_dir.join("llm.json"), MODEL_LIST_SEED).expect("LLM catalog should be written");
+}
+
+/// The built-in catalogue a model list scenario starts from.
+pub const MODEL_LIST_SEED: &str = r#"{"providers":[{"enum_value":"openai","name":"OpenAI","default_base_url":"https://api.openai.com/v1","models":[{"name":"gpt-4o","value":"gpt-4o"}]}]}"#;
 
 pub fn provider_endpoint_allowlist(provider_base_urls: &[String]) -> String {
     provider_base_urls
@@ -183,6 +203,8 @@ pub fn provider_endpoint_allowlist(provider_base_urls: &[String]) -> String {
             [
                 base_url.to_string(),
                 format!("{trimmed}/v1/chat/completions"),
+                format!("{trimmed}/v1/messages"),
+                format!("{trimmed}/v1/messages/count_tokens"),
                 format!("{trimmed}/v1/embeddings"),
                 format!("{trimmed}/guardrail"),
                 format!("{trimmed}/v1/models"),

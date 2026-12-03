@@ -327,6 +327,20 @@ pub async fn handle_realtime_get(
         .await;
     }
 
+    if let Err(retired) = crate::pipes::model_lifecycle::check_request_models(&resolved, None) {
+        return reject_and_record(
+            ws,
+            &state,
+            Some(pipe_id.as_str()),
+            Some(pipe.name.as_str()),
+            &model,
+            &path,
+            "model_retired",
+            &crate::pipes::model_lifecycle::retired_model_message(&retired),
+        )
+        .await;
+    }
+
     // ── Team gate: the member's access, per-minute rates and token caps, as on
     // the chat path. The context bills the voice-safety jurors' text usage. ──
     let (call_budget, team) = match crate::teams::team_pre_check(
@@ -1573,9 +1587,7 @@ fn select_realtime_variant(pipe: &PipeConfig) -> Option<String> {
         .find_map(|rule| match &rule.match_on {
             crate::pipes::config::RoutingMatch::Modality { has } if has == "realtime" => rule
                 .target
-                .variant
-                .as_ref()
-                .filter(|a| !a.trim().is_empty())
+                .variant_alias()
                 .cloned(),
             _ => None,
         })
@@ -2048,7 +2060,7 @@ async fn reject_and_record(
     model: &str,
     path: &str,
     code: &'static str,
-    message: &'static str,
+    message: &str,
 ) -> Response {
     warn!(path = %path, code = code, "[PIPE:{}] realtime session rejected ({}): {}", pipe_id.unwrap_or("-"), code, message);
     if let Some(id) = pipe_id {

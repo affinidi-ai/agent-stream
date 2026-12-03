@@ -3,6 +3,7 @@
 //! Pipes represent connections from agents to external services (LLMs, APIs, databases, etc.)
 //! This is distinct from Channels which represent agent-to-agent communication.
 
+pub mod anthropic_passthrough;
 pub mod api;
 pub mod audio;
 pub mod audio_streams;
@@ -28,6 +29,8 @@ pub mod metering;
 pub mod metrics;
 pub mod metrics_store;
 pub mod modality;
+pub mod model_lifecycle;
+pub mod model_usage;
 pub mod parsers;
 pub mod pipe_variants;
 pub mod policy_manager;

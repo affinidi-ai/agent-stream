@@ -217,6 +217,18 @@ in `pipeMappingHelpers.ts` with a `*FromCanvas` helper for save and a branch in
 `ideAnchorDefinitions` in `elements/ide/definitions.ts`, mapped by `nodesFromIde` and the
 `readIde*` readers in `elements/ide/ideNodesFromConfig.ts`.
 
+### IDE Catalogue dispatch settings
+
+The Catalogue panel (`IdeCatalogPanel` in `elements/ide/panels.tsx`) holds the IDE
+Surface's dispatch settings below its member list. **Anthropic pass-through**
+(`ide-catalog-anthropic-passthrough-toggle`) is stored on the `ide-catalog` node as
+`anthropic_passthrough`, seeded by `nodesFromIde` from
+`pipe_type.config.anthropic_passthrough.enabled`, and saved by `readIdeDispatch` in
+`composeIdePayload` as `anthropic_passthrough: { enabled: true }`, left out while off.
+Its help text names what keeps a member from taking pass-through, as
+`anthropic_passthrough::unsupported_reason` refuses it, and says every member must be an
+Anthropic LLM Surface that takes it.
+
 ### Caller Context
 
 **Caller Context** (`pipe-caller-auth` and `ide-caller-auth`) is the source-authentication
@@ -341,6 +353,78 @@ blocked only, never) and saves exactly the values the backend writes (`true`, `"
 
 `upstream_pricing` round-trips through the form unedited. The Models page (`/llm-providers`)
 and its sidebar entry need `llm_catalog.edit`.
+
+Model list updates install themselves on the appliance; the dashboard has no update, review
+or install control and never calls `POST /llm-providers/refresh`. An `llm_catalog_update`
+notification shows the backend's title and message and no action. When `metadata.link` is
+a dashboard path (`isDashboardPath`; the backend sends `/llm` when an install affects
+Surfaces using a deprecated model), its modal appends a plain **Go to LLM Surfaces** link
+(`notification-model-list-link`) to that path inline, right after the message text;
+otherwise there is no link. The Models page card
+header shows holders of `llm_catalog.edit` the installed model list and when it was last
+checked, as a relative time (`llm-catalog-version`), from `GET /llm-providers/refresh`. The
+`RefreshStatus` type and `catalogVersionText` live in
+`src/pages/LlmProvidersPage/updateReview.ts`.
+
+The provider page (`/llm-providers/:enumValue`, `EditLlmProviderPage`) is read-only, except
+for a provider a model list install added that no one has enabled yet (`added_by_refresh`
+and not `enabled`). It then shows a warning (`edit-llm-provider-approval`) with **Enable
+provider and models** (`edit-llm-provider-approve-button`). That button sends
+`PUT /llm-providers/{enum_value}` with the stored provider, `enabled: true` and every model
+switched on, then shows the saved provider. An error stays in the warning
+(`edit-llm-provider-approve-error`). The helpers `awaitsApproval` and `approvedProvider` are in
+`src/pages/EditLlmProviderPage/helpers.ts`.
+
+Every model picker goes through `src/utils/modelVisibility.ts`: `selectableModels` hides
+disabled and `retired` models except the current selection, `firstEnabledModelValue` and
+`isModelSelectable` never default to a retired model, and option text comes from
+`modelOptionLabel` ("Name (deprecated, retires on YYYY-MM-DD)", "Name (retired)"). A model
+counts as retired from its `retires_at` on, even while its status is still `deprecated`
+(`isModelRetired`), matching the backend.
+
+Retirement notices come from `GET /v1/pipes-model-lifecycle` through
+`src/utils/modelLifecycle.ts`:
+
+- The LLM Surfaces list shows a warning strip (`surfaces-model-removal-strip`,
+  `removalStripText` over `groupByRemovedModel`): one model names it and its removal date,
+  several give the count and the earliest date, with **Show models and Surfaces**
+  (`surfaces-model-removal-toggle`) listing each model, its date and Surfaces. Each affected
+  row shows **Needs attention · {date}** as plain text, not a button
+  (`pipes-model-lifecycle-badge-<id>`, tooltip from `lifecycleSummary`); clicking the row opens
+  the Surface editor, where the canvas popover points to the LLM. The model pill turns amber (`pipes-model-pill-warn-<id>`) when the Surface's main model is the
+  one being removed. The list suggests no replacement.
+- The LLM Surface editor (`hooks/useModelLifecycle.ts`) shows a dashed amber ring around
+  each affected canvas node, with the badge text as its tooltip (`modelLifecycleBadges` in
+  `PipePanelData`, drawn by `SurfaceCanvas` from `nodeBadges` as
+  `node-lifecycle-badge-<nodeId>`, for the active Variant only). It has no header badge and
+  no notice above the canvas, and never suggests or switches to a replacement model.
+- When the LLM node's model is being removed, the canvas shows a popover above it
+  (`node-attention-popover-pipe-upstream`, from `modelLifecycleAttention` /
+  `removalAttentionText`): "Model being removed", "This LLM uses **{model}**, which will be
+  removed on {date}. After that, this Surface stops working. Open the LLM to choose another
+  model.", a close button (`node-attention-popover-close-button`, hides it for that model
+  until the page reloads) and **Open LLM** (`node-attention-popover-open-button`), which
+  selects the node and opens its panel. The popover is hidden while the node is selected.
+- The LLM panel (`PipeUpstreamPanel`) shows `pipe-upstream-model-removal` from
+  `modelLifecycleModels` / `removalPanelText`: "{model} will be removed on {date}" and
+  "Choose another model in Model below, then save.", "**{model}** selected. Save the Surface
+  to apply it.", or "**{model}** is also being removed. Choose another model."; the Model
+  select (`pipe-upstream-model-select`) gets an amber border while a deprecated or retired
+  model is picked. After a save, `usePipeSave` hands the refetched lifecycle usage to
+  `useModelLifecycle.apply`, so the ring, popover and warning clear once the Surface no
+  longer uses the model.
+- After a successful save, `usePipeSave` shows a `warning` toast from
+  `saveLifecycleWarning` when the saved Surface still uses a deprecated or retired model.
+- A `model_lifecycle` notification (`isModelLifecycleNotification`) shows **Open
+  configuration** (`notification-model-lifecycle-link`) in its modal, linking to
+  `metadata.config_url` only when `lifecycleNoticeLink` finds a rooted dashboard path.
+- `?model_ref=<JSON Pointer>` opens the editor at that configuration once the builder is
+  seeded: `modelRefTarget` maps the pointer to a Variant index and a node id
+  (`pipe-upstream`, `pipe-router`, `pipe-judge`, `pipe-jury`, `pipe-juror-<i>`,
+  `pipe-decider`, `pipe-candidate-<i>`, `pipe-prompt-guard-request`, or `__surface__` for
+  the cache embedder). The page switches to that Variant first, then opens the node's
+  full-page editor. The dashboard
+has no rollback button.
 
 ## Monitoring pages
 

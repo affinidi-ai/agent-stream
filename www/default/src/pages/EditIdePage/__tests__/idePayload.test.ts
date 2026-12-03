@@ -128,6 +128,44 @@ describe('composeIdePayload', () => {
     });
   });
 
+  const dispatchConfig = (nodes: ReturnType<typeof nodesFromIde>) => {
+    const payload = composeIdePayload({
+      id: 'surf-1',
+      nodes,
+      surfaceSize: null,
+      view: null,
+      name: 'Palette',
+      description: 'central catalogue',
+      enabled: true,
+      integrations: [],
+      createdAt: '2026-07-20T00:00:00.000Z',
+    });
+    return (payload.pipe_type as { config: Record<string, unknown> }).config;
+  };
+
+  it('round-trips Anthropic pass-through and omits it while off', () => {
+    const on: IdeConfigLike = {
+      ...sourceConfig,
+      pipe_type: {
+        ...sourceConfig.pipe_type,
+        config: { ...sourceConfig.pipe_type!.config, anthropic_passthrough: { enabled: true } },
+      },
+    };
+    expect(dispatchConfig(nodesFromIde(on, routing)).anthropic_passthrough).toEqual({
+      enabled: true,
+    });
+    expect(
+      dispatchConfig(nodesFromIde(sourceConfig, routing)).anthropic_passthrough
+    ).toBeUndefined();
+  });
+
+  it('saves Anthropic pass-through switched on in the Catalogue panel', () => {
+    const nodes = nodesFromIde(sourceConfig, routing).map(n =>
+      n.id === 'ide-catalog' ? { ...n, config: { ...n.config, anthropic_passthrough: true } } : n
+    );
+    expect(dispatchConfig(nodes).anthropic_passthrough).toEqual({ enabled: true });
+  });
+
   it('omits source_auth when no caller-context node is present', () => {
     const nodes = nodesFromIde(sourceConfig, routing);
     const payload = composeIdePayload({

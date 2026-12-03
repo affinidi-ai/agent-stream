@@ -497,6 +497,7 @@ gains any missing event types). An empty `event_types` receives every event.
 | `pipe.usage_alert`, `pipe.cost_spike` | A usage alert tripped (cost or token threshold, error rate), or a cost spike over the rolling baseline | `SURFACE_ID`, `SURFACE_NAME`, `ALERT_TYPE`, `THRESHOLD`, `OBSERVED`, `BASELINE`, `MESSAGE` |
 | `member.auto_provisioned` | A caller was provisioned as a new Member | `MEMBER_ID`, `MEMBER_LABEL`, `MEMBER_IDENTIFIER`, `TEAM_IDS`, `TEAM_NAMES` |
 | `drift.detected`, `drift.resolved` | The Drift Harness found drift, or drift ended | `SURFACE_ID`, `SURFACE_NAME`, `DRIFT_STATUS`; `drift.detected` also `DRIFT_DIMENSION`, `DRIFT_BASELINE`, `DRIFT_CURRENT`, `DRIFT_DELTA` |
+| `model.deprecated`, `model.retiring`, `model.retired` | A model the surface uses reached a [lifecycle notice](PROVIDERS_AND_CREDENTIALS.md#lifecycle-notices) stage: deprecated, 30 or 7 days before retirement (`model.retiring`), or retired | `SURFACE_ID`, `SURFACE_NAME`, `MODEL`, `MODEL_LIFECYCLE_STAGE`, `MODEL_RETIRES_AT`, `MODEL_REPLACEMENT`, `MODEL_CONFIG_URL`, `TENANT_ID` |
 
 #### Event id and occurrence time
 
@@ -551,6 +552,10 @@ subject, certificate principal or header value reaches the event.
   `enabled`, `status`, `tenant_id`, `governance_enabled`, `governance_export_otel` and
   `governance_export_integrations`, with the surface defaults applied. `OLD_STATE` is empty on
   create and `NEW_STATE` on delete.
+- Model lifecycle events: `surface_id`, `surface_name`, `model`, `stage`, `retires_at`,
+  `replacement`, `config_url` (a dashboard path) and `tenant_id`. Each stage fires once per
+  surface and model, under the same record as the dashboard notice. A surface whose mapping
+  has an empty `event_types` receives them too.
 
 `REQUEST_CONTENT` and `RESPONSE_CONTENT` are filled only when the surface sets
 `log_requests` and `log_responses`; both are off by default. A usage alert also reaches the

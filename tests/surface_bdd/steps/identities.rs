@@ -2,6 +2,15 @@ use super::support::*;
 use crate::world::SurfaceWorld;
 use cucumber::given;
 
+#[given(expr = "{word} {string} has signed in")]
+async fn user_has_signed_in(
+    world: &mut SurfaceWorld,
+    role_name: String,
+    username: String,
+) {
+    login_human_user(world, &username, dashboard_role(&role_name)).await;
+}
+
 #[given(expr = "human user {string} edits surfaces without access to secrets")]
 async fn human_user_edits_surfaces_without_secret_access(
     world: &mut SurfaceWorld,

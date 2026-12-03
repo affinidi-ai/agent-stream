@@ -3,7 +3,10 @@
 
 use std::sync::{Arc, Mutex};
 
-use axum::http::{HeaderMap, StatusCode, header::LOCATION};
+use axum::http::{
+    HeaderMap, StatusCode, Uri,
+    header::{CONTENT_TYPE, LOCATION},
+};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
@@ -15,6 +18,7 @@ enum Answer {
     StatusWith(StatusCode, Value),
     Redirect(String),
     Replies(Vec<Value>),
+    Stream(String),
     Stall,
 }
 
@@ -24,6 +28,7 @@ pub(crate) struct CaptureUpstream {
     /// The OpenAI-compatible chat completions URL to configure as an endpoint.
     pub url: String,
     seen: Arc<Mutex<Vec<(HeaderMap, Value)>>>,
+    paths: Arc<Mutex<Vec<String>>>,
     server: tokio::task::JoinHandle<()>,
 }
 
@@ -59,6 +64,11 @@ impl CaptureUpstream {
         Self::start(Answer::Replies(replies)).await
     }
 
+    /// Answers every request 200 with `sse` as a `text/event-stream` body.
+    pub(crate) async fn streaming(sse: &str) -> Self {
+        Self::start(Answer::Stream(sse.to_string())).await
+    }
+
     /// Records every request and never answers it.
     pub(crate) async fn stalling() -> Self {
         Self::start(Answer::Stall).await
@@ -72,11 +82,18 @@ impl CaptureUpstream {
             .local_addr()
             .expect("local address");
         let seen: Arc<Mutex<Vec<(HeaderMap, Value)>>> = Arc::default();
+        let paths: Arc<Mutex<Vec<String>>> = Arc::default();
         let recorded = seen.clone();
-        let app = axum::Router::new().fallback(move |headers: HeaderMap, body: axum::body::Bytes| {
+        let recorded_paths = paths.clone();
+        let app = axum::Router::new().fallback(move |uri: Uri, headers: HeaderMap, body: axum::body::Bytes| {
             let recorded = recorded.clone();
+            let recorded_paths = recorded_paths.clone();
             let answer = answer.clone();
             async move {
+                recorded_paths
+                    .lock()
+                    .expect("capture lock")
+                    .push(uri.path().to_string());
                 let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
                 let turn = {
                     let mut recorded = recorded
@@ -99,8 +116,17 @@ impl CaptureUpstream {
         Self {
             url: format!("http://{address}/v1/chat/completions"),
             seen,
+            paths,
             server,
         }
+    }
+
+    /// The path of every request received, in order.
+    pub(crate) fn paths(&self) -> Vec<String> {
+        self.paths
+            .lock()
+            .expect("capture lock")
+            .clone()
     }
 
     /// How many requests reached this upstream.
@@ -209,6 +235,7 @@ fn respond(
         Answer::StatusWith(status, body) => (*status, axum::Json(body.clone())).into_response(),
         Answer::Redirect(location) => (StatusCode::FOUND, [(LOCATION, location.clone())]).into_response(),
         Answer::Replies(replies) => axum::Json(replies[turn.min(replies.len() - 1)].clone()).into_response(),
+        Answer::Stream(sse) => ([(CONTENT_TYPE, "text/event-stream")], sse.clone()).into_response(),
         Answer::Stall => unreachable!("a stalling upstream never answers"),
     }
 }

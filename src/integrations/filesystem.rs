@@ -95,39 +95,33 @@ impl NotificationStore for FileSystemNotificationStore {
         Ok(None)
     }
 
+    async fn list_all(
+        &self,
+        include_deleted: bool,
+    ) -> Result<Vec<Notification>> {
+        let mut notifications = self
+            .storage
+            .list_all()
+            .await?;
+        if !include_deleted {
+            notifications.retain(|n| n.status != super::types::NotificationStatus::Deleted);
+        }
+        notifications.sort_by(|a, b| {
+            b.created_at
+                .cmp(&a.created_at)
+        });
+        Ok(notifications)
+    }
+
     async fn list_for_user(
         &self,
         user_id: &str,
         include_deleted: bool,
     ) -> Result<Vec<Notification>> {
-        let all_notifications = self
-            .storage
-            .list_all()
+        let mut notifications = self
+            .list_all(include_deleted)
             .await?;
-
-        info!("Storage contains {} notifications total", all_notifications.len());
-        for notif in all_notifications.iter() {
-            info!("  Notification {}: user_id={}, status={:?}", notif.id, notif.user_id, notif.status);
-        }
-
-        let mut notifications: Vec<Notification> = all_notifications
-            .into_iter()
-            .filter(|n| n.user_id == user_id)
-            .collect();
-
-        info!("Found {} notifications matching user_id: {}", notifications.len(), user_id);
-
-        // Filter out deleted notifications if requested
-        if !include_deleted {
-            notifications.retain(|n| n.status != super::types::NotificationStatus::Deleted);
-        }
-
-        // Sort by created_at descending (newest first)
-        notifications.sort_by(|a, b| {
-            b.created_at
-                .cmp(&a.created_at)
-        });
-
+        notifications.retain(|n| n.user_id == user_id);
         Ok(notifications)
     }
 

@@ -54,6 +54,8 @@ pub struct SurfaceWorld {
     pub affinidi_well_available: bool,
     pub affinidi_terms_manifest: serde_json::Value,
     pub affinidi_well: Option<MockAffinidiWell>,
+    /// Whether the appliance checks Affinidi Well for model list updates.
+    pub model_list_source: bool,
     pub encryption: Option<EncryptionSettings>,
     pub appliance_launch: Option<LaunchOutcome>,
     /// A Standby appliance sharing the serving appliance's storage.
@@ -125,6 +127,7 @@ impl SurfaceWorld {
                 "published_at": "2026-08-31T13:24:23Z"
             }),
             affinidi_well: None,
+            model_list_source: false,
             encryption: None,
             appliance_launch: None,
             standby: None,
@@ -154,7 +157,7 @@ impl SurfaceWorld {
         self.ensure_provider("bravo")
             .await;
         if self.infra.is_none() {
-            if self.terms_enabled && self.affinidi_well.is_none() {
+            if (self.terms_enabled || self.model_list_source) && self.affinidi_well.is_none() {
                 self.affinidi_well = Some(
                     MockAffinidiWell::start(
                         self.affinidi_terms_manifest
@@ -182,18 +185,31 @@ impl SurfaceWorld {
                 .expect("Affinidi Terms cache should be written");
             }
             let integration_stream = RedisStreamStandIn::start().await;
-            let appliance = ApplianceProcess::start_with_terms(
-                self.temp_dir.path(),
-                &self.provider_base_urls(),
-                &[integration_stream.allowlist_entry()],
-                self.terms_enabled,
-                self.affinidi_well
-                    .as_ref()
-                    .map(MockAffinidiWell::metadata_url),
-                self.kafka_private_brokers
+            let integration_endpoints = [integration_stream.allowlist_entry()];
+            let provider_base_urls = self.provider_base_urls();
+            let terms_url = self
+                .affinidi_well
+                .as_ref()
+                .filter(|_| self.terms_enabled)
+                .map(MockAffinidiWell::metadata_url);
+            let model_list_urls = self
+                .affinidi_well
+                .as_ref()
+                .filter(|_| self.model_list_source)
+                .map(|well| vec![well.model_list_url(), well.model_list_catalogue_url()])
+                .unwrap_or_default();
+            let options = LaunchOptions {
+                provider_base_urls: &provider_base_urls,
+                integration_endpoints: &integration_endpoints,
+                terms_enabled: self.terms_enabled,
+                affinidi_terms_url: terms_url.as_deref(),
+                kafka_private_brokers: self
+                    .kafka_private_brokers
                     .as_deref(),
-            )
-            .await;
+                model_list_urls: &model_list_urls,
+                ..LaunchOptions::default()
+            };
+            let appliance = ApplianceProcess::start(self.temp_dir.path(), &options).await;
             if !self.terms_enabled || self.affinidi_cache_seeded {
                 let admin_client =
                     AdminClient::login(appliance.base_url(), appliance.test_token(), appliance.test_username()).await;

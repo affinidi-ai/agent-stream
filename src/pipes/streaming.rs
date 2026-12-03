@@ -78,6 +78,10 @@ pub struct StreamingUpstream {
     /// What the stream is billed at if it reports no final usage, fixed from
     /// the request as sent (see [`StreamOutcome::billed_tokens`]).
     pub estimate: StreamEstimate,
+    /// Whether the call sent a credential of the caller's: its own key or a
+    /// forwarded identity token (see
+    /// [`crate::pipes::executor::PipeError::upstream_failure`]).
+    pub sent_caller_credential: bool,
 }
 
 /// Token usage and transfer totals observed while proxying a stream.
@@ -514,6 +518,61 @@ impl StreamOutcome {
             true,
         )
     }
+
+    /// A buffered Anthropic Messages answer read as a finished stream: its
+    /// `usage` with the prompt-cache counts (reported when it carries
+    /// `output_tokens`), whole when it names a `stop_reason`, and the text of
+    /// its text blocks as the completion when `capture_completion`.
+    pub fn of_anthropic_message(
+        body: &Value,
+        response_bytes: u64,
+        capture_completion: bool,
+    ) -> Self {
+        let mut meter = StreamMeter::default();
+        if let Some(usage) = body
+            .get("usage")
+            .filter(|usage| usage.is_object())
+        {
+            meter.anthropic_usage(usage);
+        }
+        let (input_tokens, output_tokens) = meter.usage();
+        let text: String = body
+            .get("content")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|block| {
+                block
+                    .get("type")
+                    .and_then(Value::as_str)
+                    == Some("text")
+            })
+            .filter_map(|block| {
+                block
+                    .get("text")
+                    .and_then(Value::as_str)
+            })
+            .collect();
+        Self {
+            input_tokens,
+            output_tokens,
+            response_bytes,
+            completed: true,
+            flushed_response_bytes: 0,
+            flushed_input_tokens: 0,
+            flushed_output_tokens: 0,
+            answer_complete: body
+                .get("stop_reason")
+                .is_some_and(|reason| !reason.is_null()),
+            usage_reported: body
+                .pointer("/usage/output_tokens")
+                .is_some(),
+            output_estimate: estimate_text_tokens(&text),
+            completion: capture_completion.then_some(text),
+            cache: meter.cache,
+            drain_cut: false,
+        }
+    }
 }
 
 /// Reads a stream's usage and counts its output text, from the upstream's
@@ -539,6 +598,9 @@ pub(crate) struct StreamMeter {
     running_usage: bool,
     /// The `[DONE]` sentinel went past.
     done: bool,
+    /// An `error` event went past: the upstream gave up after its 200, as an
+    /// Anthropic stream does with `overloaded_error`.
+    error_event: bool,
     output_text: TextCounts,
     /// The bytes of the line being received.
     pending: Vec<u8>,
@@ -636,6 +698,9 @@ impl StreamMeter {
         let kind = event
             .get("type")
             .and_then(Value::as_str);
+        if kind == Some("error") {
+            self.error_event = true;
+        }
         if let Some(usage) = event
             .get("usage")
             .filter(|usage| usage.is_object())
@@ -789,6 +854,12 @@ impl StreamMeter {
         self.final_usage
     }
 
+    /// Whether the upstream sent an `error` event, failing the stream it had
+    /// begun with a 200.
+    pub(crate) fn saw_error_event(&self) -> bool {
+        self.error_event
+    }
+
     /// Whether the usage counts as reported: a final usage event, or a running
     /// chat count on a stream that ended (`ended`: the upstream closed
     /// cleanly, or sent `[DONE]`).
@@ -813,12 +884,13 @@ impl StreamMeter {
 /// Accumulates the assistant completion text from the OpenAI-shaped SSE lines a
 /// stream forwards to the client, so a streamed interaction can be recorded with
 /// the same fidelity as a buffered one. Off (zero-cost) unless `enabled`. Handles
-/// partial lines split across network chunks via an internal line buffer, and
-/// skips role/finish/`[DONE]` chunks that carry no `content`.
+/// partial lines split across network chunks, a multi-byte character included,
+/// via an internal byte buffer, and skips role/finish/`[DONE]` chunks that carry
+/// no `content`.
 #[derive(Default)]
 struct CompletionAccumulator {
     enabled: bool,
-    pending: String,
+    pending: Vec<u8>,
     text: String,
     /// Whether the upstream's terminal frame went past — a `finish_reason` or
     /// the `[DONE]` sentinel.
@@ -836,21 +908,31 @@ impl CompletionAccumulator {
         Self { enabled, ..Default::default() }
     }
 
-    /// Feed a slice of outgoing SSE text (one or more `data:` lines, possibly
-    /// ending mid-line). Appends any `choices[0].delta.content` to the buffer.
+    /// Feed a slice of outgoing SSE bytes (one or more `data:` lines, possibly
+    /// ending mid-line or mid-character). Appends any
+    /// `choices[0].delta.content` to the buffer.
     fn feed(
         &mut self,
-        chunk: &str,
+        chunk: impl AsRef<[u8]>,
     ) {
         if !self.enabled {
             return;
         }
-        self.pending.push_str(chunk);
-        while let Some(idx) = self.pending.find('\n') {
-            let line = self.pending[..idx]
-                .trim_end_matches('\r')
-                .to_string();
-            self.pending.drain(..=idx);
+        self.pending
+            .extend_from_slice(chunk.as_ref());
+        while let Some(idx) = self
+            .pending
+            .iter()
+            .position(|byte| *byte == b'\n')
+        {
+            let raw: Vec<u8> = self
+                .pending
+                .drain(..=idx)
+                .collect();
+            let Ok(line) = std::str::from_utf8(&raw) else {
+                continue;
+            };
+            let line = line.trim_end_matches(['\n', '\r']);
             let Some(payload) = line.strip_prefix("data:") else {
                 continue;
             };
@@ -865,6 +947,27 @@ impl CompletionAccumulator {
             let Ok(value) = serde_json::from_str::<Value>(payload) else {
                 continue;
             };
+            // An Anthropic Messages stream relayed unchanged (see
+            // `crate::pipes::anthropic_passthrough`).
+            match value
+                .get("type")
+                .and_then(Value::as_str)
+            {
+                Some("content_block_delta") => {
+                    if let Some(text) = value
+                        .pointer("/delta/text")
+                        .and_then(Value::as_str)
+                    {
+                        self.text.push_str(text);
+                    }
+                    continue;
+                }
+                Some("message_stop") => {
+                    self.finished = true;
+                    continue;
+                }
+                _ => {}
+            }
             let choice = value
                 .get("choices")
                 .and_then(Value::as_array)
@@ -912,8 +1015,8 @@ async fn forward_sse(
     match rehydrator.as_mut() {
         Some(rh) => {
             let out = rh.feed(&raw);
-            if capture && let Ok(text) = std::str::from_utf8(&out) {
-                completion.feed(text);
+            if capture {
+                completion.feed(&out);
             }
             if out.is_empty() {
                 return false;
@@ -923,8 +1026,8 @@ async fn forward_sse(
                 .is_err()
         }
         None => {
-            if capture && let Ok(text) = std::str::from_utf8(&raw) {
-                completion.feed(text);
+            if capture {
+                completion.feed(&raw);
             }
             tx.send(Ok(raw))
                 .await
@@ -948,8 +1051,8 @@ async fn flush_sse(
     if tail.is_empty() {
         return 0;
     }
-    if capture && let Ok(text) = std::str::from_utf8(&tail) {
-        completion.feed(text);
+    if capture {
+        completion.feed(&tail);
     }
     let bytes = tail.len() as u64;
     let _ = tx
@@ -1484,7 +1587,7 @@ where
             input_tokens,
             output_tokens,
             response_bytes,
-            completed: !errored && !aborted,
+            completed: !errored && !aborted && !meter.saw_error_event(),
             answer_complete: completion.saw_finish(),
             flushed_response_bytes,
             flushed_input_tokens: 0,
@@ -2436,6 +2539,86 @@ mod tests {
         ]
     }
 
+    /// The SSE text of `events` as Anthropic sends it: an `event:` line naming
+    /// each event's type before its `data:` line.
+    fn anthropic_sse_of(events: &[Value]) -> String {
+        events
+            .iter()
+            .map(|event| {
+                let kind = event["type"]
+                    .as_str()
+                    .unwrap_or_default();
+                format!("event: {kind}\ndata: {event}\n\n")
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_pass_through_stream_is_relayed_unchanged_and_metered_from_its_anthropic_events() {
+        let sse = anthropic_sse_of(&anthropic_events("hello there"));
+        let (outcome, received) = run_stream(
+            upstream_of(&sse, 7, false),
+            crate::pipes::anthropic_passthrough::PASSTHROUGH_SCHEMA,
+            None,
+            false,
+        )
+        .await;
+        assert_eq!(received, sse, "every byte reaches the caller as the upstream sent it");
+        assert!(outcome.completed);
+        assert!(outcome.usage_reported);
+        assert_eq!((outcome.input_tokens, outcome.output_tokens), (30, 120));
+        assert_eq!((outcome.cache.write, outcome.cache.read), (1000, 400));
+    }
+
+    #[test]
+    fn the_completion_of_a_pass_through_stream_is_its_text_deltas() {
+        let mut completion = CompletionAccumulator::new(true);
+        for line in anthropic_sse_of(&anthropic_events("hello there")).split_inclusive('\n') {
+            completion.feed(line);
+        }
+        assert!(completion.saw_finish(), "message_stop ends the answer");
+        assert_eq!(completion.finish().as_deref(), Some("hello there"));
+    }
+
+    #[test]
+    fn a_character_split_across_chunks_stays_in_the_completion() {
+        let sse = anthropic_sse_of(&anthropic_events("héllo ✓"));
+        let mut completion = CompletionAccumulator::new(true);
+        for byte in sse.as_bytes() {
+            completion.feed([*byte]);
+        }
+        assert!(completion.saw_finish());
+        assert_eq!(completion.finish().as_deref(), Some("héllo ✓"));
+    }
+
+    #[test]
+    fn a_buffered_anthropic_message_is_metered_like_a_finished_stream() {
+        let message = json!({
+            "type": "message",
+            "content": [
+                { "type": "thinking", "thinking": "", "signature": "sig" },
+                { "type": "text", "text": "Hello" },
+                { "type": "tool_use", "id": "t1", "name": "read", "input": {} },
+                { "type": "text", "text": " there" }
+            ],
+            "stop_reason": "tool_use",
+            "usage": { "input_tokens": 12, "output_tokens": 34, "cache_read_input_tokens": 500 }
+        });
+        let outcome = StreamOutcome::of_anthropic_message(&message, 256, true);
+        assert_eq!((outcome.input_tokens, outcome.output_tokens), (12, 34));
+        assert_eq!(outcome.cache.read, 500);
+        assert!(outcome.usage_reported);
+        assert!(outcome.answer_complete);
+        assert!(outcome.completed);
+        assert_eq!(outcome.response_bytes, 256);
+        assert_eq!(outcome.completion.as_deref(), Some("Hello there"));
+
+        let without_usage = StreamOutcome::of_anthropic_message(&json!({ "content": [] }), 0, false);
+        assert!(!without_usage.usage_reported, "a body without usage is billed its estimate");
+        assert!(!without_usage.answer_complete);
+        assert_eq!(without_usage.completion, None);
+    }
+
     #[tokio::test]
     async fn a_stream_reads_its_usage_from_chat_responses_and_anthropic_events() {
         // Every shape, split one byte at a time so no event arrives whole.
@@ -2509,6 +2692,22 @@ mod tests {
         .await;
         assert!(running.usage_reported);
         assert_eq!(running.output_tokens, 2);
+    }
+
+    #[tokio::test]
+    async fn a_pass_through_stream_that_sends_an_error_event_does_not_complete() {
+        let schema = crate::pipes::anthropic_passthrough::PASSTHROUGH_SCHEMA;
+        let mut events = anthropic_events("Hi");
+        events.truncate(3);
+        events.push(json!({ "type": "error", "error": { "type": "overloaded_error", "message": "Overloaded" } }));
+        let (failed, relayed) = run_stream(upstream_of(&sse_of(&events), 16, false), schema, None, false).await;
+        assert!(!failed.completed, "an error event after the 200 fails the stream");
+        assert!(!failed.answer_complete);
+        assert!(relayed.contains("overloaded_error"), "the error event reaches the caller unchanged: {relayed}");
+
+        let (whole, _) =
+            run_stream(upstream_of(&sse_of(&anthropic_events("Hi")), 16, false), schema, None, false).await;
+        assert!(whole.completed, "a stream without an error event completes");
     }
 
     #[tokio::test]

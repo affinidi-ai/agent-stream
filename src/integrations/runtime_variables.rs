@@ -743,6 +743,42 @@ fn get_pipe_variables() -> RuntimeVariableCategory {
                 example: "$DRIFT_DELTA".to_string(),
                 category: "pipe".to_string(),
             },
+            RuntimeVariable {
+                name: "MODEL".to_string(),
+                label: "Lifecycle Model".to_string(),
+                description: "The deprecated or retired model (model.deprecated, model.retiring, model.retired)"
+                    .to_string(),
+                example: "$MODEL".to_string(),
+                category: "pipe".to_string(),
+            },
+            RuntimeVariable {
+                name: "MODEL_LIFECYCLE_STAGE".to_string(),
+                label: "Lifecycle Stage".to_string(),
+                description: "deprecated, retiring_30_days, retiring_7_days or retired".to_string(),
+                example: "$MODEL_LIFECYCLE_STAGE".to_string(),
+                category: "pipe".to_string(),
+            },
+            RuntimeVariable {
+                name: "MODEL_RETIRES_AT".to_string(),
+                label: "Retirement Date".to_string(),
+                description: "RFC 3339 time the model retires".to_string(),
+                example: "$MODEL_RETIRES_AT".to_string(),
+                category: "pipe".to_string(),
+            },
+            RuntimeVariable {
+                name: "MODEL_REPLACEMENT".to_string(),
+                label: "Replacement Model".to_string(),
+                description: "The model to switch to; empty when the catalog lists none".to_string(),
+                example: "$MODEL_REPLACEMENT".to_string(),
+                category: "pipe".to_string(),
+            },
+            RuntimeVariable {
+                name: "MODEL_CONFIG_URL".to_string(),
+                label: "Configuration Link".to_string(),
+                description: "Dashboard path of the configuration that uses the model".to_string(),
+                example: "$MODEL_CONFIG_URL".to_string(),
+                category: "pipe".to_string(),
+            },
         ],
     }
 }
