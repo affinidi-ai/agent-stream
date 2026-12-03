@@ -653,7 +653,7 @@ pub(crate) mod tests {
         delete_user(users, "deleted-admin").await;
     }
 
-    fn manifest(sequence: u64) -> CatalogManifest {
+    pub(crate) fn manifest(sequence: u64) -> CatalogManifest {
         CatalogManifest {
             schema_version: 1,
             publication_sequence: sequence,
@@ -696,7 +696,7 @@ pub(crate) mod tests {
         .with_retiring(vec![retiring("gpt-4o", Some("2027-01-15T00:00:00Z"), &["Surface alpha"])])
     }
 
-    fn retiring(
+    pub(crate) fn retiring(
         model: &str,
         retires_at: Option<&str>,
         surfaces: &[&str],

@@ -5,6 +5,7 @@ import {
   lifecycleBadgeText,
   lifecycleNoticeLink,
   lifecycleSummary,
+  lifecycleVariant,
   modelRefTarget,
   nodeLifecycleBadges,
   nodeLifecycleModels,
@@ -173,6 +174,48 @@ describe('modelLifecycle', () => {
       expect(variantKeepsBase('/failover/targets/0/llm/model', frozen)).toBe(true);
       expect(variantKeepsBase('/routing_rules/0/target/llm/model', frozen)).toBe(true);
       expect(variantKeepsBase('/decider/llm/model', frozen)).toBe(true);
+    });
+  });
+
+  describe('lifecycleVariant', () => {
+    const saved = [
+      { id: 'v-a', overrides: { pipe_type: {} } },
+      { id: 'v-b', overrides: { judge: {} } },
+    ];
+
+    it('returns base for no Variant', () => {
+      expect(lifecycleVariant(saved, null)).toEqual({ variantIndex: null });
+    });
+
+    it('finds a saved Variant by id, not by its current position', () => {
+      expect(lifecycleVariant(saved, 'v-b')).toEqual({
+        variantIndex: 1,
+        overrides: { judge: {} },
+      });
+      expect(lifecycleVariant([saved[1]], 'v-a').variantIndex).toBe(-1);
+    });
+
+    it('treats an unsaved Variant as a complete snapshot with its own upstream', () => {
+      const unsaved = lifecycleVariant(saved, 'v-new');
+      const references = [
+        ref('/pipe_type/provider/model'),
+        ref('/judge/llm/model'),
+        ref('/failover/targets/0/llm/model'),
+        ref('/variants/0/pipe_type/provider/model'),
+      ];
+      expect(
+        nodeLifecycleBadges(references, unsaved.variantIndex, unsaved.overrides, BEFORE_RETIREMENT)
+      ).toEqual({ 'pipe-upstream': 'Deprecated model' });
+      expect(
+        Object.keys(nodeLifecycleModels(references, unsaved.variantIndex, unsaved.overrides))
+      ).toEqual(['pipe-upstream']);
+      expect(
+        nodeLifecycleModels(
+          [ref('/variants/0/judge/llm/model')],
+          unsaved.variantIndex,
+          unsaved.overrides
+        )
+      ).toEqual({});
     });
   });
 

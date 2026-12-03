@@ -14,3 +14,12 @@ changes:
         upstream when the Variant sets none, the base Prompt Guard, Judge and Jury of a Variant saved
         without them that is not a complete snapshot, and failover, load-balancing, Router and Decider
         models, which Variants never override. Before, only models the Variant set itself were flagged.
+        A Variant not saved yet is treated as it will be saved, with its own LLM, and saved Variants
+        are matched by id, so deleting a Variant before saving no longer shows another Variant's
+        warnings.
+    - timestamp: '2026-12-03T16:00:00.000Z'
+      title: Send deprecation notices when the install notice could not be given
+      description: >-
+        A model named in a model catalog installed notice skipped its own deprecated-stage notice
+        even when the installed notice could not be written. Those models now get their own
+        deprecated-stage notice and model.deprecated event in that case.
