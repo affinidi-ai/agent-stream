@@ -758,17 +758,19 @@ Where a delivery runs:
 | --- | --- |
 | `pipe.executed` on a buffered response or a Sandbox run | In a spawned task, inside a snapshot of the request's context; the response does not wait for it. Capped, see below |
 | `pipe.executed` on a streamed response | In a spawned task after the stream ends. Capped |
-| `pipe.error` from a team-gate or usage-limit refusal | In a spawned task. Capped |
+| `pipe.error` from a team-gate or usage-limit refusal, or a failed Sandbox run | In a spawned task. Capped |
+| `governance.record` export | In a spawned task after the record is stored. Capped; the record is stored whether or not a slot is free |
 | Budget events | In a background task, skipped with a warning when 100 background tasks are already running |
 | Connection Point invitation integrations | One spawned task per integration |
 | `audit.*` | The audit dispatcher queues above |
 
 The capped tasks share `max_in_flight_integration_deliveries` slots (`config.toml`, at least
 1, default 1024). Each holds one until it ends, retries and waits included. A Surface event
-raised while every slot is taken is not delivered: the appliance logs one warning, which names
-no event content, and counts it in `agent_stream_integration_deliveries_dropped_total`, so a
-slow or failing destination holds at most that many events and their request and response
-content, and the request never waits for a slot.
+or Governance Record export raised while every slot is taken is not delivered: the appliance
+logs one warning, which names no event content, and counts it in
+`agent_stream_integration_deliveries_dropped_total`, so a slow or failing destination holds
+at most that many events and their request and response content, and the request never
+waits for a slot. A dropped export leaves its record stored.
 
 Within one event, a surface's matching integrations are delivered one after another. A
 delivery still running, or waiting to be retried, when the appliance stops is lost; nothing

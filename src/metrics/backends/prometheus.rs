@@ -203,7 +203,7 @@ lazy_static! {
     pub static ref INTEGRATION_DELIVERIES_DROPPED: IntCounter = {
         let counter = IntCounter::new(
             names::INTEGRATION_DELIVERIES_DROPPED_TOTAL,
-            "Surface events not delivered to their integrations because the in-flight delivery limit was reached",
+            "Surface events and Governance Record exports not delivered to their integrations because the in-flight delivery limit was reached",
         )
         .unwrap();
         REGISTRY.register(Box::new(counter.clone())).unwrap();

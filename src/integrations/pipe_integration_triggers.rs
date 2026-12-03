@@ -458,7 +458,8 @@ pub fn limit_in_flight_deliveries(deliveries: usize) {
     }
 }
 
-fn delivery_slots() -> &'static std::sync::Arc<tokio::sync::Semaphore> {
+/// The delivery slots every Surface event and Governance Record export shares.
+pub(crate) fn delivery_slots() -> &'static std::sync::Arc<tokio::sync::Semaphore> {
     DELIVERY_SLOTS.get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(DEFAULT_IN_FLIGHT_DELIVERIES)))
 }
 
@@ -473,7 +474,7 @@ fn deliver_off_request_path(delivery: impl std::future::Future<Output = ()> + Se
 /// included. With no slot free it is dropped, with a warning that names no
 /// event content and a count in `agent_stream_integration_deliveries_dropped_total`,
 /// so the request never waits and held events stay bounded.
-fn admit_delivery(
+pub(crate) fn admit_delivery(
     slots: &std::sync::Arc<tokio::sync::Semaphore>,
     delivery: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Option<tokio::task::JoinHandle<()>> {
@@ -482,7 +483,9 @@ fn admit_delivery(
         .try_acquire_owned()
     else {
         crate::metrics::backends::prometheus::INTEGRATION_DELIVERIES_DROPPED.inc();
-        warn!("Dropped a Surface event delivery: max_in_flight_integration_deliveries deliveries are already running");
+        warn!(
+            "Dropped a Surface event or Governance Record export delivery: max_in_flight_integration_deliveries deliveries are already running"
+        );
         return None;
     };
     let request = crate::observability::request_context::current();

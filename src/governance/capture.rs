@@ -175,19 +175,42 @@ pub fn capture_with_id(
         if let Some(request) = request {
             attribute_to_request(&mut record, request).await;
         }
-        match store
-            .record(record, retention_days)
-            .await
-        {
-            Ok(stored) => {
-                if let Some(export) = export.filter(|e| !e.is_empty()) {
-                    super::sink::export(&export, &stored).await;
-                }
-            }
-            Err(e) => warn!(error = %e, "failed to persist governance record"),
-        }
+        persist_then_export(
+            &store,
+            record,
+            retention_days,
+            export,
+            crate::integrations::pipe_integration_triggers::delivery_slots(),
+        )
+        .await;
     });
     true
+}
+
+/// Persist `record`, then export it when `export` names a target. The record
+/// is always stored first; its integration deliveries take one of `slots` and
+/// are dropped and counted when none is free. Answers the task running those
+/// deliveries, when one was admitted.
+async fn persist_then_export(
+    store: &GovernanceStore,
+    record: GovernanceRecord,
+    retention_days: u32,
+    export: Option<super::config::GovernanceExport>,
+    slots: &std::sync::Arc<tokio::sync::Semaphore>,
+) -> Option<tokio::task::JoinHandle<()>> {
+    match store
+        .record(record, retention_days)
+        .await
+    {
+        Ok(stored) => {
+            let export = export.filter(|e| !e.is_empty())?;
+            super::sink::export(&export, stored, slots)
+        }
+        Err(e) => {
+            warn!(error = %e, "failed to persist governance record");
+            None
+        }
+    }
 }
 
 /// Convenience for the blocked/failed paths: submit a record for an interaction
@@ -969,6 +992,55 @@ mod tests {
             extra_stages: vec![],
             export: None,
         })
+    }
+
+    /// A store in `root`, a record of surface `s1` with its own id, and an
+    /// export to one integration.
+    fn stored_with_export(
+        root: &std::path::Path
+    ) -> (GovernanceStore, GovernanceRecord, crate::governance::config::GovernanceExport) {
+        let store = GovernanceStore::new(root, crate::governance::store::tests::signer(), None);
+        let mut record = record_for(None);
+        record.record_id = new_record_id();
+        let export = crate::governance::config::GovernanceExport {
+            otel: false,
+            integrations: vec!["governance-webhook".to_string()],
+        };
+        (store, record, export)
+    }
+
+    #[tokio::test]
+    async fn a_record_is_stored_when_no_delivery_slot_is_free_for_its_export() {
+        let root = tempfile::tempdir().expect("a temporary directory");
+        let (store, record, export) = stored_with_export(root.path());
+        let record_id = record.record_id.clone();
+        let no_free_slot = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+
+        let delivery = persist_then_export(&store, record, 0, Some(export), &no_free_slot).await;
+
+        assert!(delivery.is_none(), "an export past the cap was admitted");
+        let stored = store
+            .get("s1", &record_id, None)
+            .await
+            .expect("the store reads");
+        assert!(stored.is_some(), "the record was not stored");
+    }
+
+    #[tokio::test]
+    async fn a_record_export_holds_a_delivery_slot_until_it_finishes() {
+        let root = tempfile::tempdir().expect("a temporary directory");
+        let (store, record, export) = stored_with_export(root.path());
+        let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+
+        let delivery = persist_then_export(&store, record, 0, Some(export), &slots)
+            .await
+            .expect("the export took the free slot");
+
+        assert_eq!(slots.available_permits(), 0, "the export runs without a slot");
+        delivery
+            .await
+            .expect("the export finishes");
+        assert_eq!(slots.available_permits(), 1, "the export kept its slot");
     }
 
     #[tokio::test]

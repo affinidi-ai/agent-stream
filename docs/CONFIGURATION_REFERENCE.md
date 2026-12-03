@@ -200,7 +200,7 @@ The bootstrap file, read once at startup. Fields and defaults are in
 
 | Section | Controls |
 | --- | --- |
-| top level | `channel_config_source`, `dynamodb_table`, `aws_region`, `aws_profile`, `secrets_backend`, `auth_mode`, `session_timeout_minutes`, `session_max_lifetime_minutes`, `websocket_require_auth`, `websocket_broadcast_buffer`, `max_in_flight_integration_deliveries` (Surface event deliveries running at once, at least 1, default 1024; see [`INTEGRATIONS.md`](INTEGRATIONS.md#delivery-and-retries)), `metrics_cache_ttl_seconds`, `backup_encryption_key`, `legacy_backup_encryption_keys`, `server_mode`, `cache_refresh_interval_secs` |
+| top level | `channel_config_source`, `dynamodb_table`, `aws_region`, `aws_profile`, `secrets_backend`, `auth_mode`, `session_timeout_minutes`, `session_max_lifetime_minutes`, `websocket_require_auth`, `websocket_broadcast_buffer`, `max_in_flight_integration_deliveries` (Surface event and Governance Record export deliveries running at once, at least 1, default 1024; see [`INTEGRATIONS.md`](INTEGRATIONS.md#delivery-and-retries)), `metrics_cache_ttl_seconds`, `backup_encryption_key`, `legacy_backup_encryption_keys`, `server_mode`, `cache_refresh_interval_secs` |
 | `[config_files]` | Where the other configuration files are |
 | `[storage_paths]` | Where each record kind is persisted, plus the `default_members` and `default_teams` seed directories |
 | `[encryption]` | Encryption at rest. See [`ENCRYPTION_AT_REST.md`](ENCRYPTION_AT_REST.md). |

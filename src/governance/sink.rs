@@ -2,28 +2,46 @@
 //! OpenTelemetry log/trace exporter and/or any number of configured integrations
 //! (webhook, Slack, email, Kafka/Kinesis/Pulsar/Redis stream, Langfuse) — in
 //! addition to the durable local store. Best-effort and asynchronous: a delivery
-//! failure is logged but never affects the request nor the local record.
+//! failure is logged but never affects the request nor the local record. The
+//! integration deliveries share the Surface event delivery slots
+//! (`max_in_flight_integration_deliveries`), so retries cannot hold records
+//! without bound.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
+use tokio::sync::Semaphore;
 use tracing::{info, warn};
 
 use super::config::GovernanceExport;
 use super::store::StoredRecord;
 use crate::integrations::event_stamp::EventStamp;
 
-/// Export a stored (signed) record to every configured target. Best-effort; any
-/// failure is logged and swallowed.
-pub async fn export(
+/// Export a stored (signed) record to every configured target: the
+/// OpenTelemetry log line at once, and the integration deliveries in one task
+/// holding one of `slots`. With no slot free the deliveries are dropped and
+/// counted; the record is already stored. Best-effort; any failure is logged
+/// and swallowed. Answers the delivery task when one was admitted.
+pub fn export(
     export: &GovernanceExport,
-    stored: &StoredRecord,
-) {
+    stored: StoredRecord,
+    slots: &Arc<Semaphore>,
+) -> Option<tokio::task::JoinHandle<()>> {
     if export.otel {
-        emit_otel(stored);
+        emit_otel(&stored);
     }
-    for (integration_id, variables) in record_deliveries(&export.integrations, stored) {
-        dispatch_integration(integration_id, stored, &variables).await;
+    let deliveries: Vec<(String, HashMap<String, String>)> = record_deliveries(&export.integrations, &stored)
+        .into_iter()
+        .map(|(integration_id, variables)| (integration_id.to_string(), variables))
+        .collect();
+    if deliveries.is_empty() {
+        return None;
     }
+    crate::integrations::pipe_integration_triggers::admit_delivery(slots, async move {
+        for (integration_id, variables) in deliveries {
+            dispatch_integration(&integration_id, &stored, &variables).await;
+        }
+    })
 }
 
 /// The values each of `integrations` gets for one record, built once with
@@ -173,20 +191,24 @@ mod tests {
         }
     }
 
+    fn one_slot() -> Arc<Semaphore> {
+        Arc::new(Semaphore::new(1))
+    }
+
     #[tokio::test]
     async fn otel_export_does_not_panic() {
         let targets = GovernanceExport {
             otel: true,
             integrations: vec![],
         };
-        export(&targets, &stored()).await;
+        assert!(export(&targets, stored(), &one_slot()).is_none(), "an OpenTelemetry export takes no delivery slot");
     }
 
     #[tokio::test]
     async fn empty_export_is_noop() {
         let targets = GovernanceExport::default();
         assert!(targets.is_empty());
-        export(&targets, &stored()).await;
+        assert!(export(&targets, stored(), &one_slot()).is_none());
     }
 
     #[test]
@@ -237,6 +259,9 @@ mod tests {
             otel: false,
             integrations: vec!["does-not-exist".to_string()],
         };
-        export(&targets, &stored()).await;
+        export(&targets, stored(), &one_slot())
+            .expect("the delivery took the free slot")
+            .await
+            .expect("the delivery returns cleanly");
     }
 }

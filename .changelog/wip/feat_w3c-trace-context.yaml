@@ -139,15 +139,18 @@ changes:
         record, so every integration, every retry and any later delivery of one row carry the
         same id. Rows written before keep no id: they are answered and delivered without one.
     - timestamp: '2026-12-01T15:00:00.000Z'
-      title: Cap in-flight Surface event deliveries, dropping and counting the excess
+      title: Cap in-flight integration deliveries, dropping and counting the excess
       description: >-
-        `pipe.executed` and `pipe.error` deliveries run in background tasks, so a slow or
-        failing destination could gather one task per request, each holding its event and the
-        request and response content until its retries ended. At most
-        `max_in_flight_integration_deliveries` (new in `config.toml`, at least 1, default
-        1024) now run at once; an event raised while all of them run is not delivered, logged
-        once as a warning without its content, and counted in the new
-        `agent_stream_integration_deliveries_dropped_total`. The request never waits.
+        `pipe.executed` and `pipe.error` deliveries and Governance Record exports to
+        integrations run in background tasks, so a slow or failing destination could gather
+        one task per request, each holding its event or record and the request and response
+        content until its retries ended. At most `max_in_flight_integration_deliveries` (new
+        in `config.toml`, at least 1, default 1024) now run at once, shared by both; an event
+        or export raised while all of them run is not delivered, logged once as a warning
+        without its content, and counted in the new
+        `agent_stream_integration_deliveries_dropped_total`. A dropped export leaves its
+        Governance Record stored and its OpenTelemetry log line emitted. The request never
+        waits.
     - timestamp: '2026-12-01T16:00:00.000Z'
       title: Report audit log rows that cannot be read instead of hiding them
       description: >-

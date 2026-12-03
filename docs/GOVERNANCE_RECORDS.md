@@ -397,7 +397,13 @@ Each signed record can also be exported, in addition to the local store
   `event_id` and `occurred_at` at its top level and leaves the signed VC as it was signed.
 
 Export is best-effort and asynchronous; the local store is the source of truth. A
-delivery failure is logged and never blocks the request or drops the local record.
+delivery failure is logged and never blocks the request or drops the local record. A
+record's integration deliveries run after it is stored, in one task that holds a
+`max_in_flight_integration_deliveries` slot, shared with Surface events, until its retries
+end. With every slot taken the deliveries are not sent and are counted in
+`agent_stream_integration_deliveries_dropped_total`; the record is still stored and its
+OpenTelemetry log line still emitted (see
+[INTEGRATIONS.md](INTEGRATIONS.md#delivery-and-retries)).
 
 ### Governance audit forwarding
 
