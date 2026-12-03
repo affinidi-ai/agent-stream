@@ -458,7 +458,8 @@ Retirement notices come from `GET /v1/pipes-model-lifecycle` through
   `PipePanelData`, drawn by `SurfaceCanvas` from `nodeBadges` as
   `node-lifecycle-badge-<nodeId>`, for the active Variant: its own references plus the base
   references it inherits, decided by `variantKeepsBase` from the Variant's saved overrides as
-  the backend resolves them). It has no header badge and no notice above the canvas, and never
+  the backend resolves them; `lifecycleVariant` matches the saved Variant by id, and treats an
+  unsaved Variant as the complete snapshot with its own upstream that saving writes). It has no header badge and no notice above the canvas, and never
   suggests or switches to a replacement model.
 - When the LLM node's model is being removed, the canvas shows a popover above it
   (`node-attention-popover-pipe-upstream`, from `modelLifecycleAttention` /

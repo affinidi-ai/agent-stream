@@ -246,6 +246,32 @@ export function variantKeepsBase(path: string, overrides: VariantOverrides | und
   return replaced ? !overrides.complete && overrides[replaced] == null : true;
 }
 
+/** A Variant as last saved: its id and its saved overrides. */
+export interface SavedVariant {
+  id: string;
+  overrides?: VariantOverrides;
+}
+
+/** How the dashboard saves every Variant: a complete snapshot with its own upstream. */
+const UNSAVED_VARIANT_OVERRIDES: VariantOverrides = { complete: true, pipe_type: {} };
+
+/**
+ * The saved position and overrides of Variant `variantId` (`null` = base),
+ * matched by id so a Variant deleted or reordered before saving never takes
+ * another Variant's references. An unsaved Variant has no references of its
+ * own (`variantIndex` -1) and keeps the base blocks a complete snapshot keeps.
+ */
+export function lifecycleVariant(
+  savedVariants: SavedVariant[],
+  variantId: string | null
+): { variantIndex: number | null; overrides?: VariantOverrides } {
+  if (variantId === null) return { variantIndex: null };
+  const variantIndex = savedVariants.findIndex(variant => variant.id === variantId);
+  return variantIndex >= 0
+    ? { variantIndex, overrides: savedVariants[variantIndex].overrides }
+    : { variantIndex: -1, overrides: UNSAVED_VARIANT_OVERRIDES };
+}
+
 /**
  * The references used on one Variant (`null` = base), by builder node: its own,
  * and for a Variant the base ones it keeps. Surface settings are left out.
