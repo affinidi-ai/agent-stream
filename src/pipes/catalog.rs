@@ -55,6 +55,31 @@ pub struct IdeCatalogConfig {
     /// client picks it up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_auth: Option<IdeClientAuth>,
+
+    /// Anthropic Messages pass-through on dispatch (see
+    /// [`AnthropicPassthroughConfig`]). Absent, every request is converted
+    /// as on any other Surface.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anthropic_passthrough: Option<AnthropicPassthroughConfig>,
+}
+
+/// Opt-in pass-through of Anthropic Messages requests: a request in that
+/// dialect is sent to its member's Anthropic upstream with its body and
+/// `anthropic-*` headers unchanged, and the upstream's answer comes back
+/// unchanged (see [`crate::pipes::anthropic_passthrough`]).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct AnthropicPassthroughConfig {
+    #[serde(default)]
+    pub enabled: bool,
+}
+
+impl IdeCatalogConfig {
+    /// Whether Anthropic Messages requests pass through unchanged.
+    pub fn anthropic_passthrough_enabled(&self) -> bool {
+        self.anthropic_passthrough
+            .as_ref()
+            .is_some_and(|passthrough| passthrough.enabled)
+    }
 }
 
 fn default_client_auth_provider() -> String {
@@ -705,6 +730,29 @@ impl IdeModelEntry {
 mod tests {
     use super::*;
 
+    #[test]
+    fn anthropic_passthrough_is_off_unless_enabled() {
+        let absent: IdeCatalogConfig =
+            serde_json::from_value(serde_json::json!({ "members": [] })).expect("a catalogue without the setting");
+        assert!(!absent.anthropic_passthrough_enabled());
+        assert!(
+            serde_json::to_value(&absent)
+                .expect("serialises")
+                .get("anthropic_passthrough")
+                .is_none(),
+            "a catalogue without the setting is stored as before"
+        );
+
+        let on: IdeCatalogConfig =
+            serde_json::from_value(serde_json::json!({ "anthropic_passthrough": { "enabled": true } }))
+                .expect("a catalogue with pass-through on");
+        assert!(on.anthropic_passthrough_enabled());
+
+        let empty: IdeCatalogConfig = serde_json::from_value(serde_json::json!({ "anthropic_passthrough": {} }))
+            .expect("a catalogue with an empty setting");
+        assert!(!empty.anthropic_passthrough_enabled());
+    }
+
     /// A minimal exposed catalogue member for tests.
     fn member_lit(
         pipe_id: &str,
@@ -812,6 +860,7 @@ mod tests {
                 },
             ],
             client_auth: None,
+            anthropic_passthrough: None,
         };
         let err = cfg.validate().unwrap_err();
         assert!(err.contains("duplicate entry"), "got: {err}");
@@ -852,6 +901,7 @@ mod tests {
                 },
             ],
             client_auth: None,
+            anthropic_passthrough: None,
         };
         let err = dup.validate().unwrap_err();
         assert!(err.contains("duplicate entry"), "got: {err}");
@@ -872,6 +922,7 @@ mod tests {
                 node_id: None,
             }],
             client_auth: None,
+            anthropic_passthrough: None,
         };
         assert!(
             blank
@@ -915,6 +966,7 @@ mod tests {
                 },
             ],
             client_auth: None,
+            anthropic_passthrough: None,
         };
         assert!(cfg.validate().is_ok());
     }
@@ -943,6 +995,7 @@ mod tests {
                 node_id: None,
             }],
             client_auth: None,
+            anthropic_passthrough: None,
         };
         let json = serde_json::to_string(&cfg).unwrap();
         let back: IdeCatalogConfig = serde_json::from_str(&json).unwrap();
@@ -1036,6 +1089,7 @@ mod tests {
                 scopes: vec!["scope".into()],
                 oauth_identifier_id: None,
             }),
+            anthropic_passthrough: None,
         };
         assert!(
             cfg.validate()
@@ -1079,6 +1133,7 @@ mod tests {
                 scopes: vec!["api://agent-stream/.default".into()],
                 oauth_identifier_id: None,
             }),
+            anthropic_passthrough: None,
         };
         let json = serde_json::to_string(&cfg).unwrap();
         assert!(json.contains("client_auth"), "json was: {json}");
@@ -1370,6 +1425,7 @@ mod tests {
         let cfg = IdeCatalogConfig {
             members: vec![member],
             client_auth: None,
+            anthropic_passthrough: None,
         };
         let slots = cfg.synthesized_upstreams();
         assert_eq!(slots.len(), 1, "one synthesized slot from the member profile");
@@ -1391,6 +1447,7 @@ mod tests {
         let cfg = IdeCatalogConfig {
             members: vec![a, b],
             client_auth: None,
+            anthropic_passthrough: None,
         };
         let slots = cfg.synthesized_upstreams();
         assert_eq!(slots.len(), 1, "two members sharing a profile yield one slot");

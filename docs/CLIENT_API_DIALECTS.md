@@ -51,6 +51,11 @@ OpenAI Chat, which is the identity translation. Only LLM Surfaces and IDE Surfac
 translate dialects; on any other Surface type the handler forces `openai_chat` so the body
 is never rewritten.
 
+An IDE Surface with Anthropic pass-through on translates neither: it sends `/v1/messages`
+and `/v1/messages/count_tokens` requests to their Anthropic member unchanged and returns the
+answer unchanged. See
+[`IDE_SURFACES.md`](IDE_SURFACES.md#anthropic-pass-through).
+
 After a non-OpenAI dialect is normalised, the request is dispatched to the provider's
 chat endpoint (`/v1/chat/completions` as the path suffix), not to the caller's path.
 
@@ -283,8 +288,9 @@ Each event is written as `event: <type>` plus `data: <json>`.
 
 ## Authentication header mapping
 
-The stock Anthropic SDK sends its key in `x-api-key`. On an Anthropic Messages request
-with no `Authorization` header, `handle_chat_completions` copies `x-api-key` into
+The stock Anthropic SDK sends its key in `x-api-key`. On an Anthropic Messages request, or a
+`/v1/messages/count_tokens` request, with no `Authorization` header,
+`handle_chat_completions` copies `x-api-key` into
 `Authorization: Bearer <key>` before source authentication and policy run, so a Surface
 that reads a bearer credential works unchanged. An explicit `Authorization` header is
 never overwritten. Callers that already send `Authorization: Bearer` (for example through

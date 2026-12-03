@@ -21,6 +21,7 @@ term can be found in `src/`.
 | **IDE Surface** | A Surface that offers editors and agents one governed, per-caller model menu, the **Catalogue**, made of LLM Surfaces. Each dispatch runs the chosen LLM Surface's own pipeline. |
 | **Catalogue member** | One LLM Surface (optionally a Variant) listed in an IDE Surface's Catalogue. Distinct from a Member. |
 | **Bootstrap** | The public discovery document an IDE Surface serves so an editor can configure itself and sign in. |
+| **Anthropic pass-through** | An IDE Surface setting that sends Anthropic Messages requests to Anthropic Catalogue members as the caller wrote them, and returns the answer unchanged, instead of converting either. |
 | **Access Point** | Where callers reach a Surface: its URL on a Listener. Owns caller authentication. _Avoid: ingress, entry point, endpoint._ |
 | **Listener** | A configured network endpoint that serves Access Points. One Listener may serve many. _Avoid: port, socket, server._ |
 | **Upstream** | The provider endpoint a Surface sends model calls to, with its credentials. _Avoid: target, backend._ |

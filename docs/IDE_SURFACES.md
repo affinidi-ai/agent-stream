@@ -28,6 +28,7 @@ validation and previews) and
 | Bootstrap | The public `GET {route}/.well-known/agent-stream` document carrying sign-in identifiers and paths. |
 | OAuth Identifier | A stored, public set of OAuth 2.0 / OIDC sign-in identifiers that a Surface references by id. |
 | Upstream slot | A second sign-in a member needs for its upstream token, published in the bootstrap and sent in `X-Agent-Stream-Upstream-Authorization`. |
+| Anthropic pass-through | An opt-in setting that sends Anthropic Messages requests to Anthropic members unchanged; see [Anthropic pass-through](#anthropic-pass-through). |
 
 ![Editors such as the VS Code extension and OpenAI-compatible agents sign in with corporate SSO through Microsoft Entra and use one Access Point URL. The IDE Surface answers discovery on GET /v1/models with entitled models only, and dispatches POST /v1/chat/completions through a Model Policy, refusing with 403 when it denies, to backing LLM Surfaces that apply their own guardrails, budgets, and policy before reaching model providers](assets/diagrams/ide-sso-flow.png)
 
@@ -184,9 +185,13 @@ See [POLICY.md](POLICY.md).
 | 404 | `model_not_available` | The member Surface is disabled |
 | 403 | `model_policy_denied` | Model Policy denied |
 | 403 | `model_policy_evaluation_error` | Model Policy could not be evaluated |
+| 400 | `passthrough_not_supported` | An Anthropic pass-through request reached a member that cannot take one; see [Anthropic pass-through](#anthropic-pass-through) |
 
 After dispatch, refusals are the member LLM Surface's own; see
-[ARCHITECTURE.md](../ARCHITECTURE.md#front-door-and-gates).
+[ARCHITECTURE.md](../ARCHITECTURE.md#front-door-and-gates). Its team gate and the
+standalone model scope check the caller's model allow-list against the model the member
+runs, as discovery does, so a model discovery hides for that reason is refused with
+`403 model_not_allowed`.
 
 ### Credentials on a dispatched request
 
@@ -210,6 +215,103 @@ metrics, cost, the activity log and a `[PIPE:{ide}]` log line. Failures and
 guard rejections are mirrored too. So the IDE Surface's own Monitoring and Logs
 show its traffic, and the cost recorded on it equals the member's cost for the
 same execution.
+
+## Anthropic pass-through
+
+A dispatched request is converted to the OpenAI-canonical form and back (see
+[CLIENT_API_DIALECTS.md](CLIENT_API_DIALECTS.md)), which keeps only the fields the
+conversion maps. A client that depends on Anthropic-only request fields and headers, such
+as Claude Code, loses them. With `anthropic_passthrough` on, an Anthropic Messages request
+is sent to its member as the caller wrote it
+([`src/pipes/anthropic_passthrough.rs`](../src/pipes/anthropic_passthrough.rs)):
+
+```json
+"config": {
+  "members": [{ "pipe_id": "claude", "mnemonic": "claude-opus-5-5" }],
+  "anthropic_passthrough": { "enabled": true }
+}
+```
+
+| Path on the IDE Surface | What happens |
+| --- | --- |
+| `{route}/v1/messages` | The body goes upstream unchanged, apart from `model`, which becomes the member's model, a body `api_key`, which is removed, and, on a platform key while a budget is in scope, a `service_tier` or `speed` that only raises the cost (see [PROVIDERS_AND_CREDENTIALS.md](PROVIDERS_AND_CREDENTIALS.md)). `anthropic-version` and `anthropic-beta` are sent as the caller sent them, in place of the provider's own. The answer, streamed or not, comes back unchanged, metered from Anthropic's own `usage`. |
+| `{route}/v1/messages/count_tokens` | Sent to the upstream's `count_tokens` endpoint and answered unchanged. A count costs nothing: whether it succeeds or fails, it is not metered or recorded, takes no rate-limit slot, needs no catalog price and leaves the circuit breaker as it was. An open breaker, a spent budget or a body the platform key cannot meter still refuses it, as they would the message it counts. |
+
+A query string such as `?beta=true` is ignored. Both paths are Anthropic Messages requests,
+so the IDE Surface's accepted client API formats must include Anthropic Messages. OpenAI
+Chat and Responses requests on the same IDE Surface are converted as before.
+
+The member's upstream must take the Anthropic Messages format: an `anthropic` provider, or
+an OpenAI-compatible provider with `api_schema: "anthropic"`, whose base URL gets the
+caller's path. Pass-through applies to the whole Catalogue, so every member must be able to
+take it (see [What runs](#what-runs)): a Catalogue that also lists GPT or Gemini members
+cannot turn it on. Publish those through a second IDE Surface without pass-through.
+
+### What runs
+
+Every gate up to the content stages runs as for any dispatched request: the IDE front door,
+then the member's Router and Variant stage, inbound policy, team gate, model allow-list and
+Surface usage limits, then the checks of document ingestion (its allow-list and size cap),
+the audio gate and the image gate, which refuse but change nothing. The Router reads the
+body as the caller wrote it, since that is what the upstream receives; the other gates read
+its converted form, which carries the same images and documents. An image a tool returned
+is gated like the caller's own: a member that does not accept image input refuses it rather
+than dropping it, since the body goes upstream unchanged.
+
+Before the call the executor checks the circuit breaker, the rate limit, the platform-key
+budget and metering, and the shared-credential rules. On a platform key while a budget is
+in scope, a server tool is refused with 403 `tool_not_metered`, as on any request, and a
+request that opens the 1M-token context window with a `context-1m` beta and is estimated
+above 200,000 input tokens is refused with 403 `context_not_metered`: both bill above the
+catalog price. A streamed call is bounded only while it connects; a buffered call and a
+token count end at the member's `request_timeout_seconds`, like any buffered call, and one
+that runs out is a 504. The answer is recorded like a streamed call on the member and
+mirrored onto the IDE Surface: usage, cost, Governance Records (with the text of the
+answer), `pipe.executed`, usage alerts and drift, whose replay session keeps the system
+prompt.
+
+The stages that read or rewrite the conversation do not run: prompt references, document
+extraction, the context-window guard, failover, load balancing and retries. A member cannot
+take pass-through when it configures Prompt Guard rules, a Judge, a Jury, a Decider, an
+Expert Witness, the response cache or server tools, when its override policy would set a
+request parameter (a `temperature`, `max_tokens`, `top_p`, `frequency_penalty` or
+`presence_penalty` its provider sets, or a reasoning effort, under
+`gateway_wins` or `inject_if_missing`), or when it forwards the caller's token
+(`forward_caller_token`). Saving the IDE Surface refuses such a member (base or the Variant
+it names). A request that still reaches one, after a later edit or through a Variant or
+routing rule, is refused with 400 `passthrough_not_supported` once every gate above has
+run, as is any pass-through request to an IDE Surface that sets `max_reasoning_tokens`,
+which cannot bound a body that goes upstream unchanged. The reason is logged, not told to
+the caller. On `/v1/messages` the refusal is an Anthropic `invalid_request_error`, whose
+envelope has no code; its message says the model cannot be served as an Anthropic
+pass-through.
+
+### Answers and errors
+
+A refusal from the upstream comes back with its status, body and `retry-after`,
+unconverted, and is recorded as a failed request, as is a stream that sends an Anthropic
+`error` event (such as `overloaded_error`) after its 200. An answer comes back with its
+body and content type only: the upstream's other headers, such as `request-id`, are not
+relayed, and `anthropic-ratelimit-*` would describe the member's stored key. An answer
+whose body cannot be read is a 502 `api_error`. A refusal of the credentials sent (see
+[PROVIDERS_AND_CREDENTIALS.md](PROVIDERS_AND_CREDENTIALS.md#a-refused-caller-key-is-final))
+gets a generic Anthropic error in place of the provider's body, which can echo part of a
+key. The circuit breaker counts a failed send, a timeout, a server error or a 429 as a failure;
+any other refusal is the request's own and leaves it as it was. On both paths, errors
+Agent Stream raises itself, such as a policy denial or a spent quota, use the Anthropic
+error envelope, as for any Anthropic Messages request.
+
+The member's own stored key is sent upstream; the caller's credentials are not.
+
+### Clients
+
+A client sets the IDE Surface's Access Point as its Anthropic base URL; for Claude Code that
+is `ANTHROPIC_BASE_URL`. Each Catalogue member's model id (its mnemonic) must be the model
+id the client sends, including any model it uses for background tasks: a model the
+Catalogue does not list is refused with 404 `model_not_found`. The client authenticates to
+the IDE Surface's own source auth (see [SOURCE_AUTH.md](SOURCE_AUTH.md)); an `x-api-key`
+header is read as `Authorization` on `/v1/messages` and `/v1/messages/count_tokens` (see
+[CLIENT_API_DIALECTS.md](CLIENT_API_DIALECTS.md#authentication-header-mapping)).
 
 ## Model discovery
 
@@ -448,6 +550,10 @@ refreshed by VS Code's Microsoft account provider.
   `/v1/chat/completions`.
 - **Model Policies apply at dispatch only.** Discovery may list a model a Model
   Policy then refuses.
+- **Anthropic pass-through runs no content stage.** Members that need Prompt Guard, a
+  Judge, a Jury, a Decider, an Expert Witness, the response cache, server tools or a
+  parameter override cannot serve pass-through traffic, so pass-through needs a Catalogue
+  of Anthropic members only, and pass-through traffic is never failed over or retried.
 
 ## Related
 

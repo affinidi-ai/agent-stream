@@ -111,6 +111,11 @@ at the IDE Surface carried in.
   is dispatched.
 - `GET /v1/models` lists the Catalogue entries whose LLM Surface policy and team gate
   the caller's identity passes.
+- With **Anthropic pass-through** on, Anthropic-native clients such as Claude Code call
+  `POST /v1/messages` on the same Access Point. The request reaches an Anthropic
+  Catalogue entry as the client wrote it, and its answer comes back unchanged, still
+  behind the IDE Surface's and the LLM Surface's gates and metering. See
+  [`IDE_SURFACES.md`](IDE_SURFACES.md#anthropic-pass-through).
 - A public `GET {route}/.well-known/agent-stream` document carries the OAuth sign-in
   identifiers and the discovery and dispatch paths, so a client can configure its sign-in
   from the Access Point URL alone. It holds public identifiers only, never secrets.

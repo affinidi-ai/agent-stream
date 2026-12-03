@@ -89,6 +89,9 @@ scripts work is in [`docs/development/DEVELOPMENT.md`](docs/development/DEVELOPM
 - **Dashboard UI (`www/default/src/**`)** follows the existing dashboard design conventions: reuse the shared shell components, tokens, and dark theme already in the tree; keep page entry files orchestration-focused and extract sections, hooks, helpers, and local types as pages grow.
 - **Delete confirmation:** `DeleteButton` can show a visible notice during its confirm step (`confirmNotice`, in a `role="status"` region that stays mounted). Wording that says what deleting a user does comes from `www/default/src/utils/userDelete.ts` and follows the user's sign-in method and the delete outcome; a deleted user's kept record shows a `DELETED` badge and has no delete button. Details are in [`www/default/AGENTS.md`](www/default/AGENTS.md).
 
+- **IDE Surface dispatch settings** (Anthropic pass-through) live on the Catalogue panel,
+  not the Access Point; details in [`www/default/AGENTS.md`](www/default/AGENTS.md).
+
 For frontend work under `www/default/`, use the scoped instructions at
 [`www/default/AGENTS.md`](www/default/AGENTS.md). They cover the Surface builder elements,
 the LLM configuration tab, the monitoring pages, and test identifiers; shared UI patterns
@@ -202,6 +205,8 @@ Do not summarise these here. Update the owning document in the same change as th
 | Frontend unit tests | `make npm-test` |
 | Playwright UI tests | `make ui-test` |
 | Lint with autofix (fmt check, Clippy `--fix`, ESLint `--fix`) | `make lint` |
+| CI's format, lint and dependency checks, no tests | `make ci-happy-quick` |
+| Blocking CI jobs as CI runs them, side by side | `make ci-happy-full` (alias `make ci-happy`) |
 | Format Rust and frontend | `make fmt` |
 | Local CI preflight | `make ci` |
 

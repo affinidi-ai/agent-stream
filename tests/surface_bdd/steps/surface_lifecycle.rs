@@ -19,6 +19,18 @@ async fn operator_has_published_llm_surface_targeting_provider(
 }
 
 #[given(
+    expr = "the operator has published Anthropic LLM Surface {string} for route {string} targeting provider {string}"
+)]
+async fn operator_has_published_anthropic_llm_surface(
+    world: &mut SurfaceWorld,
+    surface_name: String,
+    route: String,
+    provider_name: String,
+) {
+    publish_anthropic_llm_surface(world, surface_name, route, &provider_name).await;
+}
+
+#[given(
     expr = "the operator has published LLM Surface {string} for route {string} targeting provider {string} as a Custom OpenAI-compatible endpoint"
 )]
 async fn operator_has_published_llm_surface_at_custom_endpoint(

@@ -185,6 +185,8 @@ pub fn provider_endpoint_allowlist(provider_base_urls: &[String]) -> String {
             [
                 base_url.to_string(),
                 format!("{trimmed}/v1/chat/completions"),
+                format!("{trimmed}/v1/messages"),
+                format!("{trimmed}/v1/messages/count_tokens"),
                 format!("{trimmed}/v1/embeddings"),
                 format!("{trimmed}/guardrail"),
                 format!("{trimmed}/v1/models"),
