@@ -76,13 +76,30 @@ pub enum TeamGateDecision {
 /// team requires explicit team membership — with no code path of its own.
 ///
 /// `body` should be the parsed request body (or `Value::Null` when not
-/// available); it is only consulted for a
+/// available); its `model` is the model the member's allow-list checks, and
+/// it is otherwise only consulted for a
 /// [`crate::teams::caller_identity::CallerIdentitySource::BodyJsonPath`] source.
 pub async fn team_pre_check(
     attribution: Option<&TeamAttributionConfig>,
     headers: &HeaderMap,
     identity: Option<&AuthenticatedIdentity>,
     body: &serde_json::Value,
+) -> TeamGateDecision {
+    let requested_model = body
+        .get("model")
+        .and_then(|m| m.as_str());
+    team_pre_check_for_model(attribution, headers, identity, body, requested_model).await
+}
+
+/// [`team_pre_check`] with the model the member's allow-list checks given
+/// apart from `body`, for a request whose body no longer names the model it
+/// runs: one an IDE Surface dispatched, whose member's provider supplies it.
+pub async fn team_pre_check_for_model(
+    attribution: Option<&TeamAttributionConfig>,
+    headers: &HeaderMap,
+    identity: Option<&AuthenticatedIdentity>,
+    body: &serde_json::Value,
+    requested_model: Option<&str>,
 ) -> TeamGateDecision {
     let Some(attr) = attribution else {
         return TeamGateDecision::Skip;
@@ -150,9 +167,6 @@ pub async fn team_pre_check(
     // access control: a recognised, permitted caller may still be restricted to
     // a subset of models. A request that omits `model` is surface-controlled and
     // never blocked here.
-    let requested_model = body
-        .get("model")
-        .and_then(|m| m.as_str());
     if !member.model_allowed(requested_model) {
         return TeamGateDecision::Block {
             status: StatusCode::FORBIDDEN,

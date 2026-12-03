@@ -2461,6 +2461,42 @@ mod ide_catalog_validation_tests {
     }
 
     #[tokio::test]
+    async fn anthropic_passthrough_refuses_a_variant_that_cannot_take_it_over_a_clean_base() {
+        let mut claude = anthropic_pipe("claude");
+        claude.variants = vec![PipeVariant {
+            id: "claude-judged".to_string(),
+            alias: "judged".to_string(),
+            name: "Judged".to_string(),
+            description: String::new(),
+            enabled: true,
+            overrides: PipeVariantOverrides {
+                judge: Some(
+                    serde_json::from_value(serde_json::json!({
+                        "enabled": true,
+                        "llm": { "provider_type": "openai", "model": "gpt-5-mini", "endpoint_url": "https://example.test/v1" }
+                    }))
+                    .expect("a Judge config"),
+                ),
+                ..Default::default()
+            },
+        }];
+        let (store, _dir) = store_with(vec![claude]).await;
+
+        assert!(
+            validate(&passthrough_catalog(vec![member("claude", None)]), &store)
+                .await
+                .is_ok(),
+            "the base takes pass-through"
+        );
+        let refused = validate(&passthrough_catalog(vec![member("claude", Some("judged"))]), &store).await;
+        assert!(
+            matches!(&refused, Err(AppError::InvalidInput(message))
+                if message.contains("cannot take Anthropic pass-through") && message.contains("it runs a Judge")),
+            "{refused:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn accepts_existing_llm_member_base_and_variant() {
         let (store, _dir) = store_with(vec![llm_pipe("gpt4o"), llm_pipe_with_variant("claude", "reasoning")]).await;
         let config = catalog(vec![member("gpt4o", None), member("claude", Some("reasoning"))]);

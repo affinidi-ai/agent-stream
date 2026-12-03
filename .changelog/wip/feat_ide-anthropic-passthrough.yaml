@@ -6,15 +6,25 @@ changes:
       description: >-
         An IDE Surface can turn on anthropic_passthrough, a switch on its Catalogue panel. Each
         /v1/messages and /v1/messages/count_tokens request then reaches its Anthropic
-        Catalogue member as the client wrote it: only model is replaced, and anthropic-version
-        and anthropic-beta are forwarded. The answer, streamed or not, comes back unchanged.
-        The dialect conversion keeps only the fields it maps, so Anthropic-native clients such
-        as Claude Code lost the fields and headers they rely on. The IDE and member gates,
-        budgets, metering, Governance Records and the IDE Surface's Monitoring still apply. A
-        member that runs Prompt Guard, a Judge, Jury or Decider, an Expert Witness, the response
-        cache or server tools is refused when the IDE Surface is saved, and with 400
-        passthrough_not_supported at dispatch. Off by default, so existing IDE Surfaces are
-        unchanged.
+        Catalogue member as the client wrote it: only model is replaced and a body api_key
+        removed, and anthropic-version and anthropic-beta are forwarded. The answer, streamed
+        or not, comes back unchanged. The dialect conversion keeps only the fields it maps, so
+        Anthropic-native clients such as Claude Code lost the fields and headers they rely on.
+        The IDE and member gates, the document, audio and image checks, budgets, metering,
+        Governance Records and drift sessions (with the system prompt) and the IDE Surface's
+        Monitoring still apply, and the member's Router reads the body as the caller wrote it. Both paths are
+        admitted as Anthropic Messages, and Agent Stream's own errors on both use the Anthropic
+        envelope. On the operator's key under a budget, fast mode is removed and a request
+        above 200,000 tokens with a context-1m beta is refused, as neither is metered. A
+        buffered call and a token count end at the member's request timeout with a 504; a
+        failed send or timeout counts against the circuit breaker. A token count is never
+        recorded and takes no rate-limit slot or breaker update. A member that runs Prompt
+        Guard, a Judge, Jury or Decider, an Expert Witness, the response cache or server tools,
+        overrides a request parameter, or forwards the caller's sign-in token is refused when
+        the IDE Surface is saved, so pass-through needs an Anthropic-only Catalogue; a request
+        that still reaches one, or an IDE Surface with a reasoning cap, gets 400
+        passthrough_not_supported after every gate. Off by default, so existing IDE Surfaces
+        are unchanged.
   changed:
     - timestamp: '2026-11-29T23:49:16.000Z'
       title: Read x-api-key as the caller's credential on /v1/messages/count_tokens
@@ -22,7 +32,32 @@ changes:
         A count_tokens request that authenticated with x-api-key and no Authorization header
         reached source authentication without a credential. Its x-api-key is now read as
         Authorization, as on /v1/messages.
-  fixed: []
+  fixed:
+    - timestamp: '2026-12-03T12:28:48.000Z'
+      title: Record streamed answers whose characters arrive split across chunks
+      description: >-
+        A streamed answer relayed as the upstream sent it was rebuilt for Governance Records,
+        drift and the response cache one network chunk at a time, and a chunk that ended
+        inside a multi-byte character was skipped, so non-ASCII text could be missing from
+        the record although the caller received it. The answer is now rebuilt from whole
+        lines.
+    - timestamp: '2026-12-03T16:10:00.000Z'
+      title: Record a stream that sends an error event after its 200 as failed
+      description: >-
+        A stream relayed as the upstream sent it, such as an Anthropic stream that gives up
+        with overloaded_error or an OpenAI Responses error event, was recorded as a success in
+        Governance Records, pipe.executed and error-rate alerts when the upstream closed it
+        after the error. An error event now marks the stream as not completed.
   removed: []
-  security: []
+  security:
+    - timestamp: '2026-12-03T12:28:49.000Z'
+      title: Apply a Member's model allow-list to requests an IDE Surface dispatches
+      description: >-
+        Affects 1.0.2 and earlier, fixed in the next release. An IDE Surface removes the
+        Catalogue model id from a request before dispatching it, so the member LLM Surface's
+        team gate and standalone model scope saw no model and admitted it, and a Member
+        restricted by allowed_models could call any exposed Catalogue model, including one
+        discovery hid from them. Both checks now read the model the member runs after its
+        Variant and routing, which is the model discovery lists, and refuse it with 403
+        model_not_allowed.
   breaking: []

@@ -170,6 +170,7 @@ Specs select elements only by `data-testid`; the naming convention is in
 | `make test-junit` | Nextest with a JUnit report at `test-results.xml` |
 | `make test-coverage` | Coverage at `coverage.xml` plus the JUnit report, failing below the coverage threshold |
 | `make test-rust-ci` | Coverage, then `surface_bdd` under coverage with one scenario at a time |
+| `make ci-happy-full` | The blocking CI jobs as CI runs them, side by side; `make ci-happy-quick` runs only the checks ([`DEVELOPMENT.md`](DEVELOPMENT.md#full-local-preflight)) |
 
 Nextest cannot enumerate the Cucumber harness, so its `ci` profile
 ([`.config/nextest.toml`](../../.config/nextest.toml)) excludes `surface_bdd`, and

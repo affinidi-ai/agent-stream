@@ -10,6 +10,8 @@
 //! - pipe.budget.exceeded - When budget limit is exceeded
 //! - pipe.cost_spike - When an execution's cost spikes above the rolling baseline
 //! - pipe.usage_alert - When a usage alert (cost/token/error-rate breach) trips
+//! - model.deprecated, model.retiring, model.retired - When a model the surface
+//!   uses reaches a lifecycle stage
 //! - member.auto_provisioned - When a caller is auto-provisioned into a member
 
 use super::filesystem::FileSystemNotificationStore;
@@ -598,6 +600,75 @@ pub async fn trigger_pipe_drift_resolved(
     trigger_pipe_integrations(integration_store, &mappings, &runtime_values, "drift.resolved").await;
 }
 
+/// A Surface reaching a model lifecycle stage: the `new_state` of
+/// `model.deprecated`, `model.retiring` and `model.retired`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ModelLifecycleEvent {
+    pub surface_id: String,
+    pub surface_name: String,
+    pub model: String,
+    /// `deprecated`, `retiring_30_days`, `retiring_7_days` or `retired`.
+    pub stage: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retires_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement: Option<String>,
+    /// Dashboard path of the configuration that holds the model.
+    pub config_url: String,
+    /// Tenant that owns the surface; absent for an appliance-wide surface.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant_id: Option<String>,
+}
+
+/// Runtime variables of a model lifecycle event.
+fn model_lifecycle_values(
+    event_type: &str,
+    event: &ModelLifecycleEvent,
+) -> HashMap<String, String> {
+    let mut values = HashMap::from([
+        ("OLD_STATE".to_string(), String::new()),
+        ("NEW_STATE".to_string(), serde_json::to_string(event).unwrap_or_default()),
+        ("EVENT_TYPE".to_string(), event_type.to_string()),
+        ("TIMESTAMP".to_string(), chrono::Utc::now().to_rfc3339()),
+        ("SURFACE_ID".to_string(), event.surface_id.clone()),
+        ("SURFACE_NAME".to_string(), event.surface_name.clone()),
+        ("MODEL".to_string(), event.model.clone()),
+        ("MODEL_LIFECYCLE_STAGE".to_string(), event.stage.clone()),
+        (
+            "MODEL_RETIRES_AT".to_string(),
+            event
+                .retires_at
+                .clone()
+                .unwrap_or_default(),
+        ),
+        (
+            "MODEL_REPLACEMENT".to_string(),
+            event
+                .replacement
+                .clone()
+                .unwrap_or_default(),
+        ),
+        ("MODEL_CONFIG_URL".to_string(), event.config_url.clone()),
+    ]);
+    if let Some(tenant) = &event.tenant_id {
+        values.insert("TENANT_ID".to_string(), tenant.clone());
+    }
+    values
+}
+
+/// Trigger the surface's integrations mapped to `event_type`
+/// (`model.deprecated`, `model.retiring` or `model.retired`) when it reaches a
+/// model lifecycle stage.
+pub async fn trigger_pipe_model_lifecycle(
+    integration_store: &FileSystemNotificationStore,
+    pipe_integrations: &[PipeIntegrationMapping],
+    event_type: &str,
+    event: &ModelLifecycleEvent,
+) {
+    let values = model_lifecycle_values(event_type, event);
+    trigger_pipe_integrations(integration_store, pipe_integrations, &values, event_type).await;
+}
+
 /// Trigger integrations when budget threshold is reached
 pub async fn trigger_pipe_budget_threshold(
     integration_store: &FileSystemNotificationStore,
@@ -1046,6 +1117,68 @@ mod usage_and_drift_event_tests {
             ..eval
         };
         assert_eq!(drift_state_json("s1", "Support", &owned)["tenant_id"], "acme");
+    }
+
+    #[test]
+    fn model_lifecycle_values_carry_surface_model_date_replacement_and_link() {
+        let event = ModelLifecycleEvent {
+            surface_id: "p1".into(),
+            surface_name: "Support".into(),
+            model: "gpt-old".into(),
+            stage: "retiring_7_days".into(),
+            retires_at: Some("2027-01-15T00:00:00+00:00".into()),
+            replacement: Some("gpt-new".into()),
+            config_url: "/llm/p1?model_ref=%2Fpipe_type%2Fprovider%2Fmodel".into(),
+            tenant_id: Some("acme".into()),
+        };
+
+        let values = model_lifecycle_values("model.retiring", &event);
+
+        for (name, expected) in [
+            ("EVENT_TYPE", "model.retiring"),
+            ("SURFACE_ID", "p1"),
+            ("SURFACE_NAME", "Support"),
+            ("MODEL", "gpt-old"),
+            ("MODEL_LIFECYCLE_STAGE", "retiring_7_days"),
+            ("MODEL_RETIRES_AT", "2027-01-15T00:00:00+00:00"),
+            ("MODEL_REPLACEMENT", "gpt-new"),
+            ("MODEL_CONFIG_URL", "/llm/p1?model_ref=%2Fpipe_type%2Fprovider%2Fmodel"),
+            ("TENANT_ID", "acme"),
+            ("OLD_STATE", ""),
+        ] {
+            assert_eq!(
+                values
+                    .get(name)
+                    .map(String::as_str),
+                Some(expected),
+                "{name}"
+            );
+        }
+        let state: ModelLifecycleEvent = serde_json::from_str(&values["NEW_STATE"]).unwrap();
+        assert_eq!(state, event);
+    }
+
+    #[test]
+    fn model_lifecycle_values_leave_missing_fields_empty() {
+        let values = model_lifecycle_values(
+            "model.retired",
+            &ModelLifecycleEvent {
+                surface_id: "p1".into(),
+                model: "gpt-gone".into(),
+                stage: "retired".into(),
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(values["MODEL_REPLACEMENT"], "");
+        assert_eq!(values["MODEL_RETIRES_AT"], "");
+        assert!(!values.contains_key("TENANT_ID"));
+        let state: serde_json::Value = serde_json::from_str(&values["NEW_STATE"]).unwrap();
+        assert!(
+            state
+                .get("replacement")
+                .is_none()
+        );
     }
 
     #[test]

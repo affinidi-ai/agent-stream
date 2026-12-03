@@ -14,6 +14,8 @@ import type {
   PipeRoutingConfig,
   PipePromptGuardPattern,
 } from './elements/pipe/pipePanelData';
+import type { NodeAttention } from './SurfaceCanvas';
+import type { NodeLifecycleModel } from '../../utils/modelLifecycle';
 
 /** Editable pipe-source fields surfaced back to the host page. */
 export interface PipeSourceChange {
@@ -146,6 +148,12 @@ interface PipeBuilderPanelProps {
   inputModalities?: InputModalitySupport;
   /** Backend-published audio-stream clip catalog for the realtime streaming config. */
   audioStreams?: AudioStreamsCatalog;
+  /** Badge text per canvas node that uses a deprecated or retired model. */
+  modelLifecycleBadges?: Record<string, string>;
+  /** Per canvas node, the saved model being removed. */
+  modelLifecycleModels?: Record<string, NodeLifecycleModel>;
+  /** Popover above the canvas node whose model is being removed. */
+  modelLifecycleAttention?: NodeAttention | null;
   /** Variants overlay pinned to the canvas top-left (pipe scope). */
   variantsWidget?: React.ReactNode;
   /**
@@ -182,6 +190,9 @@ export function PipeBuilderPanel({
   promptGuardPatterns,
   inputModalities,
   audioStreams,
+  modelLifecycleBadges,
+  modelLifecycleModels,
+  modelLifecycleAttention,
   variantsWidget,
   activeVariantId,
   canvasViewRef,
@@ -197,8 +208,21 @@ export function PipeBuilderPanel({
       promptGuardPatterns: promptGuardPatterns ?? [],
       inputModalities: inputModalities ?? DEFAULT_INPUT_MODALITIES,
       audioStreams: audioStreams ?? EMPTY_AUDIO_STREAMS,
+      modelLifecycleBadges,
+      modelLifecycleModels,
+      modelLifecycleAttention,
     }),
-    [llmProviders, secrets, routing, promptGuardPatterns, inputModalities, audioStreams]
+    [
+      llmProviders,
+      secrets,
+      routing,
+      promptGuardPatterns,
+      inputModalities,
+      audioStreams,
+      modelLifecycleBadges,
+      modelLifecycleModels,
+      modelLifecycleAttention,
+    ]
   );
 
   return (

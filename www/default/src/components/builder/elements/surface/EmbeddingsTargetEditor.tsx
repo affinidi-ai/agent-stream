@@ -1,6 +1,6 @@
 import React from 'react';
 import SecretSelector, { Secret } from '../../../shared/SecretSelector';
-import { selectableModels } from '../../../../utils/modelVisibility';
+import { modelOptionLabel, selectableModels } from '../../../../utils/modelVisibility';
 import type { LLMProvider } from '../../../../pages/EditPipePage/types';
 
 /** The embeddings target (mirrors backend `CacheEmbedder`, `src/pipes/config.rs`). */
@@ -120,7 +120,7 @@ const EmbeddingsTargetEditor: React.FC<EmbeddingsTargetEditorProps> = ({
           {!currentModelListed && <option value={emb.model}>{emb.model} (custom)</option>}
           {models.map(m => (
             <option key={m.value} value={m.value}>
-              {m.name}
+              {modelOptionLabel(m)}
             </option>
           ))}
         </select>

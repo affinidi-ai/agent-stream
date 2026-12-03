@@ -502,13 +502,21 @@ fn hash_caller(identity: &str) -> String {
 }
 
 /// Extract a readable prompt from a chat/completions request body: each message
-/// as `role: content`, newline-joined. Falls back to a legacy `prompt` string.
+/// as `role: content`, newline-joined. An Anthropic Messages body, recorded as
+/// an IDE Surface passed it through, has its top-level `system` first, as
+/// `system: content`. Falls back to a legacy `prompt` string.
 fn extract_prompt(request: &Value) -> Option<String> {
     if let Some(messages) = request
         .get("messages")
         .and_then(Value::as_array)
     {
-        let mut lines = Vec::with_capacity(messages.len());
+        let mut lines = Vec::with_capacity(messages.len() + 1);
+        if let Some(system) = request
+            .get("system")
+            .filter(|system| !system.is_null())
+        {
+            lines.push(format!("system: {}", content_to_text(Some(system))));
+        }
         for m in messages {
             let role = m
                 .get("role")
@@ -609,6 +617,25 @@ mod tests {
             ]
         });
         assert_eq!(extract_prompt(&req).unwrap(), "user: part1 part2");
+    }
+
+    #[test]
+    fn extracts_an_anthropic_system_prompt_before_the_messages() {
+        let messages = json!([{ "role": "user", "content": [{ "type": "text", "text": "hi" }] }]);
+        let as_string = json!({ "system": "be brief", "messages": messages });
+        assert_eq!(extract_prompt(&as_string).unwrap(), "system: be brief\nuser: hi");
+
+        let as_blocks = json!({
+            "system": [
+                { "type": "text", "text": "be brief" },
+                { "type": "text", "text": "and kind", "cache_control": { "type": "ephemeral" } }
+            ],
+            "messages": messages
+        });
+        assert_eq!(extract_prompt(&as_blocks).unwrap(), "system: be brief and kind\nuser: hi");
+
+        let without = json!({ "system": null, "messages": messages });
+        assert_eq!(extract_prompt(&without).unwrap(), "user: hi", "no system line without a system prompt");
     }
 
     #[test]
