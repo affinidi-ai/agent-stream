@@ -153,7 +153,9 @@ With `--previous`, the [model lifecycle policy](../../docs/MODEL_LIFECYCLE.md)
 is enforced: a model deprecated in this publication, or whose `retires_at`
 moved earlier, must retire at least 30 days after publication, and a model must
 be `deprecated` in an earlier publication before it is `retired`, and is
-retired no earlier than the `retires_at` that publication announced.
+retired no earlier than the `retires_at` that publication announced. With
+`--first-publication`, every model counts as previously active, so a model
+cannot start `retired` or `deprecated` with less than 30 days' notice.
 
 Run the script's tests with `node --test tools/model_sync/`.
 

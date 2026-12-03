@@ -22,7 +22,8 @@
  * publication listed: a model is retired through its `status`, never removed.
  * A model newly deprecated, or whose `retires_at` moved earlier, must retire
  * at least 30 days after publication, and a model is deprecated in an earlier
- * publication before it is retired.
+ * publication before it is retired. With `--first-publication`, every model
+ * counts as previously active, so the same notice rules apply.
  *
  * With a manifest, the script also writes the version's changelog: the models
  * added, deprecated and retired since `--previous`.
@@ -280,6 +281,17 @@ function validateNotice(doc, previous, publishedAt) {
 }
 
 /**
+ * The rules a publication meets against `previous`, the last published
+ * catalog. With none, for the first publication, every model counts as
+ * previously active, so a model cannot start retired or deprecated with less
+ * than MIN_NOTICE_DAYS' notice.
+ */
+function publicationErrors(doc, previous, publishedAt) {
+  const before = previous || { providers: [] };
+  return [...validateAdditive(doc, before), ...validateNotice(doc, before, publishedAt)];
+}
+
+/**
  * Models added, deprecated and retired by this publication compared with
  * `previous` (every model is added when there is none).
  */
@@ -442,15 +454,16 @@ function main() {
   const publishedAt = new Date();
   const errors = validateCatalog(doc);
   let previous;
-  if (args.previous !== undefined && errors.length === 0) {
-    try {
-      previous = JSON.parse(fs.readFileSync(args.previous, "utf8"));
-    } catch (e) {
-      console.error(`Previous catalog cannot be read: ${e.message}`);
-      process.exit(2);
+  if ((args.previous !== undefined || args.firstPublication) && errors.length === 0) {
+    if (args.previous !== undefined) {
+      try {
+        previous = JSON.parse(fs.readFileSync(args.previous, "utf8"));
+      } catch (e) {
+        console.error(`Previous catalog cannot be read: ${e.message}`);
+        process.exit(2);
+      }
     }
-    errors.push(...validateAdditive(doc, previous));
-    errors.push(...validateNotice(doc, previous, publishedAt));
+    errors.push(...publicationErrors(doc, previous, publishedAt));
   }
   if (errors.length > 0) {
     console.error(`✖ Catalog validation failed (${errors.length} problem(s)):`);
@@ -511,8 +524,10 @@ if (require.main === module) {
 } else {
   module.exports = {
     catalogChanges,
+    publicationErrors,
     renderChangelog,
     validateAdditive,
+    validateCatalog,
     validateManifestArgs,
     validateNotice,
     MIN_NOTICE_DAYS,

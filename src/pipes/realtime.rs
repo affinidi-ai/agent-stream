@@ -327,7 +327,7 @@ pub async fn handle_realtime_get(
         .await;
     }
 
-    if let Err(retired) = crate::pipes::model_lifecycle::check_request_models(&resolved) {
+    if let Err(retired) = crate::pipes::model_lifecycle::check_request_models(&resolved, None) {
         return reject_and_record(
             ws,
             &state,

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use tracing::{info, warn};
 
-use super::notifications::{RetiringModel, UpdateNotice, mark_update_notifications_read, notify_update};
+use super::notifications::{RetiringModel, UpdateNotice, mark_update_notifications_read, named_models, notify_update};
 use super::refresh::RefreshOutcome;
 use super::review::lifecycle_providers;
 use super::store::LlmProviderCatalog;
@@ -69,8 +69,8 @@ impl PostInstall {
     /// and after an install, give every user its installed notice, scan the
     /// Surfaces' model usage and give the lifecycle notices now due. The
     /// installed notice tells users their Surfaces use a newly deprecated
-    /// model, so the deprecated stage of those models sends no notice of its
-    /// own. `automatic` is whether the daily check, not an operator, ran the
+    /// model, so the deprecated stage of each model it names sends no notice
+    /// of its own. `automatic` is whether the daily check, not an operator, ran the
     /// install. Failures are logged; the install stands.
     pub(crate) async fn run(
         &self,
@@ -89,7 +89,7 @@ impl PostInstall {
         };
         let affected = affected_pipes(&usage, &lifecycle_providers(&changes.removed)).pipes;
         let retiring = retiring_models(&affected);
-        let announced: BTreeSet<String> = retiring
+        let announced: BTreeSet<String> = named_models(&retiring, affected.len())
             .iter()
             .map(|model| model.model.clone())
             .collect();

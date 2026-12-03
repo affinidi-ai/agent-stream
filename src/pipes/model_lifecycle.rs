@@ -19,8 +19,12 @@ use tracing::warn;
 use crate::auth_manager::pat::PatResourceScope;
 use crate::identity::state::IdentityApiState;
 use crate::llm_catalog::store::{ModelLifecycle, ModelStatus, model_lifecycle};
-use crate::pipes::PipeConfig;
-use crate::pipes::model_usage::{ModelReference, ModelReferenceKind, ModelUsageIndex, dispatches, scan, visible_pipes};
+use crate::pipes::model_usage::{
+    ModelReference, ModelReferenceKind, ModelUsageIndex, dispatched_references, dispatches, scan, visible_pipes,
+};
+use crate::pipes::types::llm::OverridePolicy;
+use crate::pipes::types::llm_provider_ext::LLMProviderExt;
+use crate::pipes::{PipeConfig, PipeType};
 use crate::tenancy::PatTenantContext;
 
 /// One reference to a deprecated or retired model, with the dashboard link
@@ -243,21 +247,70 @@ fn is_retired(
             .is_some_and(|retires_at| now >= retires_at)
 }
 
+/// The model `body` names, with the Surface's provider reference, when the
+/// provider of `pipe` runs that model instead of its configured one: the
+/// provider runs the model a request names, the Surface's `model` override
+/// policy is not `gateway_wins`, and the name differs from the configured one.
+fn requested_model(
+    pipe: &PipeConfig,
+    body: &Value,
+) -> Option<(String, ModelReference)> {
+    let PipeType::LLM { provider, .. } = &pipe.pipe_type else {
+        return None;
+    };
+    let gateway_wins = pipe
+        .override_policy
+        .as_ref()
+        .and_then(|policy| policy.model.as_ref())
+        == Some(&OverridePolicy::GatewayWins);
+    if gateway_wins || !provider.runs_requested_model() {
+        return None;
+    }
+    let requested = body
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|model| !model.is_empty() && *model != provider.model_name().trim())?;
+    dispatched_references(pipe)
+        .into_iter()
+        .find(|(_, reference)| reference.kind == ModelReferenceKind::Provider)
+        .map(|(_, reference)| (requested.to_string(), reference))
+}
+
 /// The deprecated or retired models a request to the resolved Surface `pipe`
-/// can dispatch to, with whether each is retired at `now`.
+/// with body `body` can dispatch to, with whether each is retired at `now`.
 fn request_lifecycles(
     pipe: &PipeConfig,
+    body: Option<&Value>,
     lifecycles: &CatalogLifecycles,
     now: DateTime<Utc>,
 ) -> Vec<(LifecycleReference, bool)> {
     if lifecycles.is_empty() {
         return Vec::new();
     }
-    affected_with(&scan(std::slice::from_ref(pipe)), lifecycles)
+    let mut found: Vec<LifecycleReference> = affected_with(&scan(std::slice::from_ref(pipe)), lifecycles)
         .pipes
         .into_iter()
         .flat_map(|affected| affected.references)
         .filter(|reference| request_dispatches(pipe, &reference.reference))
+        .collect();
+    if let Some((model, reference)) = body.and_then(|body| requested_model(pipe, body))
+        && let Some(lifecycle) = lifecycles.lookup(
+            reference
+                .provider_type
+                .as_deref(),
+            &model,
+        )
+    {
+        found.push(LifecycleReference {
+            config_url: config_url(&pipe.id, &reference),
+            lifecycle: lifecycle.clone(),
+            model,
+            reference,
+        });
+    }
+    found
+        .into_iter()
         .map(|reference| {
             let retired = is_retired(&reference.lifecycle, now);
             (reference, retired)
@@ -266,15 +319,19 @@ fn request_lifecycles(
 }
 
 /// Refuse a request to the resolved Surface `pipe` once a model it dispatches
-/// to has reached its retirement date, returning that model's reference. A
-/// deprecated model it dispatches to is allowed and logged as a warning.
-/// Agent Stream never switches the model itself.
-pub(crate) fn check_request_models(pipe: &PipeConfig) -> Result<(), Box<LifecycleReference>> {
+/// to has reached its retirement date, returning that model's reference. The
+/// models checked include the one the request `body` names when the provider
+/// runs it. A deprecated model it dispatches to is allowed and logged as a
+/// warning. Agent Stream never switches the model itself.
+pub(crate) fn check_request_models(
+    pipe: &PipeConfig,
+    body: Option<&Value>,
+) -> Result<(), Box<LifecycleReference>> {
     let Some(catalog) = crate::llm_catalog::global_catalog() else {
         return Ok(());
     };
     let lifecycles = catalog_lifecycles(catalog.cached_providers());
-    let found = request_lifecycles(pipe, &lifecycles, Utc::now());
+    let found = request_lifecycles(pipe, body, &lifecycles, Utc::now());
     if let Some((retired, _)) = found
         .iter()
         .find(|(_, retired)| *retired)
@@ -627,10 +684,78 @@ mod tests {
         pipe: &PipeConfig,
         now: &str,
     ) -> Vec<(String, bool)> {
-        request_lifecycles(pipe, &CatalogLifecycles::from_providers(&catalog()), at(now))
+        body_request_models(pipe, None, now)
+    }
+
+    fn body_request_models(
+        pipe: &PipeConfig,
+        body: Option<&Value>,
+        now: &str,
+    ) -> Vec<(String, bool)> {
+        request_lifecycles(pipe, body, &CatalogLifecycles::from_providers(&catalog()), at(now))
             .into_iter()
             .map(|(reference, retired)| (reference.model, retired))
             .collect()
+    }
+
+    fn with_model_policy(
+        mut pipe: PipeConfig,
+        policy: &str,
+    ) -> PipeConfig {
+        pipe.override_policy = Some(match serde_json::from_value(json!({ "model": policy })) {
+            Ok(policy) => policy,
+            Err(e) => panic!("override policy fixture: {e}"),
+        });
+        pipe
+    }
+
+    #[test]
+    fn test_request_refuses_retired_model_named_in_body() {
+        let pipe = llm_pipe("p1", None, "openai", "gpt-new");
+        let body = json!({ "model": "gpt-gone" });
+
+        assert_eq!(
+            body_request_models(&pipe, Some(&body), "2026-12-01T00:00:00Z"),
+            vec![("gpt-gone".to_string(), true)]
+        );
+        assert_eq!(
+            body_request_models(&with_model_policy(pipe, "client_wins"), Some(&body), "2026-12-01T00:00:00Z"),
+            vec![("gpt-gone".to_string(), true)]
+        );
+    }
+
+    #[test]
+    fn test_request_body_model_reference_points_at_the_provider() {
+        let pipe = llm_pipe("p1", None, "openai", "gpt-new");
+        let body = json!({ "model": "gpt-old" });
+
+        let found = request_lifecycles(
+            &pipe,
+            Some(&body),
+            &CatalogLifecycles::from_providers(&catalog()),
+            at("2026-12-01T00:00:00Z"),
+        );
+
+        assert_eq!(found.len(), 1);
+        let (reference, retired) = &found[0];
+        assert!(!retired);
+        assert_eq!(reference.model, "gpt-old");
+        assert_eq!(reference.reference.kind, ModelReferenceKind::Provider);
+        assert_eq!(reference.config_url, "/llm/p1?model_ref=%2Fpipe_type%2Fprovider%2Fmodel");
+    }
+
+    #[test]
+    fn test_request_body_model_is_ignored_when_the_provider_does_not_run_it() {
+        let pipe = llm_pipe("p1", None, "openai", "gpt-new");
+        let retired = json!({ "model": "gpt-gone" });
+
+        assert!(
+            body_request_models(&with_model_policy(pipe.clone(), "gateway_wins"), Some(&retired), RETIRES_AT)
+                .is_empty()
+        );
+        assert!(body_request_models(&pipe, Some(&json!({ "model": "gpt-new" })), RETIRES_AT).is_empty());
+        assert!(body_request_models(&pipe, Some(&json!({ "model": "" })), RETIRES_AT).is_empty());
+        assert!(body_request_models(&pipe, Some(&json!({})), RETIRES_AT).is_empty());
     }
 
     fn target(model: &str) -> Value {
@@ -721,7 +846,7 @@ mod tests {
     }
 
     fn request_paths(pipe: &PipeConfig) -> Vec<String> {
-        request_lifecycles(pipe, &CatalogLifecycles::from_providers(&catalog()), at(RETIRES_AT))
+        request_lifecycles(pipe, None, &CatalogLifecycles::from_providers(&catalog()), at(RETIRES_AT))
             .into_iter()
             .map(|(reference, _)| reference.reference.path)
             .collect()

@@ -2711,7 +2711,7 @@ async fn handle_chat_completions_inner(
         }
     }
 
-    if let Err(retired) = crate::pipes::model_lifecycle::check_request_models(&resolved_pipe) {
+    if let Err(retired) = crate::pipes::model_lifecycle::check_request_models(&resolved_pipe, Some(&payload)) {
         return crate::pipes::model_lifecycle::retired_model_response(&retired);
     }
 

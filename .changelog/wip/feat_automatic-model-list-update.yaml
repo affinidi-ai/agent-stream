@@ -148,6 +148,25 @@ changes:
         publish-builtin-catalog.js with --previous now refuses a model that was deprecated in the
         previous publication and is published as retired before the retires_at that publication
         announced, so the 30-day notice cannot be cut short.
+    - timestamp: '2026-12-03T14:00:00.000Z'
+      title: Refuse a retired model named in a chat or Sandbox request body
+      description: >-
+        The 410 model_retired check now also covers the model a chat or Sandbox request names in its body when
+        the Surface's provider runs the requested model and the model override policy is not
+        gateway_wins. Before, a request could name a retired catalog model on a Surface configured
+        with an active one and be forwarded upstream.
+    - timestamp: '2026-12-03T14:05:00.000Z'
+      title: Keep deprecation notices for models an install notice does not name
+      description: >-
+        When more than 5 Surfaces are affected, the installed notice names only the first 3 retiring
+        models. The other models now still get their own deprecated-stage notice and
+        model.deprecated event instead of being treated as announced.
+    - timestamp: '2026-12-03T14:10:00.000Z'
+      title: Apply the 30-day notice rule to the first catalog publication
+      description: >-
+        publish-builtin-catalog.js with --first-publication now checks the catalog as if every model
+        was previously active, so the first publication cannot list a retired model or a deprecation
+        with less than 30 days' notice.
     - timestamp: '2026-12-03T12:10:00.000Z'
       title: Hide models past their retirement date in model pickers
       description: >-

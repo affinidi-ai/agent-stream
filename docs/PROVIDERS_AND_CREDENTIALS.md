@@ -272,7 +272,11 @@ jurors, Decider, the models of a switched-on Prompt Guard's switched-on PII
 detectors and external guardrail, the cache embedder while the cache is on in
 semantic mode, and failover and load-balancing targets even when switched off,
 since per-request routing can still select them. A Variant is checked when a
-request selects it, and a routing rule's inline target once it is chosen.
+request selects it, and a routing rule's inline target once it is chosen. A
+chat or Sandbox request whose body names a `model` other than the configured one is also
+checked for that model, under the Surface's provider, when the provider runs
+the model a request names and the `model` override policy is not
+`gateway_wins`.
 Saving a Surface refuses a disabled model over the same targets, plus inline
 routing targets while routing is on and each enabled Variant resolved; the two
 checks share one list of the models a Surface can dispatch to
@@ -599,7 +603,9 @@ check within five minutes.
   `link`, `surfaces` and any mention of Surfaces appear only when the
   recipient's role holds `pipes.view` under the RBAC configuration. Lists are
   capped at 20 entries. The installed notice stands in for the deprecated-stage
-  [model lifecycle notice](#model-lifecycle) of the models it reports: the
+  [model lifecycle notice](#model-lifecycle) of the models it names (with more
+  than 5 Surfaces, only the first 3 models; the others keep their own
+  deprecated-stage notice): the
   lifecycle run after the install records that stage as given and fires its
   `model.deprecated` integration event without a notification of its own. The
   30-day, 7-day and retirement-day notices are unchanged, and a model the

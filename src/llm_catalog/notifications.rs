@@ -187,6 +187,21 @@ fn surface_names_text(names: &[String]) -> String {
     }
 }
 
+/// The models of `retiring` an installed notice names when `surfaces`
+/// Surfaces are affected: all of them up to `MAX_NAMED_SURFACES` Surfaces,
+/// else the first `MAX_COUNTED_MODELS`.
+pub(crate) fn named_models(
+    retiring: &[RetiringModel],
+    surfaces: usize,
+) -> &[RetiringModel] {
+    if surfaces <= MAX_NAMED_SURFACES {
+        return retiring;
+    }
+    &retiring[..retiring
+        .len()
+        .min(MAX_COUNTED_MODELS)]
+}
+
 /// The text telling a recipient that the install left its Surfaces working
 /// and which of them use a model the install newly deprecates or retires.
 /// Up to `MAX_NAMED_SURFACES` Surfaces are named per model; above that, the
@@ -232,11 +247,7 @@ fn affected_surfaces_text(notice: &UpdateNotice) -> String {
             ));
         }
     } else {
-        for model in notice
-            .retiring
-            .iter()
-            .take(MAX_COUNTED_MODELS)
-        {
+        for model in named_models(&notice.retiring, surfaces) {
             text.push_str(&format!(
                 " {}: {}, {}.",
                 display_text(&model.model),
@@ -700,6 +711,24 @@ pub(crate) mod tests {
                 .map(|surface| surface.to_string())
                 .collect(),
         }
+    }
+
+    #[test]
+    fn test_named_models_are_every_model_up_to_named_surfaces_else_the_counted_ones() {
+        let models: Vec<RetiringModel> = ["a", "b", "c", "d"]
+            .iter()
+            .map(|model| retiring(model, None, &["Surface alpha"]))
+            .collect();
+        let names = |surfaces| -> Vec<String> {
+            named_models(&models, surfaces)
+                .iter()
+                .map(|model| model.model.clone())
+                .collect()
+        };
+
+        assert_eq!(names(MAX_NAMED_SURFACES), vec!["a", "b", "c", "d"]);
+        assert_eq!(names(MAX_NAMED_SURFACES + 1), vec!["a", "b", "c"]);
+        assert_eq!(named_models(&models[..2], MAX_NAMED_SURFACES + 1).len(), 2);
     }
 
     fn held_back(sequence: u64) -> UpdateNotice {

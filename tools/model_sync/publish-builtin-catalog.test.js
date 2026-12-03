@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   catalogChanges,
+  publicationErrors,
   renderChangelog,
   validateAdditive,
   validateManifestArgs,
@@ -115,6 +116,35 @@ test("a deprecated model is retired on or after its announced retires_at", () =>
   const early = validateNotice(retired, catalog([deprecated("gpt-old", "2026-12-01T00:00:01Z")]), PUBLISHED);
   assert.equal(early.length, 1);
   assert.match(early[0], /gpt-old.*before its announced retires_at 2026-12-01T00:00:01Z/);
+});
+
+test("the first publication applies the notice rules as if every model was active", () => {
+  assert.deepEqual(
+    publicationErrors(catalog([deprecated("gpt-old", "2026-12-31T00:00:00Z"), model("gpt-new")]), undefined, PUBLISHED),
+    []
+  );
+
+  const short = publicationErrors(catalog([deprecated("gpt-old", "2026-12-02T00:00:00Z")]), undefined, PUBLISHED);
+  assert.equal(short.length, 1);
+  assert.match(short[0], /gpt-old.*less than 30 days/);
+
+  const retired = publicationErrors(
+    catalog([model("gpt-old", { status: "retired", retires_at: "2026-11-30T00:00:00Z" })]),
+    undefined,
+    PUBLISHED
+  );
+  assert.equal(retired.length, 1);
+  assert.match(retired[0], /without an earlier publication/);
+});
+
+test("a later publication checks additivity and notice against the previous one", () => {
+  const previous = catalog([model("gpt-old"), model("gpt-new")]);
+
+  assert.deepEqual(publicationErrors(previous, previous, PUBLISHED), []);
+  const errors = publicationErrors(catalog([deprecated("gpt-new", "2026-12-02T00:00:00Z")]), previous, PUBLISHED);
+  assert.equal(errors.length, 2);
+  assert.match(errors[0], /"openai" model "gpt-old".*missing/);
+  assert.match(errors[1], /gpt-new.*less than 30 days/);
 });
 
 test("changes list added, newly deprecated and newly retired models", () => {
