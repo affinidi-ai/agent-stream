@@ -214,7 +214,8 @@ picks one and saves the Surface. Agent Stream never changes a model by itself.
 The Active instance gives staged notices a few minutes after startup, then every
 24 hours, and after each catalog refresh that installs a publication. A notice
 covers one Surface and one model it uses. It names the Surface, the model and the
-retirement date, asks for another model without suggesting one, and links to the
+retirement date, asks for another model without suggesting one, says before
+`retired` that the Surface still works until that date, and links to the
 configuration holding the model (`config_url`). It is sent at four stages, from
 `retires_at`:
 
@@ -582,7 +583,7 @@ check within five minutes.
 
   | `outcome` | Recipients | Content |
   | --- | --- | --- |
-  | `installed` | Every approved, not deleted dashboard user | Title "Model catalog updated to v{version}"; text "Model catalog v{version}, published {date}, was installed automatically." ("was installed." for `POST /api/v1/llm-providers/refresh`). `models`: installed models the list newly marks deprecated or retired. When Surfaces use one of them, the text adds "You have a Surface that uses a model that will be deprecated. Choose another model for it before {date}." or, for several, "You have {n} Surfaces that use models that will be deprecated. Choose other models for them before {date}.", where {date} is the earliest `retires_at` of those models and "before {date}" is left out when none has one; `link` is `/llm`, the LLM Surfaces list. Holders of `llm_catalog.edit` also get `overwritten` (`provider`, `model`, `field`): local edits to built-in models the install replaced. |
+  | `installed` | Every approved, not deleted dashboard user | Title "Model catalog updated to v{version}"; text "Model catalog v{version}, published {date}, was installed automatically." ("was installed." for `POST /api/v1/llm-providers/refresh`). `models`: installed models the list newly marks deprecated or retired. For holders of `pipes.view`, when Surfaces use one of those models, the text adds "Your Surfaces are unchanged and still working.", says action is needed, and asks the user to choose another model before the retirement date without suggesting one. Models are listed earliest `retires_at` first. With one Surface, the text names it, the model and the date. With up to 5 Surfaces, it names the Surfaces using each model and that model's date. With more, it gives a Surface count and date for the first 3 models, then how many more models are retiring. `link` is `/llm`, the LLM Surfaces list. When no Surface is affected, the text adds "None of your Surfaces are affected. No action needed." and carries no `link`. Holders of `llm_catalog.edit` also get `overwritten` (`provider`, `model`, `field`): local edits to built-in models the install replaced. |
   | `held_back` | Approved, not deleted holders of `llm_catalog.edit` | `reason` (`retirement`), `models` that tripped the guard and `surfaces`. |
   | `failed` | Approved, not deleted holders of `llm_catalog.edit` | The text names what stopped the install. |
 

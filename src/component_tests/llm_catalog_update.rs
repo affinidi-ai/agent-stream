@@ -425,9 +425,12 @@ async fn an_installed_list_notifies_every_approved_user_and_runs_the_post_instal
     assert_eq!(admin.metadata["models"], json!(["gpt-4o"]));
     assert_eq!(admin.metadata["link"], "/llm");
     assert!(
-        !admin
+        admin
             .message
-            .contains("alpha"),
+            .contains("Your Surfaces are unchanged and still working.")
+            && admin
+                .message
+                .contains("alpha"),
         "{}",
         admin.message
     );

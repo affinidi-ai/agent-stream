@@ -30,6 +30,11 @@ use crate::rbac::{Feature, RbacConfig};
 const MAX_TEXT_CHARS: usize = 64;
 /// The most models, Surfaces or edits a notice names.
 const MAX_LISTED: usize = 20;
+/// Above this many affected Surfaces, an installed notice counts Surfaces per
+/// model instead of naming them.
+const MAX_NAMED_SURFACES: usize = 5;
+/// The most retiring models an installed notice counts Surfaces for.
+const MAX_COUNTED_MODELS: usize = 3;
 /// Dashboard path of the LLM Surfaces list, which flags Surfaces using a
 /// deprecated or retired model.
 const SURFACES_LINK: &str = "/llm";
@@ -51,6 +56,14 @@ impl UpdateOutcome {
     }
 }
 
+/// A model an install newly deprecates or retires, with the Surfaces using it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RetiringModel {
+    pub model: String,
+    pub retires_at: Option<DateTime<Utc>>,
+    pub surfaces: Vec<String>,
+}
+
 /// What a model list notice reports.
 #[derive(Clone, Debug)]
 pub(crate) struct UpdateNotice {
@@ -61,13 +74,10 @@ pub(crate) struct UpdateNotice {
     /// Installed: models newly deprecated or retired. Held back: the models
     /// that tripped the guard.
     pub models: Vec<String>,
-    /// Names of the Surfaces using those models, one per Surface. An
-    /// installed notice only counts them.
+    /// Names of the Surfaces using those models, one per Surface.
     pub surfaces: Vec<String>,
-    /// Installed: how many distinct models those Surfaces use.
-    pub surface_models: usize,
-    /// Installed: the earliest retirement date among those models.
-    pub retires_by: Option<DateTime<Utc>>,
+    /// Installed: the models those Surfaces use, earliest retirement first.
+    pub retiring: Vec<RetiringModel>,
     pub reason: Option<HoldReason>,
     /// Installed only: local edits to built-in models the install replaced.
     pub overwritten: Vec<OverwrittenEdit>,
@@ -86,8 +96,7 @@ impl UpdateNotice {
             automatic: true,
             models: Vec::new(),
             surfaces: Vec::new(),
-            surface_models: 0,
-            retires_by: None,
+            retiring: Vec::new(),
             reason: None,
             overwritten: Vec::new(),
             failure: None,
@@ -110,18 +119,16 @@ impl UpdateNotice {
         }
     }
 
-    /// The Surfaces of an installed notice use `surface_models` distinct
-    /// newly deprecated or retired models, the first retiring at `retires_by`.
-    pub(crate) fn with_surface_models(
+    /// The Surfaces of an installed notice use the `retiring` models. They are
+    /// kept earliest retirement first, models without a date last.
+    pub(crate) fn with_retiring(
         self,
-        surface_models: usize,
-        retires_by: Option<DateTime<Utc>>,
+        mut retiring: Vec<RetiringModel>,
     ) -> Self {
-        Self {
-            surface_models,
-            retires_by,
-            ..self
-        }
+        retiring.sort_by(|a, b| {
+            (a.retires_at.is_none(), a.retires_at, &a.model).cmp(&(b.retires_at.is_none(), b.retires_at, &b.model))
+        });
+        Self { retiring, ..self }
     }
 
     pub(crate) fn held_back(
@@ -147,26 +154,114 @@ impl UpdateNotice {
     }
 }
 
-/// The sentence telling a recipient that its Surfaces use models the install
-/// newly deprecates or retires, with the earliest retirement date.
+fn date_text(at: DateTime<Utc>) -> String {
+    at.format("%Y-%m-%d")
+        .to_string()
+}
+
+/// "retires on {date}", or "is deprecated" for a model without a date.
+fn retirement_text(model: &RetiringModel) -> String {
+    model
+        .retires_at
+        .map_or_else(|| "is deprecated".to_string(), |at| format!("retires on {}", date_text(at)))
+}
+
+fn surface_count_text(count: usize) -> String {
+    if count == 1 {
+        "1 Surface".to_string()
+    } else {
+        format!("{count} Surfaces")
+    }
+}
+
+/// Quoted Surface names joined as `"a", "b" and "c"`.
+fn surface_names_text(names: &[String]) -> String {
+    let quoted: Vec<String> = names
+        .iter()
+        .map(|name| format!("\"{}\"", display_text(name)))
+        .collect();
+    match quoted.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        Some((last, _)) => last.clone(),
+        None => String::new(),
+    }
+}
+
+/// The text telling a recipient that the install left its Surfaces working
+/// and which of them use a model the install newly deprecates or retires.
+/// Up to `MAX_NAMED_SURFACES` Surfaces are named per model; above that, the
+/// first `MAX_COUNTED_MODELS` models get a Surface count each.
 fn affected_surfaces_text(notice: &UpdateNotice) -> String {
     let surfaces = notice.surfaces.len();
-    let one_model = notice.surface_models <= 1;
-    let (subject, uses, pronoun) = if surfaces == 1 {
-        ("a Surface".to_string(), "uses", "it")
+    let mut text = String::from(" Your Surfaces are unchanged and still working.");
+    if let ([model], [surface]) = (notice.retiring.as_slice(), notice.surfaces.as_slice()) {
+        let name = display_text(surface);
+        let model_name = display_text(&model.model);
+        text.push_str(&match model.retires_at.map(date_text) {
+            Some(date) => format!(
+                " Action needed by {date}: \"{name}\" uses {model_name}, which retires on that date. Choose another model for it before then. After {date}, requests to the old model fail."
+            ),
+            None => format!(" Action needed: \"{name}\" uses {model_name}, which is deprecated. Choose another model for it."),
+        });
+        return text;
+    }
+    let models = notice.retiring.len();
+    let uses = if surfaces == 1 {
+        "uses"
     } else {
-        (format!("{surfaces} Surfaces"), "use", "them")
+        "use"
     };
-    let (used, choose) = if one_model {
-        ("a model", "another model")
+    let used = if models == 1 {
+        "a model that is retiring".to_string()
     } else {
-        ("models", "other models")
+        format!("{models} models that are retiring")
     };
-    let before = notice
-        .retires_by
-        .map(|at| format!(" before {}", at.format("%Y-%m-%d")))
-        .unwrap_or_default();
-    format!(" You have {subject} that {uses} {used} that will be deprecated. Choose {choose} for {pronoun}{before}.")
+    text.push_str(&format!(" Action needed: {} {uses} {used}.", surface_count_text(surfaces)));
+    if surfaces <= MAX_NAMED_SURFACES {
+        for model in &notice.retiring {
+            let verb = if model.surfaces.len() == 1 {
+                "uses"
+            } else {
+                "use"
+            };
+            text.push_str(&format!(
+                " {} {verb} {}, which {}.",
+                surface_names_text(&model.surfaces),
+                display_text(&model.model),
+                retirement_text(model)
+            ));
+        }
+    } else {
+        for model in notice
+            .retiring
+            .iter()
+            .take(MAX_COUNTED_MODELS)
+        {
+            text.push_str(&format!(
+                " {}: {}, {}.",
+                display_text(&model.model),
+                surface_count_text(model.surfaces.len()),
+                retirement_text(model)
+            ));
+        }
+        match models.saturating_sub(MAX_COUNTED_MODELS) {
+            0 => {}
+            1 => text.push_str(" 1 more model is also retiring."),
+            more => text.push_str(&format!(" {more} more models are also retiring.")),
+        }
+    }
+    match notice.retiring.as_slice() {
+        [RetiringModel { retires_at: Some(at), .. }] => {
+            let date = date_text(*at);
+            text.push_str(&format!(
+                " Choose another model for each before {date}. After {date}, requests to the old model fail."
+            ));
+        }
+        _ => text.push_str(
+            " Choose another model for each before its retirement date. After a model retires, requests to it fail.",
+        ),
+    }
+    text
 }
 
 fn notification_action(notification: &Notification) -> Option<NotificationAction> {
@@ -271,7 +366,10 @@ fn affects_surfaces(
     notice: &UpdateNotice,
     recipient: &Recipient,
 ) -> bool {
-    notice.outcome == UpdateOutcome::Installed && recipient.sees_surfaces && !notice.surfaces.is_empty()
+    notice.outcome == UpdateOutcome::Installed
+        && recipient.sees_surfaces
+        && !notice.surfaces.is_empty()
+        && !notice.retiring.is_empty()
 }
 
 fn message(
@@ -296,6 +394,8 @@ fn message(
             let mut text = format!("Model catalog v{version}, published {published}, was installed{how}.");
             if affects_surfaces(notice, recipient) {
                 text.push_str(&affected_surfaces_text(notice));
+            } else if recipient.sees_surfaces {
+                text.push_str(" None of your Surfaces are affected. No action needed.");
             }
             if recipient.edits_catalog && !notice.overwritten.is_empty() {
                 let edits: Vec<String> = notice
@@ -455,6 +555,8 @@ pub(crate) async fn mark_update_notifications_read(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
     use crate::auth::storage::UserData;
     use crate::auth::types::UserRole;
@@ -582,14 +684,22 @@ pub(crate) mod tests {
                 field: "cost_per_1k_input".into(),
             }],
         )
-        .with_surface_models(
-            1,
-            Some(
-                "2027-01-15T00:00:00Z"
-                    .parse()
-                    .unwrap(),
-            ),
-        )
+        .with_retiring(vec![retiring("gpt-4o", Some("2027-01-15T00:00:00Z"), &["Surface alpha"])])
+    }
+
+    fn retiring(
+        model: &str,
+        retires_at: Option<&str>,
+        surfaces: &[&str],
+    ) -> RetiringModel {
+        RetiringModel {
+            model: model.into(),
+            retires_at: retires_at.map(|at| at.parse().unwrap()),
+            surfaces: surfaces
+                .iter()
+                .map(|surface| surface.to_string())
+                .collect(),
+        }
     }
 
     fn held_back(sequence: u64) -> UpdateNotice {
@@ -656,7 +766,7 @@ pub(crate) mod tests {
         assert_eq!(admin.title, "Model catalog updated to v1.0.4");
         assert_eq!(
             admin.message,
-            "Model catalog v1.0.4, published 2026-11-19, was installed automatically. You have a Surface that uses a model that will be deprecated. Choose another model for it before 2027-01-15. It replaced local edits to built-in models: openai gpt-4o cost_per_1k_input. Keep local prices in a Surface's declared price or cost_tracking override, and local providers in custom_llm.json."
+            "Model catalog v1.0.4, published 2026-11-19, was installed automatically. Your Surfaces are unchanged and still working. Action needed by 2027-01-15: \"Surface alpha\" uses gpt-4o, which retires on that date. Choose another model for it before then. After 2027-01-15, requests to the old model fail. It replaced local edits to built-in models: openai gpt-4o cost_per_1k_input. Keep local prices in a Surface's declared price or cost_tracking override, and local providers in custom_llm.json."
         );
         assert_eq!(
             admin.metadata,
@@ -678,7 +788,7 @@ pub(crate) mod tests {
             .remove(0);
         assert_eq!(
             power.message,
-            "Model catalog v1.0.4, published 2026-11-19, was installed automatically. You have a Surface that uses a model that will be deprecated. Choose another model for it before 2027-01-15."
+            "Model catalog v1.0.4, published 2026-11-19, was installed automatically. Your Surfaces are unchanged and still working. Action needed by 2027-01-15: \"Surface alpha\" uses gpt-4o, which retires on that date. Choose another model for it before then. After 2027-01-15, requests to the old model fail."
         );
         assert_eq!(power.metadata["link"], "/llm");
         assert_eq!(
@@ -708,48 +818,98 @@ pub(crate) mod tests {
         let admin = notices(&f.store, "admin")
             .await
             .remove(0);
-        assert_eq!(admin.message, "Model catalog v1.0.4, published 2026-11-19, was installed.");
+        assert_eq!(
+            admin.message,
+            "Model catalog v1.0.4, published 2026-11-19, was installed. None of your Surfaces are affected. No action needed."
+        );
         assert_eq!(admin.metadata.get("link"), None);
         assert_eq!(admin.metadata["overwritten"], json!([]));
     }
 
-    fn affected(
-        surfaces: &[&str],
-        models: usize,
-        retires_by: Option<&str>,
-    ) -> String {
-        let notice = UpdateNotice::installed(
-            manifest(4),
-            true,
-            Vec::new(),
-            surfaces
-                .iter()
-                .map(|surface| surface.to_string())
-                .collect(),
-            Vec::new(),
-        )
-        .with_surface_models(models, retires_by.map(|at| at.parse().unwrap()));
+    fn affected(models: Vec<RetiringModel>) -> String {
+        let surfaces: BTreeSet<String> = models
+            .iter()
+            .flat_map(|model| model.surfaces.clone())
+            .collect();
+        let notice = UpdateNotice::installed(manifest(4), true, Vec::new(), surfaces.into_iter().collect(), Vec::new())
+            .with_retiring(models);
         affected_surfaces_text(&notice)
     }
 
+    const STILL_WORKING: &str = " Your Surfaces are unchanged and still working.";
+    const ANY_DATE: &str =
+        " Choose another model for each before its retirement date. After a model retires, requests to it fail.";
+
     #[test]
-    fn the_affected_surfaces_sentence_follows_the_counts_and_the_earliest_date() {
+    fn one_surface_without_a_date_is_asked_to_choose_another_model() {
         assert_eq!(
-            affected(&["alpha", "beta"], 2, Some("2027-01-15T00:00:00Z")),
-            " You have 2 Surfaces that use models that will be deprecated. Choose other models for them before 2027-01-15."
+            affected(vec![retiring("gpt-4o", None, &["alpha"])]),
+            format!(
+                "{STILL_WORKING} Action needed: \"alpha\" uses gpt-4o, which is deprecated. Choose another model for it."
+            )
+        );
+    }
+
+    #[test]
+    fn surfaces_of_one_model_share_its_retirement_date() {
+        assert_eq!(
+            affected(vec![retiring("gpt-4o", Some("2027-01-15T00:00:00Z"), &["alpha", "beta"])]),
+            format!(
+                "{STILL_WORKING} Action needed: 2 Surfaces use a model that is retiring. \"alpha\" and \"beta\" use gpt-4o, which retires on 2027-01-15. Choose another model for each before 2027-01-15. After 2027-01-15, requests to the old model fail."
+            )
+        );
+    }
+
+    #[test]
+    fn up_to_five_surfaces_are_named_per_model_earliest_retirement_first() {
+        assert_eq!(
+            affected(vec![
+                retiring("claude", Some("2027-03-01T00:00:00Z"), &["gamma", "delta"]),
+                retiring("gpt-4o", Some("2027-01-15T00:00:00Z"), &["alpha", "beta"]),
+            ]),
+            format!(
+                "{STILL_WORKING} Action needed: 4 Surfaces use 2 models that are retiring. \"alpha\" and \"beta\" use gpt-4o, which retires on 2027-01-15. \"gamma\" and \"delta\" use claude, which retires on 2027-03-01.{ANY_DATE}"
+            )
         );
         assert_eq!(
-            affected(&["alpha", "beta"], 1, Some("2027-01-15T00:00:00Z")),
-            " You have 2 Surfaces that use a model that will be deprecated. Choose another model for them before 2027-01-15."
+            affected(vec![
+                retiring("gpt-4o", None, &["alpha"]),
+                retiring("claude", Some("2027-03-01T00:00:00Z"), &["alpha"]),
+            ]),
+            format!(
+                "{STILL_WORKING} Action needed: 1 Surface uses 2 models that are retiring. \"alpha\" uses claude, which retires on 2027-03-01. \"alpha\" uses gpt-4o, which is deprecated.{ANY_DATE}"
+            )
         );
+    }
+
+    #[test]
+    fn above_five_surfaces_the_first_three_models_get_a_count() {
         assert_eq!(
-            affected(&["alpha"], 1, None),
-            " You have a Surface that uses a model that will be deprecated. Choose another model for it."
+            affected(vec![
+                retiring("m3", None, &["s7"]),
+                retiring("m1", Some("2027-01-15T00:00:00Z"), &["s1", "s2", "s3"]),
+                retiring("m4", Some("2027-04-10T00:00:00Z"), &["s6"]),
+                retiring("m2", Some("2027-03-01T00:00:00Z"), &["s4", "s5"]),
+            ]),
+            format!(
+                "{STILL_WORKING} Action needed: 7 Surfaces use 4 models that are retiring. m1: 3 Surfaces, retires on 2027-01-15. m2: 2 Surfaces, retires on 2027-03-01. m4: 1 Surface, retires on 2027-04-10. 1 more model is also retiring.{ANY_DATE}"
+            )
         );
-        assert_eq!(
-            affected(&["alpha"], 2, None),
-            " You have a Surface that uses models that will be deprecated. Choose other models for it."
-        );
+    }
+
+    #[test]
+    fn surface_names_are_quoted_and_joined() {
+        let names = |names: &[&str]| {
+            surface_names_text(
+                &names
+                    .iter()
+                    .map(|name| name.to_string())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(names(&["a"]), "\"a\"");
+        assert_eq!(names(&["a", "b", "c"]), "\"a\", \"b\" and \"c\"");
+        assert_eq!(names(&[]), "");
     }
 
     #[tokio::test]

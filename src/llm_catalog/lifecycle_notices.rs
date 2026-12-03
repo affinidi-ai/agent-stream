@@ -178,21 +178,27 @@ impl Notice<'_> {
             NoticeStage::Retiring7Days => format!("Model {model} retires in 7 days"),
             NoticeStage::Retired => format!("Model {model} is retired"),
         };
-        let when = match (self.stage, date.as_deref()) {
-            (NoticeStage::Retired, Some(date)) => format!("was retired on {date}"),
-            (NoticeStage::Retired, None) => "is retired".to_string(),
-            (_, Some(date)) => format!("retires on {date}"),
-            (_, None) => "is deprecated".to_string(),
-        };
-        let outcome = if self.stage == NoticeStage::Retired {
-            " Requests to the Surface fail until you choose another model."
-        } else {
-            " Choose another model for the Surface before then."
+        let message = match (self.stage, date.as_deref()) {
+            (NoticeStage::Retired, Some(date)) => format!(
+                "Model {model} was retired on {date}. Requests to Surface \"{surface}\" fail until you choose another model."
+            ),
+            (NoticeStage::Retired, None) => format!(
+                "Model {model} is retired. Requests to Surface \"{surface}\" fail until you choose another model."
+            ),
+            (NoticeStage::Retiring7Days, Some(date)) => format!(
+                "Surface \"{surface}\" stops working on {date} unless you choose another model. Its model {model} retires on that date."
+            ),
+            (_, Some(date)) => format!(
+                "Surface \"{surface}\" still works. Its model {model} retires on {date}. Choose another model for it before then to avoid interruption."
+            ),
+            (_, None) => format!(
+                "Surface \"{surface}\" still works. Its model {model} is deprecated. Choose another model for it."
+            ),
         };
         let mut notification = Notification::new(
             NotificationType::System,
             title,
-            format!("Surface {surface} uses model {model}, which {when}.{outcome}"),
+            message,
             json!({
                 "action": NotificationAction::ModelLifecycle,
                 "pipe_id": self.pipe.pipe_id,
@@ -663,7 +669,7 @@ mod tests {
         assert_eq!(notification.title, "Model gpt-old is retired");
         assert_eq!(
             notification.message,
-            "Surface Support bot uses model gpt-old, which was retired on 2027-01-31. Requests to the Surface fail until you choose another model."
+            "Model gpt-old was retired on 2027-01-31. Requests to Surface \"Support bot\" fail until you choose another model."
         );
         assert_eq!(
             notification.metadata,
@@ -706,7 +712,7 @@ mod tests {
         assert_eq!(notification.title, "Model gpt-old is deprecated");
         assert_eq!(
             notification.message,
-            "Surface Support bot uses model gpt-old, which retires on 2027-01-31. Choose another model for the Surface before then."
+            "Surface \"Support bot\" still works. Its model gpt-old retires on 2027-01-31. Choose another model for it before then to avoid interruption."
         );
         assert!(
             !notification
@@ -714,6 +720,42 @@ mod tests {
                 .contains("gpt-new")
         );
         assert_eq!(notification.metadata["replacement"], "gpt-new");
+    }
+
+    #[tokio::test]
+    async fn a_seven_day_notice_says_when_the_surface_stops_working() {
+        let f = fixture().await;
+        add_user(&f.users, "admin", UserRole::Administrator, UserStatus::Approved).await;
+        let record = f
+            ._temp
+            .path()
+            .join("record.json");
+
+        send_lifecycle_notices(
+            &f.store,
+            &f.users,
+            &record,
+            &usage(vec![reference("gpt-old", "/pipe_type/provider/model", deprecated(RETIRES))]),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            at("2027-01-26T00:00:00Z"),
+        )
+        .await
+        .unwrap();
+
+        let notification = sent_to(&f.store, "admin")
+            .await
+            .remove(0);
+        assert_eq!(notification.title, "Model gpt-old retires in 7 days");
+        assert_eq!(
+            notification.message,
+            "Surface \"Support bot\" stops working on 2027-01-31 unless you choose another model. Its model gpt-old retires on that date."
+        );
+        assert!(
+            !notification
+                .message
+                .contains("gpt-new")
+        );
     }
 
     #[tokio::test]

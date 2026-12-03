@@ -125,6 +125,15 @@ changes:
         --first-publication for the very first publication; the two cannot be combined. --version and
         --version-id must be at most 128 characters without control characters, as appliances require.
         Migration: add --previous with the last published catalog to the publish command.
+    - timestamp: '2026-12-03T10:00:00.000Z'
+      title: Say Surfaces keep working until a model retires in model notices
+      description: >-
+        The installed-list notification now says the user's Surfaces are unchanged and still working,
+        and that action is needed before each model's retirement date. It names the Surfaces using each
+        retiring model, earliest retirement first, for up to 5 Surfaces, and counts Surfaces for the
+        first 3 models above that. With no affected Surface it says no action is needed. The 30-day,
+        7-day and deprecated notices say the Surface still works until the retirement date, so a notice
+        no longer reads as if the install broke a Surface. No notice suggests a replacement model.
   fixed:
     - timestamp: '2026-12-01T21:10:00.000Z'
       title: Stop logging every stored notification when one user's list is read

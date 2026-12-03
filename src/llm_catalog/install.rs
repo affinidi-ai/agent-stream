@@ -1,21 +1,49 @@
 //! The steps after a model list install, the same whether an operator ran it
 //! through `POST /api/v1/llm-providers/refresh` or the daily check did.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use tracing::{info, warn};
 
-use super::notifications::{UpdateNotice, mark_update_notifications_read, notify_update};
+use super::notifications::{RetiringModel, UpdateNotice, mark_update_notifications_read, notify_update};
 use super::refresh::RefreshOutcome;
 use super::review::lifecycle_providers;
 use super::store::LlmProviderCatalog;
 use crate::auth::storage::PasskeyStorage;
 use crate::integrations::FileSystemNotificationStore;
 use crate::pipes::FileSystemPipeStore;
-use crate::pipes::model_lifecycle::affected_pipes;
+use crate::pipes::model_lifecycle::{AffectedPipe, affected_pipes};
 use crate::pipes::model_usage::{ModelUsageIndex, scan, scan_after_catalog_publish};
 use crate::rbac::RbacConfig;
+
+/// Each model the `affected` Surfaces use, with its earliest retirement date
+/// and the name of every Surface using it, once per Surface.
+fn retiring_models(affected: &[AffectedPipe]) -> Vec<RetiringModel> {
+    let mut models: BTreeMap<&str, RetiringModel> = BTreeMap::new();
+    for pipe in affected {
+        let mut named: BTreeSet<&str> = BTreeSet::new();
+        for reference in &pipe.references {
+            let model = models
+                .entry(reference.model.as_str())
+                .or_insert_with(|| RetiringModel {
+                    model: reference.model.clone(),
+                    retires_at: None,
+                    surfaces: Vec::new(),
+                });
+            model.retires_at = match (model.retires_at, reference.lifecycle.retires_at) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            if named.insert(reference.model.as_str()) {
+                model
+                    .surfaces
+                    .push(pipe.pipe_name.clone());
+            }
+        }
+    }
+    models.into_values().collect()
+}
 
 pub(crate) struct PostInstall {
     pub catalog: Arc<LlmProviderCatalog>,
@@ -60,16 +88,11 @@ impl PostInstall {
             None => ModelUsageIndex::default(),
         };
         let affected = affected_pipes(&usage, &lifecycle_providers(&changes.removed)).pipes;
-        let announced: BTreeSet<String> = affected
+        let retiring = retiring_models(&affected);
+        let announced: BTreeSet<String> = retiring
             .iter()
-            .flat_map(|pipe| &pipe.references)
-            .map(|reference| reference.model.clone())
+            .map(|model| model.model.clone())
             .collect();
-        let retires_by = affected
-            .iter()
-            .flat_map(|pipe| &pipe.references)
-            .filter_map(|reference| reference.lifecycle.retires_at)
-            .min();
         let surfaces: Vec<String> = affected
             .into_iter()
             .map(|pipe| pipe.pipe_name)
@@ -85,7 +108,7 @@ impl PostInstall {
             surfaces,
             changes.overwritten.clone(),
         )
-        .with_surface_models(announced.len(), retires_by);
+        .with_retiring(retiring);
         self.notify(&notice).await;
         if let (Some(pipe_store), Some(notifications)) = (&self.pipe_store, &self.notifications) {
             super::lifecycle_notices::run_lifecycle_notices(
