@@ -1410,6 +1410,8 @@ struct InboundPolicyRequest<'a> {
     resource: crate::surface_context::ResourceContext,
     /// The IDE Surface a dispatched request came through.
     front_door_id: Option<&'a str>,
+    /// That IDE Surface's source auth, whose credential header policies never see.
+    front_door_auth: Option<&'a crate::source_auth::SourceAuthConfig>,
 }
 
 /// The inbound policy gate every route of a surface that reaches its provider
@@ -1435,6 +1437,7 @@ async fn enforce_inbound_policy(
         caller_identity,
         resource,
         front_door_id,
+        front_door_auth,
     } = request;
     if !inbound_policy_applies(policy_mgr, resolved_pipe) {
         return Ok(());
@@ -1446,7 +1449,15 @@ async fn enforce_inbound_policy(
     let mut policy_input = crate::surface_context::PolicyInput::new(
         method,
         path,
-        crate::surface_context::filter_sensitive_headers(headers),
+        crate::surface_context::filter_sensitive_headers(
+            headers,
+            &[
+                resolved_pipe
+                    .source_auth
+                    .as_ref(),
+                front_door_auth,
+            ],
+        ),
         "inbound",
         None,
         None,
@@ -1634,6 +1645,7 @@ async fn enforce_passthrough_policy(
             caller_identity,
             resource,
             front_door_id: None,
+            front_door_auth: None,
         },
     )
     .await
@@ -2300,7 +2312,7 @@ async fn handle_chat_completions_inner(
                 let mut policy_input = crate::surface_context::PolicyInput::new(
                     "POST",
                     path,
-                    crate::surface_context::filter_sensitive_headers(&headers),
+                    crate::surface_context::filter_sensitive_headers(&headers, &[_pipe.source_auth.as_ref()]),
                     "inbound",
                     None,
                     None,
@@ -2546,7 +2558,15 @@ async fn handle_chat_completions_inner(
             let mut policy_input = crate::surface_context::PolicyInput::new(
                 "POST",
                 path,
-                crate::surface_context::filter_sensitive_headers(&headers),
+                crate::surface_context::filter_sensitive_headers(
+                    &headers,
+                    &[
+                        _pipe.source_auth.as_ref(),
+                        member_pipe
+                            .source_auth
+                            .as_ref(),
+                    ],
+                ),
                 "inbound",
                 None,
                 None,
@@ -2895,6 +2915,9 @@ async fn handle_chat_completions_inner(
                 front_door_id: front_door_attribution
                     .as_ref()
                     .map(|(id, _)| id.as_str()),
+                front_door_auth: front_door_auth
+                    .as_ref()
+                    .and_then(|(auth, _)| auth.as_ref()),
             },
         ))
         .await
@@ -6712,7 +6735,7 @@ async fn serve_ide_models(
         let mut policy_input = crate::surface_context::PolicyInput::new(
             "GET",
             "/v1/models",
-            crate::surface_context::filter_sensitive_headers(headers),
+            crate::surface_context::filter_sensitive_headers(headers, &[ide_pipe.source_auth.as_ref()]),
             "inbound",
             None,
             None,
@@ -6776,7 +6799,10 @@ async fn serve_ide_models(
             let mut policy_input = crate::surface_context::PolicyInput::new(
                 "GET",
                 "/v1/models",
-                crate::surface_context::filter_sensitive_headers(headers),
+                crate::surface_context::filter_sensitive_headers(
+                    headers,
+                    &[ide_pipe.source_auth.as_ref(), resolved.source_auth.as_ref()],
+                ),
                 "inbound",
                 None,
                 None,
