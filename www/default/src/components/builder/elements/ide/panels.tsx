@@ -197,6 +197,7 @@ function readIdeMemberNodes(allNodes: CanvasNode[] | undefined): CanvasNode[] {
 export const IdeCatalogPanel: React.FC<ConfigPanelProps> = ({
   config,
   updateField,
+  updateFields,
   allNodes,
   addNode,
   removeNode,
@@ -402,7 +403,13 @@ export const IdeCatalogPanel: React.FC<ConfigPanelProps> = ({
           id="ide-catalog-anthropic-passthrough"
           data-testid="ide-catalog-anthropic-passthrough-toggle"
           checked={config?.anthropic_passthrough === true}
-          onChange={e => updateField('anthropic_passthrough', e.target.checked)}
+          onChange={e =>
+            updateFields(
+              e.target.checked
+                ? { anthropic_passthrough: true }
+                : { anthropic_passthrough: false, forward_caller_credential: false }
+            )
+          }
         />
         <label className="form-check-label" htmlFor="ide-catalog-anthropic-passthrough">
           Anthropic pass-through
@@ -413,7 +420,7 @@ export const IdeCatalogPanel: React.FC<ConfigPanelProps> = ({
         unchanged, for Anthropic-native clients such as Claude Code. Every member must then be an
         Anthropic LLM Surface that takes pass-through: one that runs Prompt Guard, a Judge, Jury or
         Decider, an Expert Witness, the response cache or server tools, overrides request
-        parameters, or forwards the caller&apos;s sign-in token cannot.
+        parameters, or has identity pass-through on cannot.
       </p>
       <div className="form-check form-switch mb-1 ms-3">
         <input
@@ -434,8 +441,9 @@ export const IdeCatalogPanel: React.FC<ConfigPanelProps> = ({
       </div>
       <p className="text-muted small mb-0 ms-3">
         Send the caller&apos;s <code>x-api-key</code> or <code>Authorization</code> upstream in
-        place of the LLM Surface&apos;s stored key. Needs Caller Context on another header, such as
-        mTLS or an API key in its own header.
+        place of the LLM Surface&apos;s stored key, so the provider bills each caller and Member and
+        Team budgets do not apply. Needs Caller Context that reads neither header, such as mTLS or
+        an API key in its own header.
       </p>
     </div>
   );

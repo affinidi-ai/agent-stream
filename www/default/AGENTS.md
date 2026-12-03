@@ -218,7 +218,8 @@ Anthropic LLM Surface that takes it.
 Below it, **Use each caller's own Anthropic credential**
 (`ide-catalog-forward-caller-credential-toggle`, node field `forward_caller_credential`) is
 disabled until pass-through is on and is saved only with it, as
-`anthropic_passthrough.forward_caller_credential: true`.
+`anthropic_passthrough.forward_caller_credential: true`; turning pass-through off clears it
+(one `updateFields` call).
 
 ### Caller Context
 
