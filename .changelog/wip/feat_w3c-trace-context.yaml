@@ -352,3 +352,18 @@ changes:
         APIs and dashboard until it is upgraded again. Migration: readers of the audit APIs
         and of an embedded audit record read the time from `occurred_at` instead of
         `timestamp`.
+    - timestamp: '2026-12-03T17:00:00.000Z'
+      title: Refuse Kafka stream settings that earlier releases ignored
+      description: >-
+        A Kafka stream's configuration is now read strictly, so a stream saved with an earlier
+        release can stop delivering after the upgrade: each delivery fails once, without a
+        retry, and saving the stream is refused with `400`. A key whose name contains `ssl`,
+        `tls`, `verif`, `insecure` or `certificate` was ignored and is now refused, since Kafka
+        TLS always verifies. `security_protocol` and `sasl_mechanism` were ignored and are now
+        read: a value outside the listed ones is refused, and a listed one changes how the
+        stream connects. An `auth_type = "sasl"` stream with a `sasl_username` and no
+        password connected without one and is now refused. A `sasl_password` that is only a
+        `${VARIABLE}` reference is refused when the stream is saved. Migration: before
+        upgrading, remove the TLS and certificate keys from each Kafka stream, set
+        `security_protocol` and `sasl_mechanism` to what its brokers need, or remove them, and
+        store its SASL password in Secrets and name it with `sasl_password_secret_id`.
