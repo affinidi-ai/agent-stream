@@ -38,8 +38,8 @@ pub use evaluator::periodic_drift_evaluator;
 pub use record::{DriftSignals, record_interaction};
 pub use retention::{DriftRetention, periodic_retention_sweep};
 pub use run::{
-    DriftRun, DriftRunStore, RunTrigger, all_running_views, cancel_run, global_drift_run_store, register_run,
-    running_run_view, running_runs_for_surface, set_global_drift_run_store,
+    DriftRun, DriftRunStore, RunStatus, RunTrigger, all_running_views, cancel_run, global_drift_run_store,
+    register_run, running_run_view, running_runs_for_surface, set_global_drift_run_store,
 };
 pub use runner::{EvalTask, resolve_run_cost_ceiling, run_eval_task};
 pub use scheduler::periodic_eval_scheduler;

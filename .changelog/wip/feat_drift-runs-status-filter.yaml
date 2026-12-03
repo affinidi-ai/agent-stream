@@ -1,0 +1,18 @@
+branch: feat/drift-runs-status-filter
+changes:
+  added:
+    - timestamp: '2026-12-01T00:00:00.000Z'
+      title: Filter the drift run list by status
+      description: >-
+        GET /v1/drift/runs takes a comma-separated status filter, such as
+        status=pending,running, and refuses an unknown status with 400. Listing only
+        the runs in flight no longer reads the stored run history, with every
+        replayed prompt and answer, so a client checking for a run in progress gets
+        one small answer whatever the Surface's history length. Across all Surfaces
+        the filter applies before limit, so a long run in flight is not pushed out
+        by newer finished runs.
+  changed: []
+  fixed: []
+  removed: []
+  security: []
+  breaking: []
