@@ -131,7 +131,7 @@ async fn user_is_notified_of_install(
     version: String,
 ) {
     let notification = wait_for_model_list_notification(world, &username, &version, "installed").await;
-    assert_eq!(notification["status"], "new", "the notification should be unread: {notification}");
+    assert_eq!(notification["status"], "new", "the notification should be unread");
     let profile = latest_client(world, &username)
         .get_admin_json("/v1/profile")
         .await;

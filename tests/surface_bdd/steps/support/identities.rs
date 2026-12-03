@@ -44,7 +44,7 @@ pub(crate) fn latest_client(
         .human_clients
         .get(username)
         .and_then(|clients| clients.last())
-        .unwrap_or_else(|| panic!("human user {username:?} should have an authenticated client"))
+        .expect("the user should have an authenticated client")
         .clone()
 }
 
