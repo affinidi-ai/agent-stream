@@ -287,6 +287,13 @@ changes:
         uses it in its log lines and its execution record.
   removed: []
   security:
+    - timestamp: '2026-12-03T17:00:00.000Z'
+      title: Stop logging the start of the session token on a SAML auth check
+      description: >-
+        In Agent Stream 1.0.2 and earlier, `GET /auth/check` in SAML mode logged the first
+        eight characters of the caller's session token at debug level, and again at warn level
+        when the session was not valid. Fixed in the next release: the auth check's own log
+        lines carry no part of the token.
     - timestamp: '2026-11-29T14:00:00.000Z'
       title: Stop exporting model endpoints with the keys they carry
       description: >-

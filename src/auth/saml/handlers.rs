@@ -250,13 +250,7 @@ pub async fn saml_check_auth(
         return StatusCode::UNAUTHORIZED.into_response();
     };
 
-    tracing::debug!(
-        "Auth check: Validating session token {}...",
-        session_token
-            .chars()
-            .take(8)
-            .collect::<String>()
-    );
+    tracing::debug!("Auth check: Validating session token");
 
     // Validate session
     match session_manager
@@ -286,13 +280,7 @@ pub async fn saml_check_auth(
             .into_response()
         }
         None => {
-            tracing::warn!(
-                "Auth check: Session validation failed for token {}...",
-                session_token
-                    .chars()
-                    .take(8)
-                    .collect::<String>()
-            );
+            tracing::warn!("Auth check: Session validation failed");
             StatusCode::UNAUTHORIZED.into_response()
         }
     }
@@ -442,6 +430,37 @@ mod tests {
                 .validate_session(&token)
                 .await
                 .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn an_auth_check_handler_logs_no_part_of_the_session_token() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            "Bearer tOkEnPrEfIx-unknown-session"
+                .parse()
+                .unwrap(),
+        );
+
+        let (logs, response) = crate::observability::log_capture::capture_logs(saml_check_auth(
+            headers,
+            axum::Extension(Arc::new(SessionManager::new())),
+            axum::Extension(Arc::new(crate::terms::TermsManager::disabled())),
+        ))
+        .await;
+
+        let handler_logs: Vec<&str> = logs
+            .lines()
+            .filter(|line| line.contains("auth::saml::handlers"))
+            .collect();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(handler_logs.len(), 2, "the check and its failure are still logged: {logs}");
+        assert!(
+            handler_logs
+                .iter()
+                .all(|line| !line.contains("tOkEnPrE")),
+            "a session token prefix reached the logs: {logs}"
         );
     }
 
