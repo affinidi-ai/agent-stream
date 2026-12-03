@@ -48,15 +48,21 @@ pub(crate) fn latest_client(
         .clone()
 }
 
+/// The limits a scenario sets on a Member it creates; each is unset by default.
+#[derive(Default)]
+pub(crate) struct MemberLimits {
+    pub(crate) requests_per_minute: Option<u32>,
+    pub(crate) monthly_token_cap: Option<u64>,
+    pub(crate) monthly_budget_usd: Option<f64>,
+    pub(crate) allowed_models: Option<Vec<String>>,
+}
+
 pub(crate) async fn create_member(
     world: &mut SurfaceWorld,
     member_name: &str,
     header: &str,
     identifier: &str,
-    requests_per_minute: Option<u32>,
-    monthly_token_cap: Option<u64>,
-    monthly_budget_usd: Option<f64>,
-    allowed_models: Option<&[&str]>,
+    limits: MemberLimits,
 ) {
     let response = world
         .admin_client()
@@ -66,10 +72,10 @@ pub(crate) async fn create_member(
             "status": "enabled",
             "test_fixture": true,
             "identifiers": [{ "kind": "email", "email": identifier }],
-            "monthly_token_cap": monthly_token_cap,
-            "monthly_budget_usd": monthly_budget_usd,
-            "requests_per_minute": requests_per_minute,
-            "allowed_models": allowed_models
+            "monthly_token_cap": limits.monthly_token_cap,
+            "monthly_budget_usd": limits.monthly_budget_usd,
+            "requests_per_minute": limits.requests_per_minute,
+            "allowed_models": limits.allowed_models
         }))
         .await;
     assert_eq!(response.status, 200, "expected member creation to succeed, got {}: {}", response.status, response.text);
