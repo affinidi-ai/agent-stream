@@ -4,6 +4,7 @@ import { useApp } from '../context/AppContext';
 import { WS_NONE, WS_DASHBOARD } from '../utils/wsSubscriptions';
 import { topAndTail, formatDateTime, formatDuration } from '../utils/stringUtils';
 import { useFabricResolver } from '../utils/useFabricResolver';
+import { withoutIdeSurfaces } from '../utils/ideSurfaceStats';
 import { apiClient } from '../api';
 import { AppButton } from '../components/shared/AppButton';
 import { EmptyState } from '../components/shared/EmptyState';
@@ -56,6 +57,11 @@ const TasksPage: React.FC = () => {
     }
     return { pipeById: byId, pipeByName: byName };
   }, [pipeSurfaces]);
+
+  const ideSurfaceIds = useMemo(
+    () => new Set(pipeSurfaces.filter(p => p.kind === 'ide').map(p => p.id)),
+    [pipeSurfaces]
+  );
 
   const resolvePipe = useCallback(
     (task: any): PipeSurface | undefined => {
@@ -139,6 +145,9 @@ const TasksPage: React.FC = () => {
 
   // Pipe metrics from the standard metrics endpoint
   const pipeStats = stats?.metrics?.pipe_stats || [];
+  // The totals leave out IDE Surfaces: their stats repeat calls their member LLM
+  // Surfaces already hold.
+  const countedPipeStats = withoutIdeSurfaces(pipeStats, ideSurfaceIds);
 
   // Resolve fabric:// task targets to "<gatewayName> / <surfaceName>".
   const fabricSeedUrls = useMemo(() => {
@@ -1061,7 +1070,9 @@ const TasksPage: React.FC = () => {
                           Total Requests
                         </div>
                         <div className="h5 mb-0 font-weight-bold text-gray-800">
-                          {pipeStats.reduce((sum, p) => sum + p.total_requests, 0).toLocaleString()}
+                          {countedPipeStats
+                            .reduce((sum, p) => sum + p.total_requests, 0)
+                            .toLocaleString()}
                         </div>
                       </div>
                       <div className="col-auto">
@@ -1082,7 +1093,7 @@ const TasksPage: React.FC = () => {
                         </div>
                         <div className="h5 mb-0 font-weight-bold text-gray-800">
                           {(() => {
-                            const total = pipeStats.reduce(
+                            const total = countedPipeStats.reduce(
                               (sum, p) => sum + p.total_input_tokens + p.total_output_tokens,
                               0
                             );
@@ -1109,7 +1120,7 @@ const TasksPage: React.FC = () => {
                           Total Cost
                         </div>
                         <div className="h5 mb-0 font-weight-bold text-gray-800">
-                          ${pipeStats.reduce((sum, p) => sum + p.total_cost, 0).toFixed(4)}
+                          ${countedPipeStats.reduce((sum, p) => sum + p.total_cost, 0).toFixed(4)}
                         </div>
                       </div>
                       <div className="col-auto">

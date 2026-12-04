@@ -42,6 +42,7 @@ import {
 } from '../components/usage/usageSeries';
 import { CHART_PALETTE, UI_COLORS } from '../utils/uiPalette';
 import { formatBytes } from '../utils/stringUtils';
+import { useIdeSurfaceIds, withoutIdeSurfaces } from '../utils/ideSurfaceStats';
 
 // Register Chart.js components
 ChartJS.register(
@@ -72,6 +73,7 @@ const Dashboard: React.FC = () => {
 
   // Get the currently active stats (global or filtered)
   const stats = getCurrentStats();
+  const ideSurfaceIds = useIdeSurfaceIds();
 
   // Mark as loaded once we have stats
   if (stats && !hasLoadedOnce.current) {
@@ -771,8 +773,9 @@ const Dashboard: React.FC = () => {
 
   // stats is already declared at the top of the component
   const pipeStats = stats?.metrics?.pipe_stats ?? [];
-  // Response-cache effectiveness summed across every surface.
-  const cacheTotals = (pipeStats as any[]).reduce(
+  // Response-cache effectiveness summed across every surface. IDE Surfaces are
+  // left out: their stats repeat calls their member LLM Surfaces already hold.
+  const cacheTotals = withoutIdeSurfaces(pipeStats as any[], ideSurfaceIds).reduce(
     (acc, p) => ({
       hits: acc.hits + (p.cache_hits ?? 0),
       savedCost: acc.savedCost + (p.cache_saved_cost ?? 0),

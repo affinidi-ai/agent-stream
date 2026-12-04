@@ -1,10 +1,10 @@
 import React from 'react';
-import { formatUsd } from './usageSeries';
+import { BILLED_SPEND_HINT, formatUsd } from './usageSeries';
 
 export type CapKind = 'usd' | 'tokens';
 
 interface CapUsageBarProps {
-  /** Amount consumed this month (USD spend or tokens). */
+  /** Amount consumed this month: billed USD spend, or tokens. */
   used: number;
   /** The monthly cap. `null`/`undefined`/`0` means no limit. */
   cap?: number | null;
@@ -24,17 +24,22 @@ const fmt = (value: number, kind: CapKind): string =>
 
 /** A progress-bar view of "how much of a monthly cap has been used". With no cap
  * it just shows the consumed amount; with a cap it draws a coloured bar that
- * turns amber past 75% and red past 90%. */
+ * turns amber past 75% and red past 90%. A USD bar labels its figure as billed,
+ * since budgets count only spend on platform keys. */
 const CapUsageBar: React.FC<CapUsageBarProps> = ({ used, cap, kind, compact = false }) => {
   const hasCap = cap !== null && cap !== undefined && cap > 0;
+  const isUsd = kind === 'usd';
   const usedLabel = fmt(used, kind);
+  const usedCaption = isUsd ? `${usedLabel} billed` : usedLabel;
+  const hint = isUsd ? BILLED_SPEND_HINT : undefined;
   const cls = `cap-usage${compact ? ' cap-usage--compact' : ''}`;
 
   if (!hasCap) {
     return (
       <div className={cls}>
-        <span className="cap-usage__caption">
-          <strong>{usedLabel}</strong> <span className="text-muted">· no limit</span>
+        <span className="cap-usage__caption" title={hint}>
+          <strong>{usedLabel}</strong>{' '}
+          <span className="text-muted">{isUsd ? 'billed · no limit' : '· no limit'}</span>
         </span>
       </div>
     );
@@ -44,7 +49,7 @@ const CapUsageBar: React.FC<CapUsageBarProps> = ({ used, cap, kind, compact = fa
   const rawPct = (used / capNum) * 100;
   const pct = Math.max(0, Math.min(rawPct, 100));
   const state = rawPct >= 90 ? 'danger' : rawPct >= 75 ? 'warning' : 'success';
-  const title = `${usedLabel} of ${fmt(capNum, kind)} (${rawPct.toFixed(1)}%)`;
+  const title = `${usedCaption} of ${fmt(capNum, kind)} (${rawPct.toFixed(1)}%)`;
 
   return (
     <div className={cls}>
@@ -62,8 +67,8 @@ const CapUsageBar: React.FC<CapUsageBarProps> = ({ used, cap, kind, compact = fa
           style={{ width: `${pct}%` }}
         />
       </div>
-      <span className="cap-usage__caption text-muted">
-        {usedLabel} / {fmt(capNum, kind)}{' '}
+      <span className="cap-usage__caption text-muted" title={hint}>
+        {usedCaption} / {fmt(capNum, kind)}{' '}
         <span className="cap-usage__pct">({Math.round(rawPct)}%)</span>
       </span>
     </div>

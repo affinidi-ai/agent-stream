@@ -590,6 +590,8 @@ export function sumWindow(series: SeriesResponse | undefined): WindowTotals {
   return totals;
 }
 
+export const BILLED_SPEND_HINT = 'Billed spend on platform keys, which the budget counts';
+
 /** Format a USD amount, keeping sub-cent LLM spend visible instead of rounding
  * it to `$0.00`. */
 export function formatUsd(amount: number): string {

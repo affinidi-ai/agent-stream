@@ -2,14 +2,6 @@ branch: fix/dispatched-usage-counted-once
 changes:
   added: []
   changed:
-    - timestamp: '2026-12-02T05:39:32.000Z'
-      title: Draw budget bars from billed cost and show billed spend on Usage tabs
-      description: >-
-        Member and Team budgets count only billed cost, but the budget bars on the Teams
-        and Members lists and a Team's Caps & Limits tab drew catalog cost, so calls on a
-        caller's own key filled a budget they never count against. The bars now draw
-        billed cost, and a Team's or Member's Usage tab shows the billed amount under
-        Spend and in a Billed column.
     - timestamp: '2026-12-02T06:40:00.000Z'
       title: Log the token split behind each dispatched call's cost
       description: >-
@@ -32,9 +24,19 @@ changes:
         added the IDE Surface's row to its members' rows. The IDE Surface's copy now counts
         only in its own figures, so it still shows its traffic while every total counts the
         call once. Usage recorded before upgrading keeps the double count, in earlier
-        Dashboard totals and spend reports and in this month's Team and Member budget bars.
+        Dashboard totals and spend reports and in this month's budget bars on the Teams and
+        Members lists.
         Alert thresholds set against the doubled connection counts may need lowering.
         Enforced budgets were never affected.
+    - timestamp: '2026-12-02T05:39:32.000Z'
+      title: Draw budget bars from billed cost and show billed spend on Usage tabs
+      description: >-
+        Member and Team budgets count only billed cost, but the budget bars on the Teams
+        and Members lists and a Team's Caps & Limits tab drew catalog cost, so calls on a
+        caller's own key filled a budget they never count against. The bars now draw
+        billed cost and say so, a Team's Caps & Limits tab shows the figure its budget is
+        enforced on, and a Team's or Member's Usage tab shows the billed amount under
+        Spend and in a Billed column.
     - timestamp: '2026-12-04T10:48:04.000Z'
       title: Record a refused call that already incurred spend as one failed call
       description: >-
@@ -49,6 +51,12 @@ changes:
         were recorded on the member LLM Surface only, so the IDE Surface that dispatched
         them showed less traffic and cost than its members. Both now appear in the IDE
         Surface's own Monitoring and activity log, without adding to any total.
+    - timestamp: '2026-12-04T10:48:04.000Z'
+      title: Leave IDE Surfaces out of the Tasks page's request, token and cost totals
+      description: >-
+        The Tasks page's totals added every Surface's stats, so a call an IDE Surface
+        dispatched counted twice. They, and the Dashboard's response-cache totals, now
+        leave out IDE Surfaces, whose stats repeat their members' calls.
   removed: []
   security: []
   breaking: []

@@ -199,7 +199,10 @@ against the Member's budget period and each Team's calendar month
 every token on any key.
 
 The dashboard's budget bars (the Teams and Members lists, and the Caps & Limits tabs)
-draw billed cost against the budget. A Team's or Member's Usage tab shows both:
+draw billed cost against the budget. The Caps & Limits tabs show the enforced figure
+for the budget period. The lists show billed usage for the calendar month, so a Member
+with an anchored budget period can show a different figure there than on their Caps &
+Limits tab. A Team's or Member's Usage tab shows both:
 **Spend** is catalog cost, whoever's key served the call, and **Billed** is the part
 the budget counts. A call on the caller's own key, such as a developer's own Anthropic
 sign-in forwarded by an IDE Surface, adds to Spend but not to Billed.

@@ -442,7 +442,7 @@ Retirement notices come from `GET /v1/pipes-model-lifecycle` through
   `pipe-decider`, `pipe-candidate-<i>`, `pipe-prompt-guard-request`, or `__surface__` for
   the cache embedder). The page switches to that Variant first, then opens the node's
   full-page editor. The dashboard
-has no rollback button.
+  has no rollback button.
 
 ## Monitoring pages
 
@@ -453,11 +453,18 @@ has no rollback button.
   rows it could not read.
 - **Usage and budget figures** (`src/components/usage/`): `SeriesPoint.cost` is catalog
   spend and `SeriesPoint.billed_cost` the part billed to the account; `sumWindow` returns
-  both (`WindowTotals.cost`, `WindowTotals.billed`). Budget bars (`CapUsageBar` with
-  `kind="usd"` on the Teams and Members lists and the Team Caps & Limits tab) draw
-  `billed`, because Member and Team budgets count billed cost only. `UsageSummary` shows
-  Spend with the billed amount beneath it (`usage-summary-billed`) and a Billed column per
-  row.
+  both (`WindowTotals.cost`, `WindowTotals.billed`). Member and Team budgets count billed
+  cost only, so a USD `CapUsageBar` captions its figure "billed" with the
+  `BILLED_SPEND_HINT` tooltip. The Team and Member Caps & Limits tabs draw their bars from
+  the enforcement figures in `/teams/{id}/usage` and `/members/{id}/usage` (billed cost
+  over the budget period; the Team tab falls back to billed telemetry without a report).
+  The Teams and Members lists draw billed telemetry for the calendar month, so a Member
+  with an anchored budget period can show a different figure there. `UsageSummary` shows
+  Spend (`usage-summary-spend`) with the billed amount beneath it (`usage-summary-billed`,
+  same tooltip) and a Billed column per row. Client totals summed over `pipe_stats` (the
+  Dashboard cache hit rate, the Tasks page totals) leave out IDE Surfaces through
+  `withoutIdeSurfaces` (`utils/ideSurfaceStats.ts`), since their stats repeat calls their
+  member LLM Surfaces hold; per-Surface rows and charts keep them.
 - **Governance Records** (`src/pages/GovernanceRecordsPage/`, route `/governance`, sidebar
   under Monitoring, gated by `governance.view`): pick a recorded Surface by name, scan its
   signed records (cards show Surface name, description, id, and interaction time), inspect
