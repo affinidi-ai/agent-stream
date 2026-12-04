@@ -32,7 +32,9 @@ A Variant can override the upstream (`pipe_type`), `override_policy`, `prompt_gu
 `request_timeout_seconds`, `realtime`, `audio_input`, `image_input`, and
 `document_ingestion`. With `complete: false` (sparse) an unset field keeps the base value;
 with `complete: true` the Variant is a full snapshot and an unset field clears the base
-value. Routing settings (`routing_rules`, `routing_enabled`, `canary`) and resilience
+value. The dashboard saves every Variant as a complete snapshot that carries the
+Surface's own `source_auth`, so a Variant saved there always requires the same caller
+authentication as its Surface. Routing settings (`routing_rules`, `routing_enabled`, `canary`) and resilience
 pools (`failover`, `load_balancing`) live on the base only.
 
 `resolve_variant` materialises the chosen Variant into a complete configuration before

@@ -37,4 +37,16 @@ changes:
         requires one of the Surface's managed API keys. IDE Surfaces were not affected. Any
         LLM Surface created this way and not saved since should be opened and saved, or its
         source_auth checked in the Config view.
+    - timestamp: '2026-12-04T10:20:00.000Z'
+      title: Require a Surface's caller authentication on Variants saved from the dashboard
+      description: >-
+        Affects 1.0.2 and earlier, fixed in the next release. The dashboard saved each
+        Variant as a complete snapshot without source_auth, and the appliance reads a
+        complete Variant's caller authentication from the Variant alone, so a request to a
+        Variant's $alias, or to the plain route when that Variant was the default, was
+        served without a credential whatever the Surface's Caller Context required. The
+        dashboard now copies the Surface's source_auth into every Variant it saves. Any LLM
+        Surface with caller authentication and a Variant saved from an earlier dashboard
+        should be edited and saved again, then each Variant's source_auth checked in the
+        Config view.
   breaking: []

@@ -1047,6 +1047,24 @@ export interface BuildPipePayloadArgs {
 }
 
 /**
+ * Caller authentication belongs to the Surface, not a Variant, but the backend
+ * resolves a `complete` Variant's `source_auth` from its overrides alone, so an
+ * omitted value would serve that Variant unauthenticated. Every Variant
+ * therefore carries the base Surface's `source_auth`.
+ */
+function withBaseSourceAuth(variants: unknown[], sourceAuth: unknown): unknown[] {
+  return variants.map(variant => {
+    const v = variant as { overrides?: Record<string, unknown> };
+    if (!v.overrides) return variant;
+    const { source_auth: _dropped, ...overrides } = v.overrides;
+    return {
+      ...v,
+      overrides: sourceAuth ? { ...overrides, source_auth: sourceAuth } : overrides,
+    };
+  });
+}
+
+/**
  * Build the wire `pipe_type` (LLM upstream) from the flat upstream
  * fields. Shared by the base pipe and each variant override so both
  * produce an identical shape; a variant simply supplies the base fields
@@ -1215,7 +1233,7 @@ export function buildPipePayload(args: BuildPipePayloadArgs): Record<string, any
     llmProviders
   );
 
-  const variantsWire = variantsSlice?.variants ?? [];
+  const variantsWire = withBaseSourceAuth(variantsSlice?.variants ?? [], source_auth);
 
   return {
     id,

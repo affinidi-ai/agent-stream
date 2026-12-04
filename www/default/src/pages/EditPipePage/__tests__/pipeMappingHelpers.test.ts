@@ -1145,6 +1145,49 @@ describe('source_auth round-trip', () => {
     });
   });
 
+  it('every saved Variant carries the base Surface caller authentication', () => {
+    const payload = buildPipePayload({
+      formData: managedKeysForm,
+      integrations: [],
+      llmProviders: [],
+      isNew: false,
+      pipeId: 'existing-surface',
+      variantsSlice: {
+        variants: [
+          { id: 'v1', alias: 'fast', overrides: { complete: true } },
+          { id: 'v2', alias: 'slow', overrides: { complete: true, source_auth: { type: 'none' } } },
+        ],
+        defaultVariantId: 'v1',
+        baseSnapshot: managedKeysForm,
+      },
+    });
+    const variants = payload.variants as Array<{ overrides: { source_auth?: unknown } }>;
+    expect(variants).toHaveLength(2);
+    for (const v of variants) {
+      expect(v.overrides.source_auth).toEqual(payload.source_auth);
+    }
+    expect(payload.source_auth).toMatchObject({ agent_id: 'existing-surface' });
+  });
+
+  it('a Variant carries no source_auth when the base Surface has none', () => {
+    const payload = buildPipePayload({
+      formData: EMPTY_PIPE_FORM,
+      integrations: [],
+      llmProviders: [],
+      isNew: false,
+      pipeId: 'existing-surface',
+      variantsSlice: {
+        variants: [{ id: 'v1', alias: 'fast', overrides: { complete: true, source_auth: {} } }],
+        defaultVariantId: null,
+        baseSnapshot: EMPTY_PIPE_FORM,
+      },
+    });
+    const variants = payload.variants as Array<{ overrides: Record<string, unknown> }>;
+    expect(payload.source_auth).toBeUndefined();
+    expect(variants[0].overrides).not.toHaveProperty('source_auth');
+    expect(variants[0].overrides.complete).toBe(true);
+  });
+
   it('a new Surface with an incomplete JWT Caller Context writes no source_auth', () => {
     const payload = buildPipePayload({
       formData: {
