@@ -1240,6 +1240,8 @@ pub async fn run_axum_proxy(
     // + connection pool instead of 7 separate ones — saves ~200-400 MB RSS).
     crate::gateways::did_cache::init_shared_resolver().await?;
 
+    crate::integrations::limit_in_flight_deliveries(bootstrap_config.max_in_flight_integration_deliveries);
+
     // Get metrics retention minutes from settings (overrides config value if present)
     let metrics_retention_minutes = settings_store.get_metrics_retention_minutes();
 
@@ -3721,11 +3723,36 @@ pub async fn run_axum_proxy(
                     .llm_catalog
                     .as_ref()
                     .is_some_and(|c| c.allow_insecure_source);
+                if let Some(ref notif_store) = notification_store
+                    && crate::llm_catalog::spawn_update_check(
+                        catalog.clone(),
+                        catalog_refresh_url.clone(),
+                        allow_insecure_source,
+                        notif_store.clone(),
+                        pipe_store.clone(),
+                        &vault_rbac_guard,
+                    )
+                {
+                    info!("✓ Model list update check and automatic install started");
+                }
+                if let (Some(notif_store), Some(pipes)) = (&notification_store, &pipe_store) {
+                    crate::llm_catalog::spawn_lifecycle_notices(
+                        catalog.clone(),
+                        pipes.clone(),
+                        notif_store.clone(),
+                        vault_rbac_guard
+                            .storage
+                            .clone(),
+                    );
+                    info!("✓ Model lifecycle notices started");
+                }
                 router = router.merge(crate::llm_catalog::router::create_llm_providers_router(
                     catalog.clone(),
                     catalog_refresh_url,
                     allow_insecure_source,
                     vault_rbac_guard.clone(),
+                    notification_store.clone(),
+                    pipe_store.clone(),
                 ));
             }
 

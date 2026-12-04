@@ -45,6 +45,20 @@ async fn response_reports_token_usage(
     );
 }
 
+#[then(expr = "the response reports the caller's trace id without hyphens")]
+async fn response_reports_the_callers_trace_id_without_hyphens(world: &mut SurfaceWorld) {
+    let response = caller_response(world);
+    let trace_id = &caller_trace(world).trace_id;
+    assert_eq!(
+        response
+            .headers
+            .get("x-agent-stream-trace-id"),
+        Some(trace_id),
+        "expected the response to report trace id {trace_id:?}, got headers {:?}",
+        response.headers
+    );
+}
+
 #[then(expr = "the response reports a cost of {float} dollars")]
 async fn response_reports_cost(
     world: &mut SurfaceWorld,
@@ -103,6 +117,28 @@ async fn team_accounting_reports_total_tokens(
 ) {
     let report = team_usage_report(world, &team_name).await;
     assert_eq!(report["total_tokens"], expected_tokens, "expected team token accounting, got {report}");
+}
+
+#[then(expr = "the spend report attributes {int} tokens to team {string}")]
+async fn spend_report_attributes_tokens_to_team(
+    world: &mut SurfaceWorld,
+    expected_tokens: u64,
+    team_name: String,
+) {
+    let mut tokens = spend_report_team_tokens(world, &team_name).await;
+    for _ in 0..30 {
+        if tokens >= expected_tokens {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        tokens = spend_report_team_tokens(world, &team_name).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let settled = spend_report_team_tokens(world, &team_name).await;
+    assert_eq!(
+        settled, expected_tokens,
+        "expected the spend report to attribute {expected_tokens} tokens to team {team_name:?}"
+    );
 }
 
 #[then(expr = "member {string} accounting reports {int} total tokens for team {string}")]
@@ -188,6 +224,30 @@ async fn pipe_stats(
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     panic!("telemetry for LLM Surface {surface_name:?} did not become available");
+}
+
+async fn spend_report_team_tokens(
+    world: &SurfaceWorld,
+    team_name: &str,
+) -> u64 {
+    let team_id = world
+        .team_ids
+        .get(team_name)
+        .unwrap_or_else(|| panic!("team {team_name:?} should have an id"));
+    let now = chrono::Utc::now().timestamp();
+    let response = world
+        .admin_client()
+        .get_admin_json(&format!("/v1/spend-report?from={}&to={}&scope=team", now - 3600, now + 3600))
+        .await;
+    assert_eq!(response.status, 200, "expected the spend report to succeed: {}", response.text);
+    response.body["rows"]
+        .as_array()
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| row["id"] == *team_id)
+        })
+        .and_then(|row| row["tokens"].as_u64())
+        .unwrap_or(0)
 }
 
 async fn team_usage_report(

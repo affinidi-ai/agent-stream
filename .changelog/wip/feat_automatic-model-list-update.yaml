@@ -1,0 +1,263 @@
+branch: feat/automatic-model-list-update
+changes:
+  added:
+    - timestamp: '2026-11-19T22:00:00.000Z'
+      title: Count catalog refreshes by result and reset the accepted sequence
+      description: >-
+        agent_stream_llm_catalog_refresh_total counts each built-in catalog refresh by result
+        (updated, unchanged, transport_failure, validation_failure, rollback_rejection, hash_mismatch,
+        storage_failure, conflict, retirement_guard), and agent_stream_llm_catalog_publication_sequence
+        reports the accepted publication. POST /api/v1/llm-providers/refresh/reset lowers the accepted
+        sequence, so an appliance pinned by a wrong or hostile publication accepts a new one without
+        editing llm_catalog_refresh.json by hand; every version_id already seen stays refused. Every
+        reset attempt, refused or not, is a security_audit event llm_catalog_sequence_reset with the
+        caller.
+    - timestamp: '2026-11-30T09:00:00.000Z'
+      title: ⭐ Install newer model lists automatically
+      description: >-
+        When llm_catalog.refresh_url is set, which Atlas-managed appliances do by default, the Active
+        instance checks the manifest a few minutes after startup and then daily, and installs a
+        publication newer than the accepted one, so appliances no longer wait for an install click;
+        a rollback holds until the next publication. A guard holds back a publication that retires a
+        model a Surface uses less than 14 days after the install, leaving llm.json unchanged; price
+        changes never hold one back, and POST /api/v1/llm-providers/refresh skips the guard. Every
+        approved user is notified of each install, and users who hold pipes.view are told which
+        Surfaces use a model it deprecates or retires; catalog editors alone are notified of a
+        held-back or failed install. Each install and guard refusal is a security_audit event
+        llm_catalog_auto_install, and checks are counted in agent_stream_llm_catalog_check_total and
+        agent_stream_llm_catalog_available_sequence. Keep local prices in a Surface's price or
+        cost_tracking override, and local providers in custom_llm.json. Publications are unsigned, so
+        the publication host is trusted; docs/PROVIDERS_AND_CREDENTIALS.md records this accepted risk
+        and the recovery.
+    - timestamp: '2026-12-01T17:05:00.000Z'
+      title: Mark models deprecated or retired and publish a model lifecycle policy
+      description: >-
+        Each catalog model can carry status (active, deprecated or retired), deprecated_at, retires_at
+        and replacement; a model without status is active, so older catalogs keep working. Deprecated
+        and retired models need retires_at, and replacement must name another active model of the same
+        provider. The rules run on provider create, update and custom save, and a refresh refuses a
+        publication that breaks them; a refresh keeps a stored deprecated or retired model the download
+        omits. docs/MODEL_LIFECYCLE.md sets out the states, the 30-day minimum notice, where notices
+        appear and what happens on retirement day.
+    - timestamp: '2026-12-01T21:00:00.000Z'
+      title: Show the installed model list and enable added providers on the Models page
+      description: >-
+        The Built-In card on the Models page shows the installed model list and how long ago the
+        appliance checked for a newer one; GET /api/v1/llm-providers/refresh now also answers
+        rollback_available, installed_version and last_checked_at. A provider that a model list install
+        added stays off until someone enables it; its page shows Enable provider and models, which
+        switches on the provider and each of its models.
+    - timestamp: '2026-12-01T12:05:00.000Z'
+      title: List the Surfaces that use each model and those on models being removed
+      description: >-
+        GET /v1/pipes-model-usage, with pipes.view, returns, grouped by tenant and model, every Surface
+        that uses a model as provider, IDE Catalog member, routing target, Prompt Guard, Judge, juror,
+        Decider, failover, load-balancing or cache embedder model, with the exact config location and
+        the Variant that sets it; ?model= returns one model. GET /v1/pipes-model-lifecycle lists the
+        Surfaces that use a deprecated or retired model, with each reference's lifecycle and a
+        config_url that opens the editor at that configuration (?model_ref=<JSON Pointer>). Both return
+        only the Surfaces the caller may list, and the usage scan also runs after each install.
+    - timestamp: '2026-12-01T19:00:00.000Z'
+      title: Flag models being removed in pickers, the Surfaces list and the editor
+      description: >-
+        Model pickers show "deprecated, retires on {date}" next to a deprecated model and no longer
+        offer a retired model for a new selection; a configuration that already uses one keeps showing
+        it, labelled retired. The LLM Surfaces list shows a warning strip naming the model and its
+        removal date, or counting several models with the earliest date, and marks each affected row
+        Needs attention. In the Surface editor, a node whose saved model is being removed gets a dashed
+        amber ring, the LLM node shows a popover with Open LLM, and the LLM panel says what to do for
+        the model picked. The dashboard never suggests or switches to a replacement, and the warnings
+        clear once a save leaves the Surface off the model.
+    - timestamp: '2026-12-01T17:00:00.000Z'
+      title: ⭐ Notify Surface owners and integrations before a model retires
+      description: >-
+        The Active instance checks daily, and after each catalog install, which Surfaces use a
+        deprecated or retired model, and gives the Surface owner and every administrator a notification
+        naming the Surface, model and retirement date and linking to the configuration, without
+        suggesting another model. Stages are deprecated, 30 days before, 7 days before and retirement
+        day; each is sent once per Surface and model, recorded in model_lifecycle_notices.json. A
+        deprecation that an install already reported sends no separate deprecated-stage notification.
+        Surfaces can map the same stages, as model.deprecated, model.retiring and model.retired, to
+        their integrations, with SURFACE_ID, SURFACE_NAME, MODEL, MODEL_LIFECYCLE_STAGE,
+        MODEL_RETIRES_AT, MODEL_REPLACEMENT, MODEL_CONFIG_URL and TENANT_ID; an appliance with its own
+        agent-stream.json adds them to the pipe category's event_types to make them selectable.
+    - timestamp: '2026-12-01T15:05:00.000Z'
+      title: ⭐ Refuse requests to retired models and warn about deprecated ones
+      description: >-
+        From a model's retires_at on, a request to a Surface that can dispatch to it is refused with
+        410 Gone and code model_retired once it passes source authentication and inbound policy, and
+        a realtime voice session is closed with the same code; the message asks for another model,
+        without suggesting one, and gives the config_url to change it, while the replacement field
+        still carries the catalog's replacement. A switched-off Prompt Guard, PII detector or external
+        guardrail, and a cache embedder while the cache is off or exact, never cause a refusal, nor
+        does a model named without a provider when another provider lists it as active. Agent Stream
+        never switches the model itself. Saving a Surface that uses a deprecated model
+        shows a warning in the dashboard, and requests to it log a daily warning on the Surface.
+  changed:
+    - timestamp: '2026-11-19T14:00:00.000Z'
+      title: Merge and verify built-in catalog refreshes, and answer 502 or 409
+      description: >-
+        A built-in catalog refresh now merges the published catalog instead of replacing llm.json. A
+        stored provider takes only models, endpoints, endpoint_parameters and description from the
+        download; its name, enabled flag, connection and API key settings and each model's enabled
+        switch stay as stored. Other changes an administrator made to models and prices of a built-in
+        provider are replaced; keep those in the custom catalog. A provider missing from the download
+        is kept, and one new in the download is added with each of its models disabled after its base
+        URL passes the public-address check. A refresh installs a catalog only when its size and
+        SHA-256 match the manifest and the publication is newer than the accepted one, not changed
+        under the same sequence, not reusing a version_id and not more than 1,000,000 past the accepted
+        sequence; version_id and version must be at most 128 characters without control characters.
+        The accepted publication is kept in llm_catalog_refresh.json, which only the appliance's user
+        can read; the same publication reports unchanged, and is installed again after a rollback or
+        when llm.json no longer matches. POST /api/v1/llm-providers/refresh answers 502 instead of 400
+        when the catalog source causes the refusal and 409 when the stored catalog does; errors no
+        longer include the manifest or catalog URL or a resolved address, and a storage failure on any
+        LLM provider route returns a fixed message and logs the file path.
+    - timestamp: '2026-12-01T10:15:00.000Z'
+      title: Keep models that discovery no longer lists and check catalogs stay additive
+      description: >-
+        tools/model_sync/refresh-catalog-data.js no longer accepts --prune; models discovery no longer
+        returns are kept and reported, and --lifecycle sets lifecycle fields instead.
+        publish-builtin-catalog.js checks lifecycle fields, writes a changelog of added, deprecated and
+        retired models with every manifest, and with --previous refuses a catalog that drops a provider
+        or model the last publication listed, a deprecation with less than 30 days' notice, or a model
+        retired without an earlier deprecation. Writing a manifest now needs --previous, or
+        --first-publication for the very first publication; the two cannot be combined. --version and
+        --version-id must be at most 128 characters without control characters, as appliances require.
+        Migration: add --previous with the last published catalog to the publish command.
+    - timestamp: '2026-12-03T10:00:00.000Z'
+      title: Say Surfaces keep working until a model retires in model notices
+      description: >-
+        The installed-list notification now says Surfaces on this appliance are unchanged and still working,
+        and that action is needed before each model's retirement date. It names the Surfaces using each
+        retiring model, earliest retirement first, for up to 5 Surfaces, and counts Surfaces for the
+        first 3 models above that. With no affected Surface it says no action is needed. The 30-day,
+        7-day and deprecated notices say the Surface still works until the retirement date, so a notice
+        no longer reads as if the install broke a Surface. No notice suggests a replacement model.
+  fixed:
+    - timestamp: '2026-12-03T12:00:00.000Z'
+      title: Send model lifecycle events to appliance-wide Surface integrations
+      description: >-
+        model.deprecated, model.retiring and model.retired now also reach mappings in
+        [surface_defaults] pipe_integrations, as every other Surface event does. Each stage is
+        recorded before its event fires, so a failed write no longer fires the event again, and a run
+        after a partial failure skips users who already hold that stage's notification.
+    - timestamp: '2026-12-03T12:05:00.000Z'
+      title: Refuse publishing a retirement before its announced date
+      description: >-
+        publish-builtin-catalog.js with --previous now refuses a model that was deprecated in the
+        previous publication and is published as retired before the retires_at that publication
+        announced, so the 30-day notice cannot be cut short.
+    - timestamp: '2026-12-03T14:00:00.000Z'
+      title: Refuse a retired model named in a chat or Sandbox request body
+      description: >-
+        The 410 model_retired check now also covers the model a chat or Sandbox request names in its body when
+        the Surface's provider runs the requested model and the model override policy is not
+        gateway_wins. Before, a request could name a retired catalog model on a Surface configured
+        with an active one and be forwarded upstream.
+    - timestamp: '2026-12-03T14:05:00.000Z'
+      title: Keep deprecation notices for models an install notice does not name
+      description: >-
+        When more than 5 Surfaces are affected, the installed notice names only the first 3 retiring
+        models. The other models now still get their own deprecated-stage notice and
+        model.deprecated event instead of being treated as announced.
+    - timestamp: '2026-12-03T14:10:00.000Z'
+      title: Apply the 30-day notice rule to the first catalog publication
+      description: >-
+        publish-builtin-catalog.js with --first-publication now checks the catalog as if every model
+        was previously active, so the first publication cannot list a retired model or a deprecation
+        with less than 30 days' notice.
+    - timestamp: '2026-12-03T12:10:00.000Z'
+      title: Hide models past their retirement date in model pickers
+      description: >-
+        The dashboard now treats a model as retired from its retires_at on, even while its status is
+        still deprecated, as the backend does. Pickers no longer offer it for a new selection and label
+        it retired; a configuration that already uses it keeps showing it.
+    - timestamp: '2026-12-03T12:15:00.000Z'
+      title: Check the same models on Surface save and on retired-model refusal
+      description: >-
+        Saving a Surface and the 410 model_retired check now share one list of the models a Surface can
+        dispatch to. Saving now refuses a disabled model on a switched-on Prompt Guard PII detector or
+        external guardrail and on the cache embedder in semantic mode, and stops checking switched-off
+        Judge and routing targets differently from the request path.
+    - timestamp: '2026-12-01T21:10:00.000Z'
+      title: Stop logging every stored notification when one user's list is read
+      description: >-
+        Reading a user's notifications logged one INFO line per stored notification of every user,
+        with its user ID, so the log grew with users times notifications. It now logs nothing per
+        notification.
+    - timestamp: '2026-11-19T16:00:00.000Z'
+      title: Keep the built-in LLM catalog readable through a refresh or a crash
+      description: >-
+        llm.json is now written to a temporary file, flushed to disk and renamed into place, and
+        llm.json.bak is a copy, so a refresh no longer leaves a moment with no built-in catalog, during
+        which costs were 0 and the model gate was off. A write whose directory cannot be synced to disk
+        fails instead of reporting success. The runtime keeps the last catalog it read while
+        llm.json cannot be read. A refresh no longer undoes an administrator edit made while it ran,
+        refreshes and rollbacks run one at a time, and base URL checks of added providers no longer
+        block other catalog edits.
+    - timestamp: '2026-11-19T18:00:00.000Z'
+      title: Refuse a new built-in provider whose id differs only in case
+      description: >-
+        POST /api/v1/llm-providers now refuses an enum_value a built-in provider already uses in any
+        case, so two providers whose ids differ only in case can no longer be created.
+  removed:
+    - timestamp: '2026-11-30T12:00:00.000Z'
+      title: Remove Refresh Builtin Models from the Models page
+      description: >-
+        The dashboard no longer runs a refresh: newer model lists install automatically, and
+        POST /api/v1/llm-providers/refresh is unchanged for operators. The dashboard has no rollback
+        button; POST /api/v1/llm-providers/refresh/rollback is unchanged.
+  security:
+    - timestamp: '2026-11-19T12:00:00.000Z'
+      title: Stop a refreshed catalog from redirecting keys or taking over providers
+      description: >-
+        Affected: 1.0.0 to 1.0.2. Fixed: 1.0.3. A refresh could change a built-in provider's
+        default_base_url, set an endpoint path to a full URL, or add a provider whose id matched a
+        custom provider, each sending a provider's API key to a host the publisher chose, and a
+        provider it added was callable at once. A refresh now keeps the stored connection and key
+        settings, refuses an endpoint path that does not start with a single '/', refuses a download
+        where a provider has no models array or ids differ only in case, skips a new provider whose id
+        matches any custom entry and refuses one while custom_llm.json cannot be read. It adds new
+        providers with each model disabled, and a disabled model is kept across refreshes, so a later
+        publication cannot turn it back on. Until an administrator saves an added provider with enabled
+        true, a Surface naming any of its models is refused. POST /api/v1/llm-providers also refuses an
+        endpoint path that does not start with a single '/'. A Surface save now checks disabled models
+        on failover, load-balancing and inline routing targets and on each enabled Variant, not only on
+        the primary model, Judge, Jury and Decider, and each refusal names the target. Upgrading does
+        not undo what an earlier refresh wrote: compare llm.json with the shipped seed as described in
+        docs/PROVIDERS_AND_CREDENTIALS.md; the appliance logs a startup warning for endpoint paths that
+        do not start with a single '/' and for a built-in provider whose enum_value matches a custom provider.
+  breaking:
+    - timestamp: '2026-12-02T12:00:00.000Z'
+      title: Download a catalog mirror directly and check its addresses at connect time
+      description: >-
+        With llm_catalog.allow_insecure_source set to true, the manifest and catalog downloads now
+        re-check every resolved address at connect time, so a mirror name that rebinds to a loopback,
+        link-local or cloud metadata address after the pre-request check is refused; private addresses
+        stay allowed. The downloads no longer use HTTP_PROXY or HTTPS_PROXY. Migration: make the mirror
+        named by llm_catalog.refresh_url reachable from the appliance without a proxy, for example by
+        adding a direct route or a mirror inside the appliance's network.
+    - timestamp: '2026-11-19T05:41:50.000Z'
+      title: Point llm_catalog.refresh_url at a catalog manifest, not a catalog file
+      description: >-
+        llm_catalog.refresh_url must now name a manifest with schema_version 1, publication_sequence,
+        version_id, version, catalogue_url (same host as refresh_url), sha256, size_bytes and
+        published_at. A refresh_url that still names a catalog file fails its refresh with the catalog
+        unchanged. Migration: publish a manifest next to the catalog file and set refresh_url to the
+        manifest, as described in docs/PROVIDERS_AND_CREDENTIALS.md. tools/model_sync/publish-builtin-catalog.js
+        writes the manifest when given --catalogue-url, --sequence and --version, plus --previous with
+        the last published catalog, or --first-publication for the very first publication.
+    - timestamp: '2026-11-19T21:00:00.000Z'
+      title: Return the refresh outcome from POST /api/v1/llm-providers/refresh
+      description: >-
+        A successful refresh now answers {outcome, version, publication_sequence} and, when outcome is
+        updated, providers, added, skipped and backup. The source field is removed, and an unchanged
+        outcome has no providers or backup. Migration: read outcome instead of source, and read
+        providers only when outcome is updated.
+    - timestamp: '2026-12-02T12:05:00.000Z'
+      title: Require at least one model when creating a provider
+      description: >-
+        POST /api/v1/llm-providers now answers 400 "lists no models" for a provider body whose models
+        array is missing or empty, since a provider without listed models would take any model name.
+        Migration: send "models" with at least one of the provider's models.

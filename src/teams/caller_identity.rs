@@ -68,7 +68,6 @@ impl CallerIdentitySource {
     /// Whether this source reads from a **verified** credential (JWT / mTLS /
     /// API key) rather than a caller-controlled header or request body. Only
     /// verified sources are trusted to seed an auto-provisioned member.
-    #[allow(dead_code)]
     pub fn is_verified(&self) -> bool {
         matches!(
             self,
@@ -131,20 +130,45 @@ pub fn extract_caller_identity(
         .filter(|s| !s.is_empty())
 }
 
-/// Extract the caller identity from the **first** source in `sources` that
-/// yields a non-empty value. Returns `None` when no source matches. This is the
-/// ordered-fallback used by the team gate so a surface can try, e.g.,
-/// `[jwt_claim(oid), jwt_claim(email), api_key]` and use whichever the caller
-/// actually presents.
+/// The identifier [`extract_first_caller`] finds.
+#[cfg(test)]
 pub fn extract_first_caller_identity(
     sources: &[CallerIdentitySource],
     headers: &HeaderMap,
     identity: Option<&AuthenticatedIdentity>,
     body: &serde_json::Value,
 ) -> Option<String> {
+    extract_first_caller(sources, headers, identity, body).map(|caller| caller.identifier)
+}
+
+/// A caller identifier and whether the source that named it is verified.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtractedCaller {
+    pub identifier: String,
+    /// `true` when a JWT claim, an mTLS certificate field or an API key's name
+    /// named the caller; `false` for a request header or a body field.
+    pub verified: bool,
+}
+
+/// Extract the caller identity from the **first** source in `sources` that
+/// yields a non-empty value, with whether that source is verified. Returns
+/// `None` when no source matches. This is the ordered fallback the team gate
+/// uses, so a surface can try, e.g., `[jwt_claim(oid), jwt_claim(email),
+/// api_key]` and use whichever the caller actually presents.
+pub fn extract_first_caller(
+    sources: &[CallerIdentitySource],
+    headers: &HeaderMap,
+    identity: Option<&AuthenticatedIdentity>,
+    body: &serde_json::Value,
+) -> Option<ExtractedCaller> {
     sources
         .iter()
-        .find_map(|source| extract_caller_identity(source, headers, identity, body))
+        .find_map(|source| {
+            extract_caller_identity(source, headers, identity, body).map(|identifier| ExtractedCaller {
+                identifier,
+                verified: source.is_verified(),
+            })
+        })
 }
 
 #[cfg(test)]
@@ -269,6 +293,149 @@ mod tests {
             extract_first_caller_identity(&sources, &headers, None, &serde_json::Value::Null),
             Some("grace@example.com".to_string())
         );
+    }
+
+    fn mtls_identity() -> AuthenticatedIdentity {
+        AuthenticatedIdentity::Mtls {
+            principal: "p".to_string(),
+            fingerprint: "fp".to_string(),
+            subject_dn: "CN=Dave-CN,O=Acme".to_string(),
+            issuer_dn: String::new(),
+            sans: crate::source_auth::models::MtlsSans {
+                email: vec!["Dave@Example.com".to_string(), "second@example.com".to_string()],
+                ..Default::default()
+            },
+            source: crate::source_auth::models::PeerCertSource::DirectTls,
+        }
+    }
+
+    #[test]
+    fn each_source_reports_its_value() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-caller",
+            " Header@Example.com "
+                .parse()
+                .unwrap(),
+        );
+        let body = serde_json::json!({ "user": { "email": "Body@Example.com" } });
+        let jwt = AuthenticatedIdentity::JwtBearer {
+            subject: "sub-1".to_string(),
+            claims: serde_json::json!({ "email": "Claim@Example.com", "level": 3 }),
+        };
+        let api_key = AuthenticatedIdentity::ApiKey {
+            key_name: "Key-Name".to_string(),
+        };
+        let mtls = mtls_identity();
+        let extract = |source: CallerIdentitySource, identity: Option<&AuthenticatedIdentity>| {
+            extract_caller_identity(&source, &headers, identity, &body)
+        };
+
+        let header = CallerIdentitySource::Header { name: "x-caller".to_string() };
+        assert_eq!(extract(header.clone(), None).as_deref(), Some("header@example.com"));
+        assert_eq!(extract(header, Some(&jwt)).as_deref(), Some("header@example.com"));
+        assert_eq!(extract(CallerIdentitySource::Header { name: "x-other".to_string() }, None), None);
+
+        let claim = CallerIdentitySource::JwtClaim { claim: "email".to_string() };
+        assert_eq!(extract(claim.clone(), Some(&jwt)).as_deref(), Some("claim@example.com"));
+        assert_eq!(extract(claim.clone(), Some(&api_key)), None);
+        assert_eq!(extract(claim, None), None);
+        let numeric = CallerIdentitySource::JwtClaim { claim: "level".to_string() };
+        assert_eq!(extract(numeric, Some(&jwt)), None, "a claim that is not a string names nobody");
+
+        let path = CallerIdentitySource::BodyJsonPath {
+            path: "/user/email".to_string(),
+        };
+        assert_eq!(extract(path, None).as_deref(), Some("body@example.com"));
+        assert_eq!(extract(CallerIdentitySource::BodyJsonPath { path: "/user/name".to_string() }, None), None);
+
+        let email_san = CallerIdentitySource::Mtls {
+            binding: MtlsCallerBinding::EmailSan,
+        };
+        assert_eq!(extract(email_san.clone(), Some(&mtls)).as_deref(), Some("dave@example.com"));
+        assert_eq!(extract(email_san, Some(&jwt)), None);
+        let subject_cn = CallerIdentitySource::Mtls {
+            binding: MtlsCallerBinding::SubjectCn,
+        };
+        assert_eq!(extract(subject_cn, Some(&mtls)).as_deref(), Some("dave-cn"));
+
+        assert_eq!(extract(CallerIdentitySource::ApiKey, Some(&api_key)).as_deref(), Some("key-name"));
+        assert_eq!(extract(CallerIdentitySource::ApiKey, Some(&jwt)), None);
+        assert_eq!(extract(CallerIdentitySource::ApiKey, None), None);
+    }
+
+    #[test]
+    fn the_first_caller_identity_source_wins() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-caller",
+            "header@example.com"
+                .parse()
+                .unwrap(),
+        );
+        let body = serde_json::json!({ "user": "body@example.com" });
+        let api_key = AuthenticatedIdentity::ApiKey {
+            key_name: "key-name".to_string(),
+        };
+        let header = CallerIdentitySource::Header { name: "x-caller".to_string() };
+        let path = CallerIdentitySource::BodyJsonPath { path: "/user".to_string() };
+        let first =
+            |sources: &[CallerIdentitySource]| extract_first_caller_identity(sources, &headers, Some(&api_key), &body);
+
+        assert_eq!(
+            first(&[header.clone(), CallerIdentitySource::ApiKey, path.clone()]).as_deref(),
+            Some("header@example.com")
+        );
+        assert_eq!(first(&[CallerIdentitySource::ApiKey, header.clone(), path.clone()]).as_deref(), Some("key-name"));
+        assert_eq!(first(&[path.clone(), CallerIdentitySource::ApiKey, header]).as_deref(), Some("body@example.com"));
+
+        let absent = CallerIdentitySource::JwtClaim { claim: "email".to_string() };
+        assert_eq!(first(&[absent.clone(), path]).as_deref(), Some("body@example.com"), "an empty source is skipped");
+        assert_eq!(first(&[absent]), None);
+        assert_eq!(first(&[]), None);
+    }
+
+    #[test]
+    fn caller_identity_verified_vectors_from_the_contract() {
+        let cases = crate::observability::trace_context::tests::vector_cases("caller_identity_verified");
+        assert_eq!(cases.len(), 6);
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-caller",
+            "header@example.com"
+                .parse()
+                .unwrap(),
+        );
+        let body = serde_json::json!({ "user": "body@example.com" });
+        let jwt = AuthenticatedIdentity::JwtBearer {
+            subject: "sub-1".to_string(),
+            claims: serde_json::json!({ "email": "claim@example.com" }),
+        };
+        let api_key = AuthenticatedIdentity::ApiKey {
+            key_name: "key-name".to_string(),
+        };
+        let mtls = mtls_identity();
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let (sources, identity) = match case["input"]["source"].as_str() {
+                Some("jwt_claim") => (vec![CallerIdentitySource::JwtClaim { claim: "email".to_string() }], Some(&jwt)),
+                Some("mtls_field") => (
+                    vec![CallerIdentitySource::Mtls {
+                        binding: MtlsCallerBinding::EmailSan,
+                    }],
+                    Some(&mtls),
+                ),
+                Some("api_key_name") => (vec![CallerIdentitySource::ApiKey], Some(&api_key)),
+                Some("request_header") => (vec![CallerIdentitySource::Header { name: "x-caller".to_string() }], None),
+                Some("body_field") => (vec![CallerIdentitySource::BodyJsonPath { path: "/user".to_string() }], None),
+                None => (Vec::new(), None),
+                Some(other) => panic!("{name}: unknown source {other}"),
+            };
+            let caller = extract_first_caller(&sources, &headers, identity, &body);
+            let expected = case["expected"]["caller_identity_verified"].as_bool();
+            assert_eq!(caller.map(|caller| caller.verified), expected, "{name}");
+            assert_eq!(case["accepted"], expected == Some(true), "{name}");
+        }
     }
 
     #[test]

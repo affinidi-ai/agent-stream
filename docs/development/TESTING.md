@@ -49,6 +49,9 @@ the right status.
 Inline, in the module they cover. The crate's tests compile into the `agent-stream` binary's
 test target, so filter by module path. Run `make config-test` once first: it generates the
 certificates and backup key the tests need, and the make targets do this for you.
+`make test-module test=<module path>` runs one module's tests with the environment the make
+targets set; a `cargo` command run directly needs that environment set by hand (on macOS,
+`PKG_CONFIG_PATH`, see [`GETTING_STARTED.md`](GETTING_STARTED.md)).
 
 Tests must not change the process environment (`std::env::set_var`, `remove_var`): another
 test thread reading it at the same moment can crash the test process. Variables the tests
@@ -166,10 +169,12 @@ Specs select elements only by `data-testid`; the naming convention is in
 | --- | --- |
 | `make test` | Every Rust test target, including `surface_bdd`. `make test test=<filter>` narrows by name |
 | `make test-bins` | The binary's unit and component tests |
+| `make test-module test=<name>` | The binary's unit and component tests whose name matches, built with the same features as `make test` |
 | `make test-all` | Rust, frontend unit, and Playwright tests |
 | `make test-junit` | Nextest with a JUnit report at `test-results.xml` |
 | `make test-coverage` | Coverage at `coverage.xml` plus the JUnit report, failing below the coverage threshold |
 | `make test-rust-ci` | Coverage, then `surface_bdd` under coverage with one scenario at a time |
+| `make ci-happy-full` | The blocking CI jobs as CI runs them, side by side; `make ci-happy-quick` runs only the checks ([`DEVELOPMENT.md`](DEVELOPMENT.md#full-local-preflight)) |
 
 Nextest cannot enumerate the Cucumber harness, so its `ci` profile
 ([`.config/nextest.toml`](../../.config/nextest.toml)) excludes `surface_bdd`, and

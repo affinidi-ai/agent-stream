@@ -1,4 +1,7 @@
 import { createContext, useContext } from 'react';
+import type { NodeAttention } from '../../SurfaceCanvas';
+import type { NodeLifecycleModel } from '../../../../utils/modelLifecycle';
+import type { ModelLifecycleFields } from '../../../../utils/modelVisibility';
 
 /**
  * External, asynchronously-loaded data that pipe ConfigPanels need but that
@@ -16,7 +19,7 @@ export interface PipeLlmEndpoint {
   path: string;
 }
 
-export interface PipeLlmModel {
+export interface PipeLlmModel extends ModelLifecycleFields {
   name: string;
   value: string;
   enabled?: boolean;
@@ -134,6 +137,12 @@ export interface PipePanelData {
   promptGuardPatterns: PipePromptGuardPattern[];
   inputModalities: InputModalitySupport;
   audioStreams: AudioStreamsCatalog;
+  /** Badge text per canvas node whose saved configuration uses a deprecated or retired model. */
+  modelLifecycleBadges?: Record<string, string>;
+  /** Per canvas node, the saved model being removed, for the node's panel warning. */
+  modelLifecycleModels?: Record<string, NodeLifecycleModel>;
+  /** Popover above the canvas node whose model is being removed. */
+  modelLifecycleAttention?: NodeAttention | null;
 }
 
 const EMPTY: PipePanelData = {

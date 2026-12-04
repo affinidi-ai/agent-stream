@@ -88,11 +88,16 @@ struct ExportPolicyLogProcessor<P> {
     redactor: Arc<LogRedactor>,
 }
 
-/// Trace ids and content hashes carry no personal data, and the redaction
-/// patterns (phone numbers, card numbers) match the digit runs inside them,
-/// which would break correlating the record with the request's other records.
+/// Trace ids, span ids and content hashes carry no personal data, and the
+/// redaction patterns (phone numbers, card numbers) match the digit runs inside
+/// them, which would break correlating the record with the request's other
+/// records.
 fn is_identifier_attribute(key: &str) -> bool {
-    key == "trace_id" || key.ends_with("_trace_id") || key.ends_with("_hash")
+    key == "trace_id"
+        || key.ends_with("_trace_id")
+        || key == "span_id"
+        || key.ends_with("_span_id")
+        || key.ends_with("_hash")
 }
 
 fn target_allowed(
@@ -605,11 +610,55 @@ fn build_tracer_provider(
         .with_batch_exporter(exporter)
         .with_resource(resource)
         .with_sampler(sampler)
+        .with_id_generator(RequestTraceIdGenerator::default())
         .with_max_events_per_span(128)
         .with_max_attributes_per_span(128)
         .build();
 
     Ok(provider)
+}
+
+thread_local! {
+    /// The trace id a root span built on this thread takes, while
+    /// [`with_root_trace_id`] runs.
+    static ROOT_TRACE_ID: std::cell::Cell<Option<opentelemetry::TraceId>> = const { std::cell::Cell::new(None) };
+}
+
+/// Span and trace ids of new spans: random, except that a root span built
+/// inside [`with_root_trace_id`] takes the trace id given there, so a
+/// request's exported span carries the trace its records name.
+#[derive(Debug, Default)]
+pub struct RequestTraceIdGenerator {
+    random: opentelemetry_sdk::trace::RandomIdGenerator,
+}
+
+impl opentelemetry_sdk::trace::IdGenerator for RequestTraceIdGenerator {
+    fn new_trace_id(&self) -> opentelemetry::TraceId {
+        ROOT_TRACE_ID
+            .with(std::cell::Cell::get)
+            .unwrap_or_else(|| self.random.new_trace_id())
+    }
+
+    fn new_span_id(&self) -> opentelemetry::SpanId {
+        self.random.new_span_id()
+    }
+}
+
+/// `build()`'s output; a root span built during it, on this thread, takes
+/// `trace_id`.
+pub fn with_root_trace_id<T>(
+    trace_id: opentelemetry::TraceId,
+    build: impl FnOnce() -> T,
+) -> T {
+    /// Puts back the trace id that applied before, even if `build` panics.
+    struct Restore(Option<opentelemetry::TraceId>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ROOT_TRACE_ID.with(|cell| cell.set(self.0));
+        }
+    }
+    let _restore = Restore(ROOT_TRACE_ID.with(|cell| cell.replace(Some(trace_id))));
+    build()
 }
 
 // Note: Direct tracing-opentelemetry layer integration is not used due to
@@ -797,6 +846,15 @@ pub fn install_trace_reload(
 ) -> BoxedLayer {
     let (layer, handle) = tracing_subscriber::reload::Layer::new(initial);
     let _ = TRACE_RELOAD.set(handle);
+    with_export_filters(layer, target_crates)
+}
+
+/// `layer` behind the filters every exported span passes: level `INFO` or
+/// above, from a target in `target_crates`.
+pub(crate) fn with_export_filters(
+    layer: impl Layer<tracing_subscriber::Registry> + Send + Sync + 'static,
+    target_crates: Vec<String>,
+) -> BoxedLayer {
     layer
         .with_filter(tracing_subscriber::filter::LevelFilter::INFO)
         .with_filter(super::span_filter::BusinessLogicFilter::new(target_crates))
@@ -1191,7 +1249,11 @@ mod tests {
         record.set_target("policy_audit");
         let trace_id = "1be74d00-e353-47ea-82e9-f57895033782";
         let hash = "sha256:587e301bed30fb8a881f12345678a2fd";
+        let span_id = "0412345678abcdef";
+        let parent_span_id = "1234567890abcdef";
         record.add_attribute("trace_id", AnyValue::from(trace_id.to_string()));
+        record.add_attribute("span_id", AnyValue::from(span_id.to_string()));
+        record.add_attribute("parent_span_id", AnyValue::from(parent_span_id.to_string()));
         record.add_attribute("policy_content_hash", AnyValue::from(hash.to_string()));
         record.add_attribute("caller_principal", AnyValue::from("call 0412 345678".to_string()));
         processor.emit(&mut record, &opentelemetry::InstrumentationScope::builder("t").build());
@@ -1205,6 +1267,8 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(attribute("trace_id"), format!("{:?}", AnyValue::from(trace_id.to_string())));
+        assert_eq!(attribute("span_id"), format!("{:?}", AnyValue::from(span_id.to_string())));
+        assert_eq!(attribute("parent_span_id"), format!("{:?}", AnyValue::from(parent_span_id.to_string())));
         assert_eq!(attribute("policy_content_hash"), format!("{:?}", AnyValue::from(hash.to_string())));
         assert!(attribute("caller_principal").contains("[REDACTED-PHONE]"));
     }

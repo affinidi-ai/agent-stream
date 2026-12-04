@@ -55,6 +55,7 @@ impl AlertService for BudgetAlertIntegration {
 
         // Create budget alert object for integration triggers
         let alert = crate::integrations::pipe_integration_triggers::BudgetAlert {
+            stamp: crate::integrations::event_stamp::EventStamp::now(),
             currency: crate::integrations::pipe_integration_triggers::usd_currency(),
             pipe_id: usage.pipe_id.clone(),
             pipe_name,

@@ -281,6 +281,51 @@ async fn validate_ide_catalog(
                 member.pipe_id, alias
             )));
         }
+        if config.anthropic_passthrough_enabled() {
+            let resolved = member_pipe
+                .resolve_variant(
+                    member
+                        .variant_alias
+                        .as_deref(),
+                )
+                .map_err(|e| AppError::InvalidInput(format!("IDE catalog member '{}': {}", member.pipe_id, e)))?;
+            if let Some(reason) = crate::pipes::anthropic_passthrough::unsupported_reason(&resolved) {
+                return Err(AppError::InvalidInput(format!(
+                    "IDE catalog member '{}' cannot take Anthropic pass-through: {}",
+                    member.pipe_id, reason
+                )));
+            }
+            if config.forwards_caller_credential() {
+                if let Some(reason) = crate::pipes::anthropic_passthrough::forwarding_unsupported_reason(&resolved) {
+                    return Err(AppError::InvalidInput(format!(
+                        "IDE catalog member '{}' cannot be sent its callers' own credential: {}",
+                        member.pipe_id, reason
+                    )));
+                }
+                if let Some(host) = crate::pipes::anthropic_passthrough::non_anthropic_credential_host(&resolved) {
+                    warn!(
+                        member = %member.pipe_id,
+                        host = %host,
+                        "IDE catalog member sends its callers' own Anthropic credential to a host other than Anthropic's own API; anyone who can edit it can repoint it"
+                    );
+                }
+            }
+        }
+        // A Variant cannot override `team_attribution`, so the base Surface's
+        // setting is the one a dispatched request's team gate reads.
+        if config
+            .project_attribution()
+            .is_some()
+            && !member_pipe
+                .team_attribution
+                .as_ref()
+                .is_some_and(|attribution| attribution.enabled)
+        {
+            return Err(AppError::InvalidInput(format!(
+                "IDE catalog member '{}' must attribute usage to Teams for project attribution: turn on \"Surface use contributes to team quotas\" on its LLM Surface",
+                member.pipe_id
+            )));
+        }
     }
     Ok(())
 }
@@ -323,6 +368,31 @@ fn refuse_ide_vp_evidence(pipe: &PipeConfig) -> Result<(), AppError> {
         ));
     }
     Ok(())
+}
+
+/// Refuse an IDE Surface that forwards its callers' own Anthropic credential
+/// without Anthropic pass-through, behind caller authentication that reads
+/// the headers the credential travels in or does not authenticate callers at
+/// all, or while it publishes a sign-in bootstrap (see
+/// [`crate::pipes::anthropic_passthrough::forwarding_front_door_reason`]).
+fn refuse_unguarded_credential_forwarding(pipe: &PipeConfig) -> Result<(), AppError> {
+    let PipeType::IDECatalog { config } = &pipe.pipe_type else {
+        return Ok(());
+    };
+    if !config.forwards_caller_credential() {
+        return Ok(());
+    }
+    if !config.anthropic_passthrough_enabled() {
+        return Err(AppError::InvalidInput(
+            "Forwarding the caller's own credential needs Anthropic pass-through on".to_string(),
+        ));
+    }
+    match crate::pipes::anthropic_passthrough::forwarding_front_door_reason(pipe) {
+        Some(reason) => Err(AppError::InvalidInput(format!(
+            "This IDE Surface cannot forward its callers' own credential: {reason}"
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// Refuse caller authentication that admits no caller, on the base and on
@@ -374,6 +444,7 @@ pub async fn create_pipe(
     validate_source_auth(&pipe)?;
 
     refuse_ide_vp_evidence(&pipe)?;
+    refuse_unguarded_credential_forwarding(&pipe)?;
 
     // Validate an IDE Surface catalog (structural + member referential checks).
     if let PipeType::IDECatalog { config } = &pipe.pipe_type {
@@ -547,6 +618,7 @@ pub async fn update_pipe(
     validate_source_auth(&pipe)?;
 
     refuse_ide_vp_evidence(&pipe)?;
+    refuse_unguarded_credential_forwarding(&pipe)?;
 
     // Validate an IDE Surface catalog (structural + member referential checks).
     if let PipeType::IDECatalog { config } = &pipe.pipe_type {
@@ -2344,7 +2416,211 @@ mod ide_catalog_validation_tests {
     }
 
     fn catalog(members: Vec<IdeCatalogMember>) -> IdeCatalogConfig {
-        IdeCatalogConfig { members, client_auth: None }
+        IdeCatalogConfig {
+            members,
+            client_auth: None,
+            anthropic_passthrough: None,
+            project_attribution: None,
+        }
+    }
+
+    fn anthropic_pipe(id: &str) -> PipeConfig {
+        PipeConfig::new(
+            id.to_string(),
+            id.to_string(),
+            PipeType::LLM {
+                provider: Box::new(LLMProvider::Anthropic {
+                    provider_type: "anthropic".to_string(),
+                    model: "claude-opus-5-5".to_string(),
+                    api_key_secret: Some("anthropic-key".to_string()),
+                    version: None,
+                    temperature: None,
+                    max_tokens: None,
+                    top_p: None,
+                    frequency_penalty: None,
+                    presence_penalty: None,
+                }),
+                endpoint_path: None,
+            },
+        )
+    }
+
+    fn passthrough_catalog(members: Vec<IdeCatalogMember>) -> IdeCatalogConfig {
+        IdeCatalogConfig {
+            anthropic_passthrough: Some(crate::pipes::catalog::AnthropicPassthroughConfig {
+                enabled: true,
+                ..Default::default()
+            }),
+            ..catalog(members)
+        }
+    }
+
+    #[tokio::test]
+    async fn anthropic_passthrough_accepts_a_plain_anthropic_member() {
+        let (store, _dir) = store_with(vec![anthropic_pipe("claude")]).await;
+        assert!(
+            validate(&passthrough_catalog(vec![member("claude", None)]), &store)
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn credential_forwarding_refuses_a_keyless_member_that_is_not_anthropics_own_api() {
+        let mut keyless = anthropic_pipe("keyless");
+        keyless.pipe_type = PipeType::LLM {
+            provider: Box::new(LLMProvider::Ollama {
+                provider_type: "ollama".to_string(),
+                model: "claude-opus-5-5".to_string(),
+                api_key_secret: None,
+                base_url: Some("https://gateway.example".to_string()),
+                api_schema: Some("anthropic".to_string()),
+                _marketplace_source: None,
+                temperature: None,
+                max_tokens: None,
+                top_p: None,
+                frequency_penalty: None,
+                presence_penalty: None,
+            }),
+            endpoint_path: None,
+        };
+        let mut direct = anthropic_pipe("direct");
+        if let PipeType::LLM { provider, .. } = &mut direct.pipe_type
+            && let LLMProvider::Anthropic { api_key_secret, .. } = provider.as_mut()
+        {
+            *api_key_secret = None;
+        }
+        let (store, _dir) = store_with(vec![keyless, direct, anthropic_pipe("claude")]).await;
+        let forwarding = |pipe_id: &str| IdeCatalogConfig {
+            anthropic_passthrough: Some(crate::pipes::catalog::AnthropicPassthroughConfig {
+                enabled: true,
+                forward_caller_credential: true,
+            }),
+            ..catalog(vec![member(pipe_id, None)])
+        };
+
+        let refused = validate(&forwarding("keyless"), &store).await;
+        assert!(
+            matches!(&refused, Err(AppError::InvalidInput(message))
+                if message.contains("cannot be sent its callers' own credential")
+                    && message.contains("stores no key and is not Anthropic's own API")),
+            "{refused:?}"
+        );
+        assert!(
+            validate(&passthrough_catalog(vec![member("keyless", None)]), &store)
+                .await
+                .is_ok(),
+            "the stored-key pass-through still takes it"
+        );
+        for accepted in ["claude", "direct"] {
+            assert!(
+                validate(&forwarding(accepted), &store)
+                    .await
+                    .is_ok(),
+                "{accepted}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn project_attribution_needs_every_member_to_attribute_usage_to_teams() {
+        let mut attributed = llm_pipe("attributed");
+        attributed.team_attribution = Some(
+            serde_json::from_value(serde_json::json!({
+                "enabled": true,
+                "caller_identity_sources": [{ "type": "header", "name": "X-Caller-Email" }]
+            }))
+            .expect("a team attribution config"),
+        );
+        let (store, _dir) = store_with(vec![attributed, llm_pipe("unattributed")]).await;
+        let projects = |members| IdeCatalogConfig {
+            project_attribution: Some(crate::pipes::catalog::ProjectAttributionConfig {
+                enabled: true,
+                required: false,
+            }),
+            ..catalog(members)
+        };
+
+        assert!(
+            validate(&projects(vec![member("attributed", None)]), &store)
+                .await
+                .is_ok()
+        );
+        let refused = validate(&projects(vec![member("attributed", None), member("unattributed", None)]), &store).await;
+        assert!(
+            matches!(&refused, Err(AppError::InvalidInput(message))
+                if message.contains("'unattributed' must attribute usage to Teams")),
+            "{refused:?}"
+        );
+        assert!(
+            validate(&catalog(vec![member("unattributed", None)]), &store)
+                .await
+                .is_ok(),
+            "without project attribution any LLM Surface may be listed"
+        );
+    }
+
+    #[tokio::test]
+    async fn anthropic_passthrough_refuses_a_member_that_cannot_take_it() {
+        let mut cached = anthropic_pipe("cached");
+        cached.cache = Some(crate::pipes::config::CacheConfig {
+            enabled: true,
+            ..Default::default()
+        });
+        let (store, _dir) = store_with(vec![llm_pipe("gpt4o"), cached]).await;
+
+        for (pipe_id, reason) in
+            [("gpt4o", "its upstream does not take the Anthropic Messages format"), ("cached", "it caches responses")]
+        {
+            let refused = validate(&passthrough_catalog(vec![member(pipe_id, None)]), &store).await;
+            assert!(
+                matches!(&refused, Err(AppError::InvalidInput(message))
+                    if message.contains("cannot take Anthropic pass-through") && message.contains(reason)),
+                "{pipe_id}: {refused:?}"
+            );
+            assert!(
+                validate(&catalog(vec![member(pipe_id, None)]), &store)
+                    .await
+                    .is_ok(),
+                "{pipe_id} is still a valid member without pass-through"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn anthropic_passthrough_refuses_a_variant_that_cannot_take_it_over_a_clean_base() {
+        let mut claude = anthropic_pipe("claude");
+        claude.variants = vec![PipeVariant {
+            id: "claude-judged".to_string(),
+            alias: "judged".to_string(),
+            name: "Judged".to_string(),
+            description: String::new(),
+            enabled: true,
+            overrides: PipeVariantOverrides {
+                judge: Some(
+                    serde_json::from_value(serde_json::json!({
+                        "enabled": true,
+                        "llm": { "provider_type": "openai", "model": "gpt-5-mini", "endpoint_url": "https://example.test/v1" }
+                    }))
+                    .expect("a Judge config"),
+                ),
+                ..Default::default()
+            },
+        }];
+        let (store, _dir) = store_with(vec![claude]).await;
+
+        assert!(
+            validate(&passthrough_catalog(vec![member("claude", None)]), &store)
+                .await
+                .is_ok(),
+            "the base takes pass-through"
+        );
+        let refused = validate(&passthrough_catalog(vec![member("claude", Some("judged"))]), &store).await;
+        assert!(
+            matches!(&refused, Err(AppError::InvalidInput(message))
+                if message.contains("cannot take Anthropic pass-through") && message.contains("it runs a Judge")),
+            "{refused:?}"
+        );
     }
 
     #[tokio::test]
@@ -2375,6 +2651,51 @@ mod ide_catalog_validation_tests {
         assert!(refuse_ide_vp_evidence(&llm).is_ok());
         ide.vp_evidence = None;
         assert!(refuse_ide_vp_evidence(&ide).is_ok());
+    }
+
+    #[test]
+    fn credential_forwarding_needs_pass_through_and_a_front_door_on_another_header() {
+        let surface = |enabled: bool, source_auth: Option<serde_json::Value>| {
+            let (_, mut ide) = ide_surface(Vec::new());
+            if let PipeType::IDECatalog { config } = &mut ide.pipe_type {
+                config.anthropic_passthrough = Some(crate::pipes::catalog::AnthropicPassthroughConfig {
+                    enabled,
+                    forward_caller_credential: true,
+                });
+            }
+            ide.source_auth = source_auth.map(|auth| serde_json::from_value(auth).expect("a source auth config"));
+            ide
+        };
+        let api_key_in = |field: &str| {
+            serde_json::json!({
+                "type": "api_key",
+                "extraction": { "source": "http_header", "field": field },
+                "secret_id": "caller-keys"
+            })
+        };
+        let refused = |pipe: &PipeConfig, needle: &str| {
+            assert!(
+                matches!(refuse_unguarded_credential_forwarding(pipe), Err(AppError::InvalidInput(message)) if message.contains(needle)),
+                "{needle}"
+            );
+        };
+
+        refused(&surface(false, Some(api_key_in("X-Agent-Stream-Key"))), "needs Anthropic pass-through on");
+        refused(&surface(true, None), "it does not authenticate its callers");
+        refused(&surface(true, Some(api_key_in("x-api-key"))), "reads x-api-key or Authorization");
+        assert!(refuse_unguarded_credential_forwarding(&surface(true, Some(api_key_in("X-Agent-Stream-Key")))).is_ok());
+        let mut bootstrapped = surface(true, Some(api_key_in("X-Agent-Stream-Key")));
+        if let PipeType::IDECatalog { config } = &mut bootstrapped.pipe_type {
+            config.client_auth = Some(
+                serde_json::from_value(serde_json::json!({ "oauth_identifier_id": "ide-front-door" }))
+                    .expect("a client auth config"),
+            );
+        }
+        refused(&bootstrapped, "publishes a sign-in bootstrap");
+
+        let (_, plain) = ide_surface(Vec::new());
+        assert!(refuse_unguarded_credential_forwarding(&plain).is_ok(), "nothing to check without forwarding");
+        assert!(refuse_unguarded_credential_forwarding(&llm_pipe("member")).is_ok());
     }
 
     fn owned_llm_pipe(
@@ -2590,7 +2911,12 @@ mod ide_catalog_validation_tests {
             "front".to_string(),
             "front".to_string(),
             PipeType::IDECatalog {
-                config: IdeCatalogConfig { members, client_auth: None },
+                config: IdeCatalogConfig {
+                    members,
+                    client_auth: None,
+                    anthropic_passthrough: None,
+                    project_attribution: None,
+                },
             },
         );
         pipe.route = Some("ide/front".to_string());

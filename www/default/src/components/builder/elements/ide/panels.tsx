@@ -195,6 +195,9 @@ function readIdeMemberNodes(allNodes: CanvasNode[] | undefined): CanvasNode[] {
  * inline, and opens the member's own panel for advanced options.
  */
 export const IdeCatalogPanel: React.FC<ConfigPanelProps> = ({
+  config,
+  updateField,
+  updateFields,
   allNodes,
   addNode,
   removeNode,
@@ -390,6 +393,133 @@ export const IdeCatalogPanel: React.FC<ConfigPanelProps> = ({
           })}
         </ul>
       )}
+
+      <hr className="my-3" />
+      <div className="form-check form-switch mb-1">
+        <input
+          className="form-check-input"
+          type="checkbox"
+          role="switch"
+          id="ide-catalog-anthropic-passthrough"
+          data-testid="ide-catalog-anthropic-passthrough-toggle"
+          checked={config?.anthropic_passthrough === true}
+          onChange={e =>
+            updateFields(
+              e.target.checked
+                ? { anthropic_passthrough: true }
+                : { anthropic_passthrough: false, forward_caller_credential: false }
+            )
+          }
+        />
+        <label className="form-check-label" htmlFor="ide-catalog-anthropic-passthrough">
+          Anthropic pass-through
+        </label>
+      </div>
+      <p className="text-muted small mb-2">
+        Send Anthropic Messages requests (<code>/v1/messages</code>) to the Catalogue&apos;s members
+        unchanged, for Anthropic-native clients such as Claude Code. Every member must then be an
+        Anthropic LLM Surface that takes pass-through: one that runs Prompt Guard, a Judge, Jury or
+        Decider, an Expert Witness, the response cache or server tools, overrides request
+        parameters, or has identity pass-through on cannot.
+      </p>
+      <div className="form-check form-switch mb-1 ms-3">
+        <input
+          className="form-check-input"
+          type="checkbox"
+          role="switch"
+          id="ide-catalog-forward-caller-credential"
+          data-testid="ide-catalog-forward-caller-credential-toggle"
+          checked={
+            config?.anthropic_passthrough === true && config?.forward_caller_credential === true
+          }
+          disabled={config?.anthropic_passthrough !== true}
+          onChange={e => updateField('forward_caller_credential', e.target.checked)}
+        />
+        <label className="form-check-label" htmlFor="ide-catalog-forward-caller-credential">
+          Use each caller&apos;s own Anthropic credential
+        </label>
+      </div>
+      <p className="text-muted small mb-0 ms-3">
+        Send the caller&apos;s <code>x-api-key</code> or <code>Authorization</code> upstream in
+        place of the LLM Surface&apos;s stored key, so the provider bills each caller and Member and
+        Team budgets do not apply. Needs Caller Context that reads neither header, such as mTLS or
+        an API key in its own header, and no client sign-in bootstrap.
+      </p>
+      {config?.anthropic_passthrough === true && config?.forward_caller_credential === true && (
+        <div
+          className="alert alert-warning py-2 mt-2 mb-0 ms-3"
+          role="note"
+          data-testid="ide-catalog-forward-caller-credential-warning"
+          style={{ fontSize: '11px' }}
+        >
+          <i className="fas fa-exclamation-triangle me-1" />
+          Each caller&apos;s credential goes to the host its member LLM Surface calls, which can be
+          a host other than Anthropic&apos;s. Anyone who can edit a member can point it at a host of
+          their own and receive those credentials, and a host that does not check them serves
+          callers outside their budgets.
+        </div>
+      )}
+
+      <hr className="my-3" />
+      <div className="form-check form-switch mb-1">
+        <input
+          className="form-check-input"
+          type="checkbox"
+          role="switch"
+          id="ide-catalog-project-attribution"
+          data-testid="ide-catalog-project-attribution-toggle"
+          checked={config?.project_attribution === true}
+          onChange={e =>
+            updateFields(
+              e.target.checked
+                ? { project_attribution: true }
+                : { project_attribution: false, project_required: false }
+            )
+          }
+        />
+        <label className="form-check-label" htmlFor="ide-catalog-project-attribution">
+          Project attribution
+        </label>
+      </div>
+      <p className="text-muted small mb-2">
+        Count each request&apos;s usage against the project it names in{' '}
+        <code>X-Agent-Stream-Project</code>: one of the caller&apos;s Teams, by id or name, instead
+        of every Team they belong to. Every LLM Surface listed must have{' '}
+        <strong>Surface use contributes to team quotas</strong> on.
+      </p>
+      {config?.project_attribution === true && (
+        <div
+          className="alert alert-warning py-2 mb-2"
+          role="note"
+          data-testid="ide-catalog-project-attribution-warning"
+          style={{ fontSize: '11px' }}
+        >
+          <i className="fas fa-exclamation-triangle me-1" />A request that names a project is
+          charged to that Team alone and checked against its budget and limits only, so the
+          caller&apos;s other Teams neither see nor cap it. The Member&apos;s own budget and caps
+          still apply: set them to bound what each developer spends in total.
+        </div>
+      )}
+      <div className="form-check form-switch mb-1 ms-3">
+        <input
+          className="form-check-input"
+          type="checkbox"
+          role="switch"
+          id="ide-catalog-project-required"
+          data-testid="ide-catalog-project-required-toggle"
+          checked={config?.project_attribution === true && config?.project_required === true}
+          disabled={config?.project_attribution !== true}
+          onChange={e => updateField('project_required', e.target.checked)}
+        />
+        <label className="form-check-label" htmlFor="ide-catalog-project-required">
+          Require every request to name a project
+        </label>
+      </div>
+      <p className="text-muted small mb-0 ms-3">
+        A request without the header is refused with 400 <code>project_required</code>, so clients
+        that cannot send custom headers, including the Agent Stream VS Code extension, cannot use
+        this Surface.
+      </p>
     </div>
   );
 };

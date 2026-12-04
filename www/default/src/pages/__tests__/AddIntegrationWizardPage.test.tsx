@@ -70,7 +70,9 @@ const RUNTIME_VARIABLES = {
       category: 'general',
       label: 'General',
       description: 'General',
-      variables: ['APPLIANCE_ID', 'EVENT_TYPE', 'TIMESTAMP'].map(name => variable(name, 'general')),
+      variables: ['APPLIANCE_ID', 'EVENT_TYPE', 'EVENT_ID', 'OCCURRED_AT', 'TIMESTAMP'].map(name =>
+        variable(name, 'general')
+      ),
     },
     {
       category: 'user',
@@ -92,7 +94,6 @@ const RUNTIME_VARIABLES = {
 const GENERAL_PAYLOAD = {
   appliance_id: '${APPLIANCE_ID}',
   event_type: '${EVENT_TYPE}',
-  timestamp: '${TIMESTAMP}',
 };
 const USER_PAYLOAD = {
   ...GENERAL_PAYLOAD,
@@ -103,7 +104,6 @@ const AUDIT_TEMPLATE = {
   appliance_id: '${APPLIANCE_ID}',
   event_type: '${EVENT_TYPE}',
   category: '${AUDIT_CATEGORY}',
-  timestamp: '${TIMESTAMP}',
   trace_id: '${AUDIT_TRACE_ID}',
   surface_id: '${AUDIT_SURFACE_ID}',
   record: '${AUDIT_RECORD}',
@@ -229,7 +229,7 @@ describe('AddIntegrationWizardPage category samples', () => {
 
     await waitFor(() =>
       expect(fieldValue('body')).toBe(
-        'APPLIANCE_ID: ${APPLIANCE_ID}\nEVENT_TYPE: ${EVENT_TYPE}\nTIMESTAMP: ${TIMESTAMP}\n\nUser Management\nUSER_ID: ${USER_ID}\nUSERNAME: ${USERNAME}'
+        'APPLIANCE_ID: ${APPLIANCE_ID}\nEVENT_TYPE: ${EVENT_TYPE}\nOCCURRED_AT: ${OCCURRED_AT}\n\nUser Management\nUSER_ID: ${USER_ID}\nUSERNAME: ${USERNAME}'
       )
     );
     expect(fieldValue('subject')).toBe('${EVENT_TYPE}');
@@ -237,7 +237,7 @@ describe('AddIntegrationWizardPage category samples', () => {
     fireEvent.change(select, { target: { value: 'general' } });
     await waitFor(() =>
       expect(fieldValue('body')).toBe(
-        'APPLIANCE_ID: ${APPLIANCE_ID}\nEVENT_TYPE: ${EVENT_TYPE}\nTIMESTAMP: ${TIMESTAMP}'
+        'APPLIANCE_ID: ${APPLIANCE_ID}\nEVENT_TYPE: ${EVENT_TYPE}\nOCCURRED_AT: ${OCCURRED_AT}'
       )
     );
   });
@@ -248,7 +248,7 @@ describe('AddIntegrationWizardPage category samples', () => {
 
     await waitFor(() =>
       expect(fieldValue('text')).toBe(
-        '*${EVENT_TYPE}* at ${TIMESTAMP}\n• *USER_ID:* ${USER_ID}\n• *USERNAME:* ${USERNAME}'
+        '*${EVENT_TYPE}* at ${OCCURRED_AT}\n• *USER_ID:* ${USER_ID}\n• *USERNAME:* ${USERNAME}'
       )
     );
   });

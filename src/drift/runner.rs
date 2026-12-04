@@ -258,6 +258,8 @@ async fn replay_owner(config: &PipeConfig) -> Option<TeamUsageContext> {
         // Nothing was auto-provisioned: this resolved an existing member or none.
         provisioned: None,
         call_budget,
+        // The surface's configuration names this member, not a caller.
+        member_verified: false,
     })
 }
 
@@ -934,16 +936,15 @@ async fn replay_session(
     default_path: Option<String>,
     model: &str,
     messages: &Value,
-) -> Result<ReplayOutcome, ReplayFailure> {
+) -> Result<ReplayOutcome, Box<ReplayFailure>> {
     let body = json!({ "model": model, "messages": messages });
-    let trace_id = uuid::Uuid::new_v4().to_string();
     match executor
         .execute_with_path_and_auth(
             body,
             default_path,
             crate::pipes::key_source::CallerCredentials::default(),
             None,
-            Some(trace_id),
+            None,
             None,
             Some(DRIFT_RUNNER_IDENTITY.to_string()),
             None,
@@ -963,11 +964,11 @@ async fn replay_session(
             schema_valid: metrics.schema_valid,
             spend: ReplaySpend::from(&metrics),
         }),
-        Err(e) => Err(ReplayFailure {
+        Err(e) => Err(Box::new(ReplayFailure {
             message: e.to_string(),
             spend: incurred_spend(&e),
             refusal: e.platform_refusal(),
-        }),
+        })),
     }
 }
 
@@ -1122,6 +1123,7 @@ mod tests {
             provisioned: None,
             budget_period_anchor: None,
             call_budget: None,
+            member_verified: false,
         };
         let (member_id, team_ids) = attribution(Some(&ctx));
         assert_eq!(member_id, "acct-member", "not the synthetic drift-runner member");
@@ -1349,7 +1351,7 @@ mod tests {
         async fn replay(
             config: &PipeConfig,
             budget: Arc<CallBudget>,
-        ) -> Result<ReplayOutcome, ReplayFailure> {
+        ) -> Result<ReplayOutcome, Box<ReplayFailure>> {
             let executor = PipeExecutor::new_with_secrets(config, Some(store()));
             let messages = json!([{ "role": "user", "content": "hello" }]);
             call_budget::scope(Some(budget), replay_session(&executor, None, "gpt-4o", &messages)).await

@@ -150,6 +150,9 @@ pub fn get_runtime_variables() -> RuntimeVariablesResponse {
 /// structured data instead of an escaped string.
 const JSON_VALUED_VARIABLES: &[&str] = &["AUDIT_RECORD"];
 
+const EVENT_ID_DESCRIPTION: &str = "Random id of the event, the same on every destination and retry that delivers it, so a consumer can count the event once";
+const OCCURRED_AT_DESCRIPTION: &str = "When the event happened (RFC 3339), the same on every destination and retry that delivers it; for an audit record or a Governance Record, the record's own time";
+
 fn get_general_variables() -> RuntimeVariableCategory {
     RuntimeVariableCategory {
         category: "general".to_string(),
@@ -185,9 +188,23 @@ fn get_general_variables() -> RuntimeVariableCategory {
                 category: "general".to_string(),
             },
             RuntimeVariable {
+                name: "EVENT_ID".to_string(),
+                label: "Event ID".to_string(),
+                description: EVENT_ID_DESCRIPTION.to_string(),
+                example: "${EVENT_ID}".to_string(),
+                category: "general".to_string(),
+            },
+            RuntimeVariable {
+                name: "OCCURRED_AT".to_string(),
+                label: "Occurred At".to_string(),
+                description: OCCURRED_AT_DESCRIPTION.to_string(),
+                example: "${OCCURRED_AT}".to_string(),
+                category: "general".to_string(),
+            },
+            RuntimeVariable {
                 name: "TIMESTAMP".to_string(),
                 label: "Timestamp".to_string(),
-                description: "ISO 8601 timestamp when the event occurred".to_string(),
+                description: "Deprecated: use OCCURRED_AT. RFC 3339 time the event happened, the same value as OCCURRED_AT on every destination and retry".to_string(),
                 example: "$TIMESTAMP".to_string(),
                 category: "general".to_string(),
             },
@@ -669,6 +686,34 @@ fn get_pipe_variables() -> RuntimeVariableCategory {
                 category: "pipe".to_string(),
             },
             RuntimeVariable {
+                name: "TRACE_ID".to_string(),
+                label: "Trace ID".to_string(),
+                description: "Trace id of the request, 32 lowercase hexadecimal digits; sent with pipe.executed and pipe.error".to_string(),
+                example: "$TRACE_ID".to_string(),
+                category: "pipe".to_string(),
+            },
+            RuntimeVariable {
+                name: "SPAN_ID".to_string(),
+                label: "Span ID".to_string(),
+                description: "Span of the request, 16 lowercase hexadecimal digits; sent with pipe.executed and pipe.error, absent outside a request".to_string(),
+                example: "$SPAN_ID".to_string(),
+                category: "pipe".to_string(),
+            },
+            RuntimeVariable {
+                name: "PARENT_SPAN_ID".to_string(),
+                label: "Parent Span ID".to_string(),
+                description: "The caller's span named in the request's traceparent; absent when the request named none".to_string(),
+                example: "$PARENT_SPAN_ID".to_string(),
+                category: "pipe".to_string(),
+            },
+            RuntimeVariable {
+                name: "TRACE_SOURCE".to_string(),
+                label: "Trace Source".to_string(),
+                description: "Where the trace id came from: header (the caller's traceparent or X-Gateway-Trace-Id) or minted".to_string(),
+                example: "$TRACE_SOURCE".to_string(),
+                category: "pipe".to_string(),
+            },
+            RuntimeVariable {
                 name: "GOVERNANCE_ENABLED".to_string(),
                 label: "Governance Enabled".to_string(),
                 description: "Whether signed governance recording is enabled on the surface (true or false); sent with the surface lifecycle events".to_string(),
@@ -724,6 +769,42 @@ fn get_pipe_variables() -> RuntimeVariableCategory {
                 label: "Drift Delta".to_string(),
                 description: "Current minus baseline for the drifted dimension".to_string(),
                 example: "$DRIFT_DELTA".to_string(),
+                category: "pipe".to_string(),
+            },
+            RuntimeVariable {
+                name: "MODEL".to_string(),
+                label: "Lifecycle Model".to_string(),
+                description: "The deprecated or retired model (model.deprecated, model.retiring, model.retired)"
+                    .to_string(),
+                example: "$MODEL".to_string(),
+                category: "pipe".to_string(),
+            },
+            RuntimeVariable {
+                name: "MODEL_LIFECYCLE_STAGE".to_string(),
+                label: "Lifecycle Stage".to_string(),
+                description: "deprecated, retiring_30_days, retiring_7_days or retired".to_string(),
+                example: "$MODEL_LIFECYCLE_STAGE".to_string(),
+                category: "pipe".to_string(),
+            },
+            RuntimeVariable {
+                name: "MODEL_RETIRES_AT".to_string(),
+                label: "Retirement Date".to_string(),
+                description: "RFC 3339 time the model retires".to_string(),
+                example: "$MODEL_RETIRES_AT".to_string(),
+                category: "pipe".to_string(),
+            },
+            RuntimeVariable {
+                name: "MODEL_REPLACEMENT".to_string(),
+                label: "Replacement Model".to_string(),
+                description: "The model to switch to; empty when the catalog lists none".to_string(),
+                example: "$MODEL_REPLACEMENT".to_string(),
+                category: "pipe".to_string(),
+            },
+            RuntimeVariable {
+                name: "MODEL_CONFIG_URL".to_string(),
+                label: "Configuration Link".to_string(),
+                description: "Dashboard path of the configuration that uses the model".to_string(),
+                example: "$MODEL_CONFIG_URL".to_string(),
                 category: "pipe".to_string(),
             },
         ],
@@ -989,6 +1070,17 @@ pub fn validate_template_variables(
     }
 
     invalid_vars
+}
+
+/// Whether `template` names the variable `name`, in any form substitution
+/// fills.
+pub fn uses_variable(
+    template: &str,
+    name: &str,
+) -> bool {
+    current_variable_regex()
+        .captures_iter(template)
+        .any(|cap| variable_name_from_capture(&cap) == Some(name))
 }
 
 /// Substitute runtime variables in a template string
@@ -1276,6 +1368,23 @@ mod tests {
         let result = substitute_variables(template, None, &values);
 
         assert_eq!(result, "Value: custom_value");
+    }
+
+    #[test]
+    fn every_category_can_save_and_render_the_event_id_and_occurrence_time() {
+        let values = HashMap::from([
+            ("EVENT_ID".to_string(), "0f9c4d2e-6b1a-4c55-9d0e-7a2b8c1d3e44".to_string()),
+            ("OCCURRED_AT".to_string(), "2026-11-24T09:00:00+00:00".to_string()),
+        ]);
+        for category in get_runtime_variables().categories {
+            let name = category.category.as_str();
+            assert_eq!(validate_template_variables("${EVENT_ID} ${OCCURRED_AT}", name), Vec::<String>::new(), "{name}");
+            assert_eq!(
+                substitute_variables("${OCCURRED_AT} ${EVENT_ID}", Some(name), &values),
+                "2026-11-24T09:00:00+00:00 0f9c4d2e-6b1a-4c55-9d0e-7a2b8c1d3e44",
+                "{name}"
+            );
+        }
     }
 
     fn audit_values() -> HashMap<String, String> {

@@ -6,6 +6,11 @@ import { buildPipePayload } from '../pipeMappingHelpers';
 import { showPipeToast } from '../pipeToast';
 import { getRandomWord } from '../../../utils/stringUtils';
 import { formatApiError } from '../../../utils/apiError';
+import {
+  fetchModelLifecycleUsage,
+  saveLifecycleWarning,
+  type AffectedPipe,
+} from '../../../utils/modelLifecycle';
 
 export interface UsePipeSaveArgs {
   pipeId?: string;
@@ -40,6 +45,8 @@ export interface UsePipeSaveArgs {
     defaultVariantId: string | null;
     baseSnapshot: Partial<PipeFormData> & { canvas?: unknown };
   } | null;
+  /** Receives the model lifecycle usage fetched after a save, so lifecycle warnings follow it. */
+  onLifecycleUsage?: (pipes: AffectedPipe[]) => void;
 }
 
 export interface PipeSave {
@@ -97,6 +104,7 @@ export function usePipeSave(args: UsePipeSaveArgs): PipeSave {
     getBlockingReason,
     onShowNode,
     buildVariantsSlice,
+    onLifecycleUsage,
   } = args;
 
   const [saving, setSaving] = useState(false);
@@ -134,6 +142,12 @@ export function usePipeSave(args: UsePipeSaveArgs): PipeSave {
 
         setIsModified(false);
         showPipeToast('success', `Surface "${currentFormData.name}" has been successfully saved.`);
+        const lifecycleUsage = await fetchModelLifecycleUsage();
+        onLifecycleUsage?.(lifecycleUsage);
+        const lifecycleWarning = saveLifecycleWarning(lifecycleUsage, updatedPipe.id);
+        if (lifecycleWarning) {
+          showPipeToast('warning', lifecycleWarning);
+        }
 
         if (isNew) {
           navigate(`/pipes/${updatedPipe.id}`);
@@ -160,6 +174,7 @@ export function usePipeSave(args: UsePipeSaveArgs): PipeSave {
       setIsModified,
       getCanvasBlob,
       buildVariantsSlice,
+      onLifecycleUsage,
     ]
   );
 

@@ -128,6 +128,112 @@ describe('composeIdePayload', () => {
     });
   });
 
+  const dispatchConfig = (nodes: ReturnType<typeof nodesFromIde>) => {
+    const payload = composeIdePayload({
+      id: 'surf-1',
+      nodes,
+      surfaceSize: null,
+      view: null,
+      name: 'Palette',
+      description: 'central catalogue',
+      enabled: true,
+      integrations: [],
+      createdAt: '2026-07-20T00:00:00.000Z',
+    });
+    return (payload.pipe_type as { config: Record<string, unknown> }).config;
+  };
+
+  it('round-trips Anthropic pass-through and omits it while off', () => {
+    const on: IdeConfigLike = {
+      ...sourceConfig,
+      pipe_type: {
+        ...sourceConfig.pipe_type,
+        config: { ...sourceConfig.pipe_type!.config, anthropic_passthrough: { enabled: true } },
+      },
+    };
+    expect(dispatchConfig(nodesFromIde(on, routing)).anthropic_passthrough).toEqual({
+      enabled: true,
+    });
+    expect(
+      dispatchConfig(nodesFromIde(sourceConfig, routing)).anthropic_passthrough
+    ).toBeUndefined();
+  });
+
+  it('saves Anthropic pass-through switched on in the Catalogue panel', () => {
+    const nodes = nodesFromIde(sourceConfig, routing).map(n =>
+      n.id === 'ide-catalog' ? { ...n, config: { ...n.config, anthropic_passthrough: true } } : n
+    );
+    expect(dispatchConfig(nodes).anthropic_passthrough).toEqual({ enabled: true });
+  });
+
+  it('round-trips forwarding the caller credential, only while pass-through is on', () => {
+    const forwarding: IdeConfigLike = {
+      ...sourceConfig,
+      pipe_type: {
+        ...sourceConfig.pipe_type,
+        config: {
+          ...sourceConfig.pipe_type!.config,
+          anthropic_passthrough: { enabled: true, forward_caller_credential: true },
+        },
+      },
+    };
+    const nodes = nodesFromIde(forwarding, routing);
+    expect(dispatchConfig(nodes).anthropic_passthrough).toEqual({
+      enabled: true,
+      forward_caller_credential: true,
+    });
+
+    const passthroughOff = nodes.map(n =>
+      n.id === 'ide-catalog' ? { ...n, config: { ...n.config, anthropic_passthrough: false } } : n
+    );
+    expect(dispatchConfig(passthroughOff).anthropic_passthrough).toBeUndefined();
+  });
+
+  it('round-trips project attribution and saves a required project only with it', () => {
+    const projects: IdeConfigLike = {
+      ...sourceConfig,
+      pipe_type: {
+        ...sourceConfig.pipe_type,
+        config: {
+          ...sourceConfig.pipe_type!.config,
+          project_attribution: { enabled: true, required: true },
+        },
+      },
+    };
+    const nodes = nodesFromIde(projects, routing);
+    expect(dispatchConfig(nodes).project_attribution).toEqual({ enabled: true, required: true });
+
+    const optional = nodes.map(n =>
+      n.id === 'ide-catalog' ? { ...n, config: { ...n.config, project_required: false } } : n
+    );
+    expect(dispatchConfig(optional).project_attribution).toEqual({ enabled: true });
+
+    const off = nodes.map(n =>
+      n.id === 'ide-catalog' ? { ...n, config: { ...n.config, project_attribution: false } } : n
+    );
+    expect(dispatchConfig(off).project_attribution).toBeUndefined();
+    expect(dispatchConfig(nodesFromIde(sourceConfig, routing)).project_attribution).toBeUndefined();
+  });
+
+  it('drops a stored required project when project attribution is not enabled', () => {
+    const stored = (project_attribution: { enabled?: boolean; required?: boolean }) =>
+      nodesFromIde(
+        {
+          ...sourceConfig,
+          pipe_type: {
+            ...sourceConfig.pipe_type,
+            config: { ...sourceConfig.pipe_type!.config, project_attribution },
+          },
+        },
+        routing
+      );
+
+    expect(
+      dispatchConfig(stored({ enabled: false, required: true })).project_attribution
+    ).toBeUndefined();
+    expect(dispatchConfig(stored({ required: true })).project_attribution).toBeUndefined();
+  });
+
   it('omits source_auth when no caller-context node is present', () => {
     const nodes = nodesFromIde(sourceConfig, routing);
     const payload = composeIdePayload({

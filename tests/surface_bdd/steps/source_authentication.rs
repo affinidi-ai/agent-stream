@@ -19,6 +19,9 @@ async fn secret_contains_caller_api_key(
         "expected caller API key secret creation to succeed, got {}: {}",
         response.status, response.text
     );
+    world
+        .caller_api_keys
+        .insert(secret_id, api_key);
 }
 
 #[given(expr = "LLM Surface {string} requires {string} source authentication using secret {string}")]
@@ -39,6 +42,16 @@ async fn ide_surface_requires_source_auth_using_secret(
     secret_id: String,
 ) {
     configure_api_key_source_auth(world, &surface_name, &source_auth_type, &secret_id).await;
+}
+
+#[given(expr = "IDE Surface {string} requires API key source authentication in header {string} using secret {string}")]
+async fn ide_surface_requires_api_key_in_header(
+    world: &mut SurfaceWorld,
+    surface_name: String,
+    header: String,
+    secret_id: String,
+) {
+    configure_api_key_source_auth_in_header(world, &surface_name, &header, &secret_id).await;
 }
 
 #[given(expr = "LLM Surface {string} requires JWT source authentication for issuer {string} and audience {string}")]
@@ -89,8 +102,17 @@ async fn configure_api_key_source_auth(
     source_auth_type: &str,
     secret_id: &str,
 ) {
-    world.ensure_operator().await;
     assert_eq!(source_auth_type, "API Key", "only API Key source authentication is supported by this BDD step");
+    configure_api_key_source_auth_in_header(world, surface_name, "X-API-Key", secret_id).await;
+}
+
+async fn configure_api_key_source_auth_in_header(
+    world: &mut SurfaceWorld,
+    surface_name: &str,
+    header: &str,
+    secret_id: &str,
+) {
+    world.ensure_operator().await;
     update_surface(
         world,
         surface_name,
@@ -99,7 +121,7 @@ async fn configure_api_key_source_auth(
                 "type": "api_key",
                 "extraction": {
                     "source": "http_header",
-                    "field": "X-API-Key"
+                    "field": header
                 },
                 "secret_id": secret_id
             });

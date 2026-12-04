@@ -21,7 +21,8 @@ describe('makeAxisLabels', () => {
   it('shows a date for every bucket at day resolution', () => {
     const ts = [0, 1, 2, 3].map(d => JAN1 + d * DAY);
     const labels = makeAxisLabels(ts, DAY);
-    expect(labels.every(l => /^[A-Z][a-z]{2}\b/.test(l))).toBe(true);
+    // Locale-agnostic: a month name (letters) plus a day number, e.g. "Jan 1" or "1 Jan".
+    expect(labels.every(l => /\p{L}/u.test(l) && /\d/.test(l))).toBe(true);
     // Distinct days → distinct labels.
     expect(new Set(labels).size).toBe(4);
   });
@@ -44,7 +45,7 @@ describe('dateBoundaries', () => {
     const b = dateBoundaries(ts);
     expect(b.map(x => x.index)).toEqual([0, 3]);
     expect(b[0].label).not.toEqual(b[1].label);
-    expect(b.every(x => /^[A-Z][a-z]{2}\b/.test(x.label))).toBe(true);
+    expect(b.every(x => /\p{L}/u.test(x.label) && /\d/.test(x.label))).toBe(true);
   });
 
   it('returns a single boundary when every bucket is the same date', () => {

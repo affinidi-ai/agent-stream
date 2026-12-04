@@ -9,7 +9,11 @@ import {
 import SecretSelector, { Secret } from '../../../components/shared/SecretSelector';
 import { frameCustomInstructions } from '../../../components/shared/jurorModel';
 import { fetchMarketplaceProviders } from '../../../utils/marketplaceProviders';
-import { firstEnabledModelValue, selectableModels } from '../../../utils/modelVisibility';
+import {
+  firstEnabledModelValue,
+  modelOptionLabel,
+  selectableModels,
+} from '../../../utils/modelVisibility';
 import { apiKeyValidation } from '../../../utils/apiKeyValidation';
 
 // ── Types matching the backend JudgeConfig ──
@@ -932,7 +936,7 @@ const JudgeTab: React.FC<JudgeTabProps> = ({
                               judge?.llm?.model || ''
                             ).map(m => (
                               <option key={m.value} value={m.value}>
-                                {m.name}
+                                {modelOptionLabel(m)}
                               </option>
                             ))}
                       </select>

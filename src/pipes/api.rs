@@ -44,7 +44,9 @@ pub struct ExecuteRequest {
     pub request: Value,
     /// Optional estimated input tokens for rate limiting
     pub estimated_input_tokens: Option<u64>,
-    /// Optional trace ID for distributed tracing
+    /// Optional trace id for distributed tracing: 32 hexadecimal digits or
+    /// the hyphenated UUID form, kept as 32 lowercase digits. Any other value
+    /// is replaced by a new trace id.
     pub trace_id: Option<String>,
     /// Optional correlation ID to link requests
     pub correlation_id: Option<String>,
@@ -219,7 +221,19 @@ fn sandbox_caller_credentials(authorization: Option<String>) -> crate::pipes::ke
         provider_key: crate::pipes::key_source::bearer_token(authorization.as_deref()).map(str::to_string),
         authorization,
         upstream_authorization: None,
+        passthrough_credential: None,
     }
+}
+
+/// Refuse a Sandbox run once a model the resolved Surface `pipe` dispatches
+/// to, or the model the request `body` names, has retired: `410 Gone` with
+/// the retirement message as plain text.
+fn check_sandbox_models(
+    pipe: &crate::pipes::PipeConfig,
+    body: Option<&Value>,
+) -> Result<(), (StatusCode, String)> {
+    crate::pipes::model_lifecycle::check_request_models(pipe, body)
+        .map_err(|retired| (StatusCode::GONE, crate::pipes::model_lifecycle::retired_model_message(&retired)))
 }
 
 /// Shared setup for the sandbox execute endpoints (buffered and streaming):
@@ -280,6 +294,7 @@ pub(crate) async fn prepare_pipe_execution(
             return Err((status, e.to_string()));
         }
     };
+    check_sandbox_models(&pipe_config, None)?;
 
     // Fetch the executor from the shared global cache so rate-limit and
     // circuit-breaker state persist across sandbox requests (and stay in sync
@@ -374,10 +389,7 @@ async fn sandbox_request_context(
         None => Vec::new(),
     };
     crate::observability::request_context::RequestContext {
-        trace_id: trace_id
-            .filter(|id| !id.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+        trace_id: sandbox_trace_id(trace_id),
         usage: crate::governance::UsageAttribution {
             member_id: Some(crate::members::types::SANDBOX_MEMBER_ID.to_string()),
             team_ids: vec![crate::teams::types::SANDBOX_TEAM_ID.to_string()],
@@ -386,6 +398,14 @@ async fn sandbox_request_context(
         },
         ..Default::default()
     }
+}
+
+/// The trace id of a Sandbox execution in its written form: the `trace_id` the
+/// request supplied when it is a valid trace id, otherwise a new one.
+fn sandbox_trace_id(supplied: Option<&str>) -> String {
+    supplied
+        .and_then(crate::observability::trace_context::normalize_trace_id)
+        .unwrap_or_else(crate::observability::trace_context::mint_trace_id)
 }
 
 /// Record a Sandbox request a surface usage limit refused: a signed governance
@@ -432,9 +452,7 @@ async fn record_usage_limit_block(
         let event = crate::integrations::PipeErrorEvent::new(&pipe, reason)
             .at_stage("usage_limit")
             .with_code("rate_limit_exceeded");
-        tokio::spawn(async move {
-            crate::integrations::trigger_pipe_error(&store, &pipe.integrations, &event).await;
-        });
+        crate::integrations::spawn_pipe_error(store, pipe.integrations.clone(), event);
     }
 }
 
@@ -484,6 +502,7 @@ async fn execute_pipe_in_context(
             }
             Err(e) => return Err(e),
         };
+    check_sandbox_models(&pipe_config, Some(&request.request))?;
 
     // Normalise the optional caller token into an `Authorization` header value
     // (`Bearer {token}`) so the sandbox can forward a delegated identity to
@@ -532,13 +551,17 @@ async fn execute_pipe_in_context(
         Ok(result) => result,
         Err(PipeError::RateLimitExceeded(msg)) => {
             // Trigger error integration
-            if let Some(integration_store) = &state.notification_store {
-                crate::integrations::trigger_pipe_error(
+            if let Some(integration_store) = state
+                .notification_store
+                .clone()
+            {
+                crate::integrations::spawn_pipe_error(
                     integration_store,
-                    &pipe_config.integrations,
-                    &crate::integrations::PipeErrorEvent::new(&pipe_config, msg.clone()).at_stage("rate_limit"),
-                )
-                .await;
+                    pipe_config
+                        .integrations
+                        .clone(),
+                    crate::integrations::PipeErrorEvent::new(&pipe_config, msg.clone()).at_stage("rate_limit"),
+                );
             }
             crate::pipes::metrics::spawn_pipe_failure_metric(
                 state.metrics_store.clone(),
@@ -566,13 +589,17 @@ async fn execute_pipe_in_context(
         }
         Err(PipeError::CircuitBreakerOpen(msg)) => {
             // Trigger error integration
-            if let Some(integration_store) = &state.notification_store {
-                crate::integrations::trigger_pipe_error(
+            if let Some(integration_store) = state
+                .notification_store
+                .clone()
+            {
+                crate::integrations::spawn_pipe_error(
                     integration_store,
-                    &pipe_config.integrations,
-                    &crate::integrations::PipeErrorEvent::new(&pipe_config, msg.clone()).at_stage("circuit_breaker"),
-                )
-                .await;
+                    pipe_config
+                        .integrations
+                        .clone(),
+                    crate::integrations::PipeErrorEvent::new(&pipe_config, msg.clone()).at_stage("circuit_breaker"),
+                );
             }
             crate::pipes::metrics::spawn_pipe_failure_metric(
                 state.metrics_store.clone(),
@@ -607,15 +634,19 @@ async fn execute_pipe_in_context(
                 .map(|m| crate::rejection_taxonomy::classify_global(&m.raw_reasons, &m.source))
                 .unwrap_or_default();
             // Trigger error integration
-            if let Some(integration_store) = &state.notification_store {
-                crate::integrations::trigger_pipe_error(
+            if let Some(integration_store) = state
+                .notification_store
+                .clone()
+            {
+                crate::integrations::spawn_pipe_error(
                     integration_store,
-                    &pipe_config.integrations,
-                    &crate::integrations::PipeErrorEvent::new(&pipe_config, body.clone())
+                    pipe_config
+                        .integrations
+                        .clone(),
+                    crate::integrations::PipeErrorEvent::new(&pipe_config, body.clone())
                         .at_stage(gov_block_stage.clone())
                         .with_categories(&block_categories),
-                )
-                .await;
+                );
             }
             // Signed governance record for the blocked sandbox interaction: the
             // caller prompt and the rejecting stage (with its evaluated content
@@ -667,13 +698,17 @@ async fn execute_pipe_in_context(
         Err(e) => {
             error!("[PIPE:{}] Pipe execution failed: {}", pipe_id, e);
             // Trigger error integration
-            if let Some(integration_store) = &state.notification_store {
-                crate::integrations::trigger_pipe_error(
+            if let Some(integration_store) = state
+                .notification_store
+                .clone()
+            {
+                crate::integrations::spawn_pipe_error(
                     integration_store,
-                    &pipe_config.integrations,
-                    &crate::integrations::PipeErrorEvent::new(&pipe_config, e.to_string()).at_stage("execution"),
-                )
-                .await;
+                    pipe_config
+                        .integrations
+                        .clone(),
+                    crate::integrations::PipeErrorEvent::new(&pipe_config, e.to_string()).at_stage("execution"),
+                );
             }
             crate::pipes::metrics::spawn_pipe_failure_metric(
                 state.metrics_store.clone(),
@@ -797,6 +832,7 @@ async fn execute_pipe_in_context(
         info!("[PIPE:{}] pipe integrations count = {}", pipe_id, pipe_config.integrations.len());
 
         let execution = crate::integrations::pipe_integration_triggers::PipeExecution {
+            stamp: crate::integrations::event_stamp::EventStamp::now(),
             pipe_id: pipe_id.clone(),
             pipe_name: pipe_config.name.clone(),
             input_tokens: metrics.input_tokens,
@@ -807,6 +843,7 @@ async fn execute_pipe_in_context(
             provider: metrics.provider.clone(),
             model: metrics.model.clone(),
             trace_id: metrics.trace_id.clone(),
+            span: crate::observability::request_context::RequestSpan::current(),
             success: true,
             error_message: None,
             currency: crate::integrations::pipe_integration_triggers::usd_currency(),
@@ -818,9 +855,13 @@ async fn execute_pipe_in_context(
             response_content: None,
         };
 
-        info!("[PIPE:{}] Calling trigger_pipe_executed", pipe_id);
-        crate::integrations::trigger_pipe_executed(integration_store, &pipe_config.integrations, &execution).await;
-        info!("[PIPE:{}] trigger_pipe_executed returned", pipe_id);
+        crate::integrations::spawn_pipe_executed(
+            integration_store.clone(),
+            pipe_config
+                .integrations
+                .clone(),
+            execution,
+        );
     } else {
         info!("[PIPE:{}] notification_store is None - integrations will not fire", pipe_id);
     }
@@ -911,6 +952,9 @@ async fn execute_pipe_stream_in_context(
             }
             Err((code, msg)) => return (code, msg).into_response(),
         };
+    if let Err(refused) = check_sandbox_models(&pipe_config, Some(&request.request)) {
+        return refused.into_response();
+    }
 
     // Streaming bypasses response-side stages, so a surface with a Jury /
     // Mirror decider / response prompt guard (or a non-streamable schema) cannot
@@ -1508,7 +1552,38 @@ pub struct BudgetUsageResponse {
 
 #[cfg(test)]
 mod tests {
-    use super::build_caller_auth_header;
+    use super::{build_caller_auth_header, sandbox_trace_id};
+    use crate::observability::trace_context::normalize_trace_id;
+
+    /// Whether `id` is a trace id in its written form: 32 lowercase
+    /// hexadecimal digits, not all zero.
+    fn is_written_trace_id(id: &str) -> bool {
+        normalize_trace_id(id).as_deref() == Some(id)
+    }
+
+    #[test]
+    fn a_sandbox_execution_without_a_trace_id_gets_one_in_its_written_form() {
+        for supplied in [None, Some("")] {
+            let minted = sandbox_trace_id(supplied);
+            assert!(is_written_trace_id(&minted), "minted for {supplied:?}: {minted:?}");
+        }
+    }
+
+    #[test]
+    fn a_supplied_trace_id_is_kept_in_its_written_form() {
+        let written = "0af7651916cd43dd8448eb211c80319c";
+        for supplied in [written, "0AF7651916CD43DD8448EB211C80319C", "0af76519-16cd-43dd-8448-eb211c80319c"] {
+            assert_eq!(sandbox_trace_id(Some(supplied)), written, "supplied {supplied:?}");
+        }
+    }
+
+    #[test]
+    fn a_supplied_value_that_is_not_a_trace_id_is_replaced() {
+        for supplied in ["not-a-trace", "00000000000000000000000000000000", "0af7651916cd43dd8448eb211c80319c\n", " "] {
+            let replaced = sandbox_trace_id(Some(supplied));
+            assert!(is_written_trace_id(&replaced), "replaced {supplied:?} with {replaced:?}");
+        }
+    }
 
     #[test]
     fn caller_auth_header_adds_bearer_scheme() {

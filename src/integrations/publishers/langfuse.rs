@@ -52,6 +52,19 @@ fn content_value(
 }
 
 impl LangfusePublisher {
+    /// The error for an ingestion request Langfuse answered with an error
+    /// status, marked transient or permanent as a webhook's answer is.
+    async fn refused(response: reqwest::Response) -> anyhow::Error {
+        let status = response.status();
+        let headers = response.headers().clone();
+        let body = response
+            .text()
+            .await
+            .unwrap_or_default();
+        error!("Langfuse ingestion failed with status {}: {}", status, body);
+        super::answered(status, &headers, anyhow::anyhow!("Langfuse ingestion failed: {} - {}", status, body))
+    }
+
     /// Build the Langfuse ingestion batch (a trace-create plus a
     /// generation-create) from the pipe-execution runtime variables.
     fn build_batch(variables: &HashMap<String, String>) -> Value {
@@ -207,19 +220,13 @@ impl IntegrationPublisher for LangfusePublisher {
             .json(&payload)
             .send()
             .await
-            .context("Failed to send Langfuse ingestion request")?;
+            .map_err(|e| super::unanswered(e, "Failed to send Langfuse ingestion request"))?;
 
         if response.status().is_success() {
             info!("Langfuse trace sent via integration: {}", integration.name);
             Ok(())
         } else {
-            let status = response.status();
-            let body = response
-                .text()
-                .await
-                .unwrap_or_default();
-            error!("Langfuse ingestion failed with status {}: {}", status, body);
-            Err(anyhow::anyhow!("Langfuse ingestion failed: {} - {}", status, body))
+            Err(Self::refused(response).await)
         }
     }
 
@@ -238,6 +245,27 @@ impl IntegrationPublisher for LangfusePublisher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_langfuse_answer_is_read_like_a_webhook_answer() {
+        use crate::integrations::delivery::{Failure, failure_of};
+        use crate::integrations::publishers::test_answer;
+
+        for (status, retry_after, expected) in [
+            (
+                503,
+                Some("3"),
+                Failure::Transient {
+                    retry_after: Some(std::time::Duration::from_secs(3)),
+                },
+            ),
+            (500, None, Failure::Transient { retry_after: None }),
+            (401, Some("3"), Failure::Permanent),
+        ] {
+            let refused = LangfusePublisher::refused(test_answer(status, retry_after)).await;
+            assert_eq!(failure_of(&refused), expected, "{status}");
+        }
+    }
 
     #[test]
     fn build_batch_shapes_trace_and_generation() {

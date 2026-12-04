@@ -40,6 +40,19 @@ Feature: LLM Surface governance records
     And the latest governance record contains blocked prompt "This is blocked"
     And provider "bravo" received no chat completion requests
 
+  Scenario: A blocked record continues the caller's trace
+    Given provider "bravo" can return chat completions
+    And the operator can use the Admin API
+    And the operator has published LLM Surface "governed-chat" for route "/governed-chat" targeting provider "bravo"
+    And governance recording is enabled with body capture for LLM Surface "governed-chat"
+    And LLM Surface "governed-chat" uses Prompt Guard to reject prompts matching "blocked"
+    And the caller has been rejected after sending chat prompt "This is blocked" to LLM Surface "governed-chat" with a traceparent set
+    When the operator reviews the latest governance record for LLM Surface "governed-chat"
+    Then the governance record request succeeds
+    And the latest governance record continues the caller's trace
+    And the latest governance record names the caller's span as its parent span
+    And provider "bravo" received no chat completion requests
+
   Scenario: Body capture can be disabled without losing tamper evidence
     Given provider "bravo" returns chat completion "Private answer"
     And the operator can use the Admin API

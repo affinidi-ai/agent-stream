@@ -21,6 +21,13 @@ pub trait NotificationStore: Send + Sync {
         id: &str,
     ) -> Result<Option<Notification>>;
 
+    /// List the notifications of every user, newest first, with deleted ones
+    /// only when `include_deleted` is set.
+    async fn list_all(
+        &self,
+        include_deleted: bool,
+    ) -> Result<Vec<Notification>>;
+
     /// List all notifications for a specific user (excluding deleted ones by default)
     async fn list_for_user(
         &self,

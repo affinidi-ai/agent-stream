@@ -700,6 +700,23 @@ mod tests {
         assert!(!keeps(&pipe, "model"));
     }
 
+    #[test]
+    fn every_variant_keeps_the_base_surfaces_team_attribution() {
+        let mut pipe = base_pipe();
+        pipe.team_attribution =
+            Some(serde_json::from_value(serde_json::json!({ "enabled": true })).expect("team attribution"));
+        let mut snapshot = variant_with_model("v-snapshot", "snapshot", "gpt-4o-mini", "secret-base");
+        snapshot.overrides.complete = true;
+        pipe.variants = vec![variant_with_model("v-sparse", "sparse", "gpt-4o-mini", "secret-base"), snapshot];
+
+        for alias in ["sparse", "snapshot"] {
+            let resolved = pipe
+                .resolve_variant(Some(alias))
+                .expect("resolves");
+            assert_eq!(resolved.team_attribution, pipe.team_attribution, "{alias}");
+        }
+    }
+
     fn variant_with_model(
         id: &str,
         alias: &str,

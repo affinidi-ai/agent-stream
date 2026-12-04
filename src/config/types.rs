@@ -1843,6 +1843,10 @@ impl Default for DriftBootstrapConfig {
     }
 }
 
+fn default_max_in_flight_integration_deliveries() -> usize {
+    crate::integrations::DEFAULT_IN_FLIGHT_DELIVERIES
+}
+
 fn default_drift_re_alert_interval_mins() -> u64 {
     60
 }
@@ -1939,6 +1943,13 @@ pub struct BootstrapConfig {
     /// WebSocket broadcast channel buffer size (default: 500)
     #[serde(default = "default_websocket_broadcast_buffer")]
     pub websocket_broadcast_buffer: usize,
+
+    /// Integration deliveries a Surface's events may have running at once,
+    /// retries included (at least 1, default 1024). A Surface event raised while
+    /// all of them run is dropped and counted, so a slow destination cannot hold
+    /// events and their content without bound.
+    #[serde(default = "default_max_in_flight_integration_deliveries")]
+    pub max_in_flight_integration_deliveries: usize,
 
     /// How long to keep metrics in minutes (default: 360 = 6 hours)
     #[serde(default = "default_metrics_retention_minutes")]
