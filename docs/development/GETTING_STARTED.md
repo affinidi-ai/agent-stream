@@ -118,7 +118,7 @@ Install these before starting:
 | Python 3 with `venv` | Used by `make install-deps` for the changelog tooling, which it installs into a repository-local `.venv`. Debian and Ubuntu ship the venv support separately, in `python3-venv` |
 | A WebAuthn-capable browser and authenticator | For example, Safari or Chrome with Touch ID, or a compatible security key |
 
-The dependency target installs the additional Rust tools, native packages, command-line tools, the Python packages the changelog tooling needs (into a repository-local `.venv`), and the Git hooks used by the repository.
+`make install-deps`, the macOS dependency target, installs the additional Rust tools, native packages, and command-line tools used by the repository, the Python packages the changelog tooling needs (into a repository-local `.venv`), and the Git hooks that run the pre-commit checks. Only the package installation is macOS-specific; on Linux you install the packages yourself and run the Python and Git hook targets directly, as [Linux (native)](#linux-native) describes.
 
 ### Build And Run
 
@@ -164,7 +164,18 @@ sudo apt-get install -y --no-install-recommends \
   pkg-config protobuf-compiler xmlsec1
 ```
 
-Then install Rust `1.95.0` or newer via [rustup](https://rustup.rs) and Node.js 22 or newer with npm (the [`Dockerfile`](../../Dockerfile) builds with 22), and run `make run-debug`. `make install-deps` is macOS-only, so run its two cross-platform targets yourself: `make install-git-hooks` installs the hooks in [`.pre-commit-config.yaml`](../../.pre-commit-config.yaml), which run gitleaks over your commits and need `pre-commit` on PATH first (from your distribution's package or `pipx install pre-commit`); `make install-python-deps` installs PyYAML into `.venv` for `make lint-changelog`, and names the package to install when `python3` cannot create a virtual environment. The setup and run scripts are portable bash. On Linux the self-signed certificate is not added to the system trust store; accept the browser warning or use `curl -k`.
+Then install Rust `1.95.0` or newer via [rustup](https://rustup.rs) and Node.js 22 or newer with npm (the [`Dockerfile`](../../Dockerfile) builds with 22), and run `make run-debug`.
+
+`make install-deps` is the macOS wrapper around the Homebrew packages plus two targets that work on every platform. Run those two yourself:
+
+```bash
+make install-git-hooks
+make install-python-deps
+```
+
+`make install-git-hooks` installs the hooks in [`.pre-commit-config.yaml`](../../.pre-commit-config.yaml), which run gitleaks over your commits; they are the only secret scanning in this repository, so without them nothing scans what you commit. It needs `pre-commit` on PATH first, from your distribution's package or `pipx install pre-commit`; pre-commit fetches gitleaks itself. `make install-python-deps` installs PyYAML into `.venv` for `make lint-changelog`, and names the package to install when `python3` cannot create a virtual environment.
+
+The setup and run scripts are portable bash. On Linux the self-signed certificate is not added to the system trust store; accept the browser warning or use `curl -k`.
 
 ### Open The Dashboard
 

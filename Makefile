@@ -221,8 +221,10 @@ install-python-deps: ## Install the Python packages the changelog tooling needs,
 	@# Nothing here fails the build: a missing python3, a python3 that cannot build
 	@# a venv and a pip that cannot reach the index all warn and return 0. The cost
 	@# is only 'make lint-changelog', which guards itself and says so at the point
-	@# of use. `.SHELLFLAGS` runs every recipe with -eu -o pipefail, so those
-	@# guards are mandatory. Success is decided by
+	@# of use, and this target is a prerequisite of install-deps, so failing would
+	@# take the whole dependency install down with it. `.SHELLFLAGS` runs every
+	@# recipe with -eu -o pipefail, so those guards are mandatory: one unguarded
+	@# command that fails aborts the whole install-deps run. Success is decided by
 	@# importing yaml rather than by the venv existing: a venv whose pip install
 	@# failed is present and empty, and reporting that as installed is what sends
 	@# lint-changelog to a broken interpreter.
@@ -904,7 +906,7 @@ ci-gherkin: ## CI job gherkin: the linter's self-test, then the feature files an
 	@python3 scripts/bdd-gherkin.py --self-test
 	@python3 scripts/bdd-gherkin.py --lint
 
-ci-changelog: ## CI job changelog: validator tests, then, off main, the release check and a committed fragment for this branch against CI_BASE (needs PyYAML: run 'make install-python-deps')
+ci-changelog: ## CI job changelog: validator tests, then, off main, the release check and a committed fragment for this branch against CI_BASE (needs PyYAML)
 	@$(CHANGELOG_PY) -m unittest discover -s .github/scripts -p 'test_*.py'
 	@branch="$$(git rev-parse --abbrev-ref HEAD)"; \
 	if [ "$$branch" != "main" ] && [ "$$branch" != "HEAD" ]; then \

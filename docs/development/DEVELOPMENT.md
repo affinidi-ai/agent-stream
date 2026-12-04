@@ -31,6 +31,12 @@ both GNU and BSD `sed`. On macOS, `make config-certs` also adds the development 
 the system keychain; on Linux it leaves the trust store unchanged.
 [`GETTING_STARTED.md`](GETTING_STARTED.md#linux-native) covers the Linux build dependencies.
 
+The Git hooks in [`.pre-commit-config.yaml`](../../.pre-commit-config.yaml) are installed by
+`make install-deps` and `make install-git-hooks`. Pass `SKIP_GIT_HOOKS=1` to either target to keep
+your own hooks instead: the install is skipped, so this repository's pre-commit checks, the gitleaks
+secret scan included, do not run locally. Only `1`, `true` and `yes` skip the install; every other
+value installs the hooks, and `make install-git-hooks` installs them whenever you want them back.
+
 Run `make help` to list every available target with a short description.
 
 ## Native Development
@@ -348,6 +354,17 @@ make check
 make test-module test="<module name>"
 ```
 
+### Changelog Fragments
+
+```bash
+make lint-changelog
+```
+
+`make lint` ends with this check. It validates the fragments under `.changelog/wip/` the way CI
+does and requires one for the current branch; [`AGENTS.md`](../../AGENTS.md) defines their format. It
+needs PyYAML, either in the repository-local `.venv` that `make install-python-deps` creates or in a
+`python3` on `PATH` that already has it.
+
 ### Full Local Preflight
 
 ```bash
@@ -397,7 +414,7 @@ one at a time on a machine short of memory. Each group is reported as it ends, a
 mode only, every 30 seconds (`PROGRESS_SECS`, `0` for never) each group still running is named
 with its time so far and its log's last line; `make local` reports the same way. Clippy builds
 in `target/ci-clippy` and coverage in `target/llvm-cov-target`, beside the surface BDD suite in
-`target/`. The changelog job needs PyYAML (`make install-python-deps` installs it into `.venv`) and, as in CI, looks for the branch's fragment in the
+`target/`. The changelog job needs PyYAML and, as in CI, looks for the branch's fragment in the
 commits since `CI_BASE` (`origin/main`), so commit it first. Not run: the non-blocking smoke
 job, `rust-scan`, the PR title check and the release workflows.
 
