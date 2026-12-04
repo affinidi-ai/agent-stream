@@ -442,7 +442,7 @@ Retirement notices come from `GET /v1/pipes-model-lifecycle` through
   `pipe-decider`, `pipe-candidate-<i>`, `pipe-prompt-guard-request`, or `__surface__` for
   the cache embedder). The page switches to that Variant first, then opens the node's
   full-page editor. The dashboard
-  has no rollback button.
+has no rollback button.
 
 ## Monitoring pages
 
@@ -461,22 +461,29 @@ Retirement notices come from `GET /v1/pipes-model-lifecycle` through
   Team and Member Caps & Limits tabs read them from `/teams/{id}/usage` and
   `/members/{id}/usage` (the Team tab falls back to billed telemetry without a report);
   the Teams and Members lists read `/teams/usage` and `/members/usage` through
-  `useBudgetUsage`, sort their Budget and Tokens columns by them, and keep the bars at zero
-  when the read fails. A Team's Usage tab reads each member row and member chart line from
-  `teamMemberKey` (`team:{teamId}:member:{memberId}`), that Member's usage within the Team,
-  which exists only for usage recorded since this version was installed.
+  `useBudgetUsage` and sort their Budget and Tokens columns by them. When that read fails,
+  `useBudgetUsage` reports `failed`, the list shows `BudgetUsageUnavailableNotice`
+  (`role="status"`, `teams-budget-usage-unavailable` / `members-budget-usage-unavailable`),
+  and each `CapUsageBar` gets `used={null}`, which shows a dash against the cap instead of
+  a zero bar. The row types of these reports live in `components/usage/usageReports.ts`. A
+  Team's Usage tab reads each member row and member chart line from `teamMemberKey`
+  (`team:{teamId}:member:{memberId}`), that Member's usage within the Team, which holds
+  only usage recorded after the `double_counted_before` marker.
   `useUsageHistory` reads `double_counted_before` (unix seconds) from `/telemetry/history`
   once per page load, `null` on a fresh install or on error. While the selected window
-  starts before it, `UsageHistoryNotice` (`role="status"`) says usage before then was
-  recorded by an earlier version that counted calls made through an IDE Surface twice, on
-  the Dashboard (`dashboard-usage-history-notice`), a Member's Usage tab
-  (`member-usage-history-notice`) and a Team's Usage tab (`team-usage-history-notice`),
-  where it adds that per-member figures start then. `UsageSummary` shows
-  Spend (`usage-summary-spend`) with the billed amount beneath it (`usage-summary-billed`,
+  starts before it, `UsageHistoryNotice` (`role="status"`) says usage before then may count
+  calls made through an IDE Surface twice, on the Dashboard
+  (`dashboard-usage-history-notice`), a Member's Usage tab (`member-usage-history-notice`)
+  and a Team's Usage tab (`team-usage-history-notice`), where it adds that per-member
+  figures start then. `UsageSummary` shows Spend (`usage-summary-spend`) with the billed amount beneath it (`usage-summary-billed`,
   same tooltip) and a Billed column per row. Client totals summed over `pipe_stats` (the
   Dashboard cache hit rate, the Tasks page totals) leave out IDE Surfaces through
   `withoutIdeSurfaces` (`utils/ideSurfaceStats.ts`), since their stats repeat calls their
-  member LLM Surfaces hold; per-Surface rows and charts keep them.
+  Catalogue members hold; per-Surface rows and charts keep them. `isIdeSurface` is the one
+  test for an IDE Surface, and `usePipeList` / `useIdeSurfaceIds` read `/pipes`; both are
+  `null` until loaded and on error, and `withoutIdeSurfaces` then returns `null`, so the
+  Dashboard hides its cache cards and the Tasks page shows a dash for its totals rather
+  than a figure that counts IDE Surface calls twice.
 - **Governance Records** (`src/pages/GovernanceRecordsPage/`, route `/governance`, sidebar
   under Monitoring, gated by `governance.view`): pick a recorded Surface by name, scan its
   signed records (cards show Surface name, description, id, and interaction time), inspect

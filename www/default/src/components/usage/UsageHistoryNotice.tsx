@@ -13,8 +13,8 @@ interface UsageHistoryNoticeProps {
   'data-testid': string;
 }
 
-/** Says that usage recorded before this appliance's upgrade may count calls made through
- * an IDE Surface twice, while the selected window starts before that instant. */
+/** Says that usage recorded before the `double_counted_before` marker may count calls made
+ * through an IDE Surface twice, while the selected window starts before that instant. */
 const UsageHistoryNotice: React.FC<UsageHistoryNoticeProps> = ({
   windowSecs,
   endOffset,

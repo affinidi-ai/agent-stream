@@ -4,8 +4,9 @@ import { BILLED_SPEND_HINT, formatUsd } from './usageSeries';
 export type CapKind = 'usd' | 'tokens';
 
 interface CapUsageBarProps {
-  /** Amount consumed this month: billed USD spend, or tokens. */
-  used: number;
+  /** Amount consumed this month: billed USD spend, or tokens. `null` when it could not be
+   * read, which shows a dash rather than an empty bar. */
+  used: number | null;
   /** The monthly cap. `null`/`undefined`/`0` means no limit. */
   cap?: number | null;
   kind: CapKind;
@@ -19,6 +20,8 @@ const formatTokens = (n: number): string => {
   return Math.round(n).toLocaleString();
 };
 
+export const USAGE_UNAVAILABLE_HINT = 'Usage could not be loaded';
+
 const fmt = (value: number, kind: CapKind): string =>
   kind === 'usd' ? formatUsd(value) : formatTokens(value);
 
@@ -29,10 +32,21 @@ const fmt = (value: number, kind: CapKind): string =>
 const CapUsageBar: React.FC<CapUsageBarProps> = ({ used, cap, kind, compact = false }) => {
   const hasCap = cap !== null && cap !== undefined && cap > 0;
   const isUsd = kind === 'usd';
+  const cls = `cap-usage${compact ? ' cap-usage--compact' : ''}`;
+
+  if (used === null) {
+    return (
+      <div className={cls}>
+        <span className="cap-usage__caption text-muted" title={USAGE_UNAVAILABLE_HINT}>
+          {hasCap ? `— / ${fmt(cap as number, kind)}` : '—'}
+        </span>
+      </div>
+    );
+  }
+
   const usedLabel = fmt(used, kind);
   const usedCaption = isUsd ? `${usedLabel} billed` : usedLabel;
   const hint = isUsd ? BILLED_SPEND_HINT : undefined;
-  const cls = `cap-usage${compact ? ' cap-usage--compact' : ''}`;
 
   if (!hasCap) {
     return (

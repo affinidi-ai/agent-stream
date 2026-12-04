@@ -4,8 +4,12 @@ import { useApp } from '../context/AppContext';
 import { WS_NONE, WS_DASHBOARD } from '../utils/wsSubscriptions';
 import { topAndTail, formatDateTime, formatDuration } from '../utils/stringUtils';
 import { useFabricResolver } from '../utils/useFabricResolver';
-import { withoutIdeSurfaces } from '../utils/ideSurfaceStats';
-import { apiClient } from '../api';
+import {
+  ideSurfaceIds as ideSurfaceIdsOf,
+  isIdeSurface,
+  usePipeList,
+  withoutIdeSurfaces,
+} from '../utils/ideSurfaceStats';
 import { AppButton } from '../components/shared/AppButton';
 import { EmptyState } from '../components/shared/EmptyState';
 
@@ -22,31 +26,22 @@ const TasksPage: React.FC = () => {
   // "Ungrouped" row inside the LLM section.
   type PipeSurfaceKind = 'llm' | 'ide';
   type PipeSurface = { id: string; name: string; kind: PipeSurfaceKind };
-  const [pipeSurfaces, setPipeSurfaces] = useState<PipeSurface[]>([]);
-  useEffect(() => {
-    let cancelled = false;
-    apiClient
-      .get<Array<{ id: string; name: string; pipe_type?: { type?: string } }>>('/pipes')
-      .then(({ data }) => {
-        if (cancelled) return;
-        setPipeSurfaces(
-          (data ?? [])
-            .map(p => {
-              const t = p.pipe_type?.type;
-              const kind: PipeSurfaceKind | undefined =
-                t === 'llm' ? 'llm' : t === 'ide_catalog' ? 'ide' : undefined;
-              return kind ? { id: p.id, name: p.name, kind } : undefined;
-            })
-            .filter((p): p is PipeSurface => p !== undefined)
-        );
-      })
-      .catch(() => {
-        // Non-fatal: the tasks panel still works without LLM-surface grouping.
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  // Without the list the tasks panel still works, ungrouped.
+  const pipes = usePipeList();
+  const pipeSurfaces = useMemo<PipeSurface[]>(
+    () =>
+      (pipes ?? [])
+        .map(p => {
+          const kind: PipeSurfaceKind | undefined = isIdeSurface(p)
+            ? 'ide'
+            : p.pipe_type?.type === 'llm'
+              ? 'llm'
+              : undefined;
+          return kind ? { id: p.id, name: p.name ?? p.id, kind } : undefined;
+        })
+        .filter((p): p is PipeSurface => p !== undefined),
+    [pipes]
+  );
 
   const { pipeById, pipeByName } = useMemo(() => {
     const byId = new Map<string, PipeSurface>();
@@ -58,10 +53,7 @@ const TasksPage: React.FC = () => {
     return { pipeById: byId, pipeByName: byName };
   }, [pipeSurfaces]);
 
-  const ideSurfaceIds = useMemo(
-    () => new Set(pipeSurfaces.filter(p => p.kind === 'ide').map(p => p.id)),
-    [pipeSurfaces]
-  );
+  const ideSurfaceIds = useMemo(() => (pipes ? ideSurfaceIdsOf(pipes) : null), [pipes]);
 
   const resolvePipe = useCallback(
     (task: any): PipeSurface | undefined => {
@@ -145,8 +137,8 @@ const TasksPage: React.FC = () => {
 
   // Pipe metrics from the standard metrics endpoint
   const pipeStats = stats?.metrics?.pipe_stats || [];
-  // The totals leave out IDE Surfaces: their stats repeat calls their member LLM
-  // Surfaces already hold.
+  // The totals leave out IDE Surfaces: their stats repeat calls their Catalogue
+  // members already hold. They show a dash until the IDE Surfaces are known.
   const countedPipeStats = withoutIdeSurfaces(pipeStats, ideSurfaceIds);
 
   // Resolve fabric:// task targets to "<gatewayName> / <surfaceName>".
@@ -1071,8 +1063,10 @@ const TasksPage: React.FC = () => {
                         </div>
                         <div className="h5 mb-0 font-weight-bold text-gray-800">
                           {countedPipeStats
-                            .reduce((sum, p) => sum + p.total_requests, 0)
-                            .toLocaleString()}
+                            ? countedPipeStats
+                                .reduce((sum, p) => sum + p.total_requests, 0)
+                                .toLocaleString()
+                            : '—'}
                         </div>
                       </div>
                       <div className="col-auto">
@@ -1093,6 +1087,7 @@ const TasksPage: React.FC = () => {
                         </div>
                         <div className="h5 mb-0 font-weight-bold text-gray-800">
                           {(() => {
+                            if (!countedPipeStats) return '—';
                             const total = countedPipeStats.reduce(
                               (sum, p) => sum + p.total_input_tokens + p.total_output_tokens,
                               0
@@ -1120,7 +1115,9 @@ const TasksPage: React.FC = () => {
                           Total Cost
                         </div>
                         <div className="h5 mb-0 font-weight-bold text-gray-800">
-                          ${countedPipeStats.reduce((sum, p) => sum + p.total_cost, 0).toFixed(4)}
+                          {countedPipeStats
+                            ? `$${countedPipeStats.reduce((sum, p) => sum + p.total_cost, 0).toFixed(4)}`
+                            : '—'}
                         </div>
                       </div>
                       <div className="col-auto">

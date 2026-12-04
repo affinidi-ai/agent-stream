@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useLimitGuard } from '../hooks/useLimitGuard';
 import { apiClient } from '../api';
 import CapUsageBar from '../components/usage/CapUsageBar';
+import BudgetUsageUnavailableNotice from '../components/usage/BudgetUsageUnavailableNotice';
 import { useBudgetUsage, type BudgetUsage } from '../components/usage/useBudgetUsage';
 import { DeleteButton } from '../components/shared/DeleteButton';
 import SearchInput from '../components/shared/SearchInput';
@@ -19,8 +20,8 @@ import {
   primaryIdentifier,
   primaryIdentifierValue,
   type Member,
-  type MemberUsageReport,
 } from './EditMemberPage/memberHelpers';
+import type { MemberUsageReport } from '../components/usage/usageReports';
 
 const PAGE_SIZE = 10;
 
@@ -76,7 +77,7 @@ const MembersPage: React.FC<MembersPageProps> = ({
   const canDelete = hasPermission('members.delete');
 
   const [members, setMembers] = useState<Member[]>([]);
-  const usage = useBudgetUsage('/members/usage', reportMemberId);
+  const { usage, failed: usageFailed } = useBudgetUsage('/members/usage', reportMemberId);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [internalSearch, setInternalSearch] = useState('');
@@ -205,6 +206,10 @@ const MembersPage: React.FC<MembersPageProps> = ({
 
   return (
     <div className={controlled ? undefined : 'container-fluid'}>
+      {usageFailed && (
+        <BudgetUsageUnavailableNotice data-testid="members-budget-usage-unavailable" />
+      )}
+
       {error && (
         <div className="alert alert-danger alert-dismissible fade show" role="alert">
           {error}
@@ -344,7 +349,7 @@ const MembersPage: React.FC<MembersPageProps> = ({
                           </td>
                           <td>
                             <CapUsageBar
-                              used={usage.get(member.id)?.cost ?? 0}
+                              used={usageFailed ? null : (usage.get(member.id)?.cost ?? 0)}
                               cap={member.monthly_budget_usd}
                               kind="usd"
                               compact
@@ -352,7 +357,7 @@ const MembersPage: React.FC<MembersPageProps> = ({
                           </td>
                           <td>
                             <CapUsageBar
-                              used={usage.get(member.id)?.tokens ?? 0}
+                              used={usageFailed ? null : (usage.get(member.id)?.tokens ?? 0)}
                               cap={member.monthly_token_cap}
                               kind="tokens"
                               compact

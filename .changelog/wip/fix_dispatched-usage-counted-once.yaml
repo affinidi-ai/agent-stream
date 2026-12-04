@@ -94,6 +94,20 @@ changes:
         on several projects showed the same figure in every Team. Usage is now also
         recorded per Member within each Team, and the rows read it. Usage recorded
         before upgrading has no such series.
+    - timestamp: '2026-12-04T13:10:00.000Z'
+      title: Say when budget figures could not be loaded instead of showing empty bars
+      description: >-
+        When the Members or Teams list could not read the enforced budget figures, every
+        budget bar showed 0%, which looked like no spend. The lists now show a notice
+        that the figures could not be loaded and a dash in place of each bar.
+    - timestamp: '2026-12-04T13:10:00.000Z'
+      title: Wait for the Surface list before showing totals that leave out IDE Surfaces
+      description: >-
+        The Dashboard's response-cache totals and the Tasks page's request, token and
+        cost totals leave out IDE Surfaces, but while the Surface list was loading, or
+        if it failed, they showed the totals with IDE Surfaces included, counting their
+        calls twice. The Dashboard's cache cards now wait for the list and the Tasks
+        totals show a dash until it loads.
   removed: []
   security: []
   breaking: []

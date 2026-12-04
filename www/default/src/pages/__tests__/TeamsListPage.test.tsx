@@ -83,13 +83,26 @@ describe('TeamsListPage budget bars', () => {
     expect(mockGet.mock.calls.some(([url]) => String(url).startsWith('/telemetry'))).toBe(false);
   });
 
-  it('keeps the bars at zero when the usage report fails', async () => {
+  it('says the figures could not be loaded, and shows no zero bars, when the usage report fails', async () => {
     serve([team('t1', 'Platform')], () => Promise.reject(new Error('forbidden')));
     renderPage();
 
+    expect(await screen.findByTestId('teams-budget-usage-unavailable')).toHaveAttribute(
+      'role',
+      'status'
+    );
     const row = await screen.findByRole('row', { name: /Platform/ });
-    expect(await within(row).findByText('$0.00 billed / $10.00')).toBeInTheDocument();
-    expect(within(row).getByText('0 / 1.0K')).toBeInTheDocument();
+    expect(within(row).getByText('— / $10.00')).toBeInTheDocument();
+    expect(within(row).getByText('— / 1.0K')).toBeInTheDocument();
+    expect(row).not.toHaveTextContent('$0.00');
+  });
+
+  it('shows no unavailable notice when the usage report loads', async () => {
+    serve([team('t1', 'Platform')], () => Promise.resolve({ data: [summary('t1', 1, 300)] }));
+    renderPage();
+
+    await screen.findByText('$1.00 billed / $10.00');
+    expect(screen.queryByTestId('teams-budget-usage-unavailable')).not.toBeInTheDocument();
   });
 
   it('sorts by the enforced spend and tokens', async () => {

@@ -1,6 +1,6 @@
 import React from 'react';
 import { render, screen } from '@testing-library/react';
-import CapUsageBar from '../CapUsageBar';
+import CapUsageBar, { USAGE_UNAVAILABLE_HINT } from '../CapUsageBar';
 import { BILLED_SPEND_HINT } from '../usageSeries';
 
 describe('CapUsageBar', () => {
@@ -25,6 +25,19 @@ describe('CapUsageBar', () => {
     expect(screen.getByRole('progressbar')).toHaveAttribute('aria-label', '1.5K of 3.0K (50.0%)');
     expect(screen.queryByText(/billed/)).not.toBeInTheDocument();
     expect(screen.queryByTitle(BILLED_SPEND_HINT)).not.toBeInTheDocument();
+  });
+
+  it('shows a dash against the cap, and no bar, when the figure could not be read', () => {
+    render(<CapUsageBar used={null} cap={10} kind="usd" />);
+    expect(screen.getByTitle(USAGE_UNAVAILABLE_HINT)).toHaveTextContent('— / $10.00');
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+    expect(screen.queryByText(/billed/)).not.toBeInTheDocument();
+  });
+
+  it('shows only a dash for an unreadable figure with no limit', () => {
+    render(<CapUsageBar used={null} kind="tokens" />);
+    expect(screen.getByTitle(USAGE_UNAVAILABLE_HINT)).toHaveTextContent(/^—$/);
+    expect(screen.queryByText(/no limit/)).not.toBeInTheDocument();
   });
 
   it('leaves an unlimited token figure without the billed label', () => {

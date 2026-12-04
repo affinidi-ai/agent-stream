@@ -775,16 +775,18 @@ const Dashboard: React.FC = () => {
   // stats is already declared at the top of the component
   const pipeStats = stats?.metrics?.pipe_stats ?? [];
   // Response-cache effectiveness summed across every surface. IDE Surfaces are
-  // left out: their stats repeat calls their member LLM Surfaces already hold.
-  const cacheTotals = withoutIdeSurfaces(pipeStats as any[], ideSurfaceIds).reduce(
-    (acc, p) => ({
-      hits: acc.hits + (p.cache_hits ?? 0),
-      savedCost: acc.savedCost + (p.cache_saved_cost ?? 0),
-      savedTokens: acc.savedTokens + (p.cache_saved_tokens ?? 0),
-      requests: acc.requests + (p.total_requests ?? 0),
-    }),
-    { hits: 0, savedCost: 0, savedTokens: 0, requests: 0 }
-  );
+  // left out: their stats repeat calls their Catalogue members already hold. No
+  // totals until the IDE Surfaces are known.
+  const cacheTotals =
+    withoutIdeSurfaces(pipeStats as any[], ideSurfaceIds)?.reduce(
+      (acc, p) => ({
+        hits: acc.hits + (p.cache_hits ?? 0),
+        savedCost: acc.savedCost + (p.cache_saved_cost ?? 0),
+        savedTokens: acc.savedTokens + (p.cache_saved_tokens ?? 0),
+        requests: acc.requests + (p.total_requests ?? 0),
+      }),
+      { hits: 0, savedCost: 0, savedTokens: 0, requests: 0 }
+    ) ?? null;
 
   return (
     <div className="container-fluid" data-testid="page-dashboard">
@@ -897,13 +899,15 @@ const Dashboard: React.FC = () => {
       </div>
 
       {/* Response-cache effectiveness across all surfaces. */}
-      <CacheStatsCards
-        variant="stat"
-        cacheHits={cacheTotals.hits}
-        cacheSavedCost={cacheTotals.savedCost}
-        cacheSavedTokens={cacheTotals.savedTokens}
-        totalRequests={cacheTotals.requests}
-      />
+      {cacheTotals && (
+        <CacheStatsCards
+          variant="stat"
+          cacheHits={cacheTotals.hits}
+          cacheSavedCost={cacheTotals.savedCost}
+          cacheSavedTokens={cacheTotals.savedTokens}
+          totalRequests={cacheTotals.requests}
+        />
+      )}
 
       {/* Charts: every chart shares one dragged window (the rail under each) */}
       <div id="metrics-section"></div>

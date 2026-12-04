@@ -1,5 +1,5 @@
 import type { EntityStatus } from '../../generated/EntityStatus';
-import type { MemberUsageReport } from '../EditMemberPage/memberHelpers';
+import type { MemberUsageReport } from '../../components/usage/usageReports';
 
 export interface Team {
   id: string;

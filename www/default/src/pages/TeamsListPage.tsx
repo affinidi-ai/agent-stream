@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useLimitGuard } from '../hooks/useLimitGuard';
 import { apiClient } from '../api';
 import CapUsageBar from '../components/usage/CapUsageBar';
+import BudgetUsageUnavailableNotice from '../components/usage/BudgetUsageUnavailableNotice';
 import { useBudgetUsage, type BudgetUsage } from '../components/usage/useBudgetUsage';
 import { DeleteButton } from '../components/shared/DeleteButton';
 import SearchInput from '../components/shared/SearchInput';
@@ -67,7 +68,7 @@ const TeamsListPage: React.FC<TeamsListPageProps> = ({
   const canDelete = hasPermission('teams.delete');
 
   const [teams, setTeams] = useState<Team[]>([]);
-  const usage = useBudgetUsage('/teams/usage', summaryTeamId);
+  const { usage, failed: usageFailed } = useBudgetUsage('/teams/usage', summaryTeamId);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [internalSearch, setInternalSearch] = useState('');
@@ -193,6 +194,8 @@ const TeamsListPage: React.FC<TeamsListPageProps> = ({
 
   return (
     <div className={controlled ? undefined : 'container-fluid'}>
+      {usageFailed && <BudgetUsageUnavailableNotice data-testid="teams-budget-usage-unavailable" />}
+
       {error && (
         <div className="alert alert-danger alert-dismissible fade show" role="alert">
           {error}
@@ -313,7 +316,7 @@ const TeamsListPage: React.FC<TeamsListPageProps> = ({
                         </td>
                         <td>
                           <CapUsageBar
-                            used={usage.get(team.id)?.cost ?? 0}
+                            used={usageFailed ? null : (usage.get(team.id)?.cost ?? 0)}
                             cap={team.monthly_budget_usd}
                             kind="usd"
                             compact
@@ -321,7 +324,7 @@ const TeamsListPage: React.FC<TeamsListPageProps> = ({
                         </td>
                         <td>
                           <CapUsageBar
-                            used={usage.get(team.id)?.tokens ?? 0}
+                            used={usageFailed ? null : (usage.get(team.id)?.tokens ?? 0)}
                             cap={team.monthly_token_cap}
                             kind="tokens"
                             compact

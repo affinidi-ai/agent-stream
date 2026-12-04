@@ -13,14 +13,24 @@ interface BudgetUsageRow {
   total_tokens: number;
 }
 
+export interface BudgetUsageState {
+  /** The figures keyed by id. Empty until loaded and on error. */
+  usage: Map<string, BudgetUsage>;
+  /** The read failed, so the figures are unknown rather than zero. */
+  failed: boolean;
+}
+
 /** Fetch the enforced budget figures for every Member (`/members/usage`) or Team
- * (`/teams/usage`) the caller can see, keyed by id. Empty until loaded and on error.
- * `idOf` must keep its identity across renders. */
+ * (`/teams/usage`) the caller can see, keyed by id. `idOf` must keep its identity
+ * across renders. */
 export function useBudgetUsage<T extends BudgetUsageRow>(
   path: '/members/usage' | '/teams/usage',
   idOf: (row: T) => string
-): Map<string, BudgetUsage> {
-  const [usage, setUsage] = useState<Map<string, BudgetUsage>>(() => new Map());
+): BudgetUsageState {
+  const [state, setState] = useState<BudgetUsageState>(() => ({
+    usage: new Map(),
+    failed: false,
+  }));
 
   useEffect(() => {
     const controller = new AbortController();
@@ -28,15 +38,18 @@ export function useBudgetUsage<T extends BudgetUsageRow>(
       .get<T[]>(path, { signal: controller.signal })
       .then(({ data }) => {
         const rows = Array.isArray(data) ? data : [];
-        setUsage(
-          new Map(rows.map(row => [idOf(row), { cost: row.total_cost, tokens: row.total_tokens }]))
-        );
+        setState({
+          usage: new Map(
+            rows.map(row => [idOf(row), { cost: row.total_cost, tokens: row.total_tokens }])
+          ),
+          failed: false,
+        });
       })
       .catch(() => {
-        /* the bars stay at zero on error */
+        if (!controller.signal.aborted) setState({ usage: new Map(), failed: true });
       });
     return () => controller.abort();
   }, [path, idOf]);
 
-  return usage;
+  return state;
 }
