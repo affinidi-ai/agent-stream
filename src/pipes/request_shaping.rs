@@ -117,7 +117,14 @@ pub fn shape_request(
     profile.apply_param_rules(&mut body);
     match profile.api_schema.as_str() {
         "anthropic" => transform_to_anthropic_format(body),
-        "bedrock-anthropic" => transform_to_bedrock_anthropic_format(body),
+        "bedrock-anthropic" => {
+            let model = body
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            transform_to_bedrock_anthropic_format(body, &model)
+        }
         "gemini" => transform_to_gemini_format(body),
         "copilot" => transform_to_copilot_format(body),
         _ => body,
@@ -128,7 +135,14 @@ pub fn shape_request(
 /// native Anthropic API: the model id travels in the URL (so it must NOT appear in the body),
 /// `anthropic_version` is a required BODY field (native Anthropic sends it as a header), and
 /// `metadata` and `service_tier` are rejected as extraneous keys.
-pub(crate) fn transform_to_bedrock_anthropic_format(request: Value) -> Value {
+///
+/// `model` is the Bedrock model the endpoint runs, which decides the thinking shape; the body's
+/// own `model` is ignored since Bedrock does not run it.
+pub(crate) fn transform_to_bedrock_anthropic_format(
+    mut request: Value,
+    model: &str,
+) -> Value {
+    request["model"] = Value::String(model.to_string());
     let mut body = transform_to_anthropic_format(request);
     if let Some(obj) = body.as_object_mut() {
         obj.remove("model");
@@ -1728,6 +1742,18 @@ pub fn transform_from_anthropic_request(body: Value) -> Value {
     {
         out.insert("reasoning".to_string(), reasoning);
     }
+    if let Some(effort) = body
+        .pointer("/output_config/effort")
+        .and_then(Value::as_str)
+        && let Some(reasoning) = out
+            .get_mut("reasoning")
+            .and_then(Value::as_object_mut)
+        && reasoning.get("enabled") != Some(&Value::Bool(false))
+    {
+        reasoning
+            .entry("effort".to_string())
+            .or_insert_with(|| Value::String(effort.to_string()));
+    }
 
     Value::Object(out)
 }
@@ -2208,6 +2234,18 @@ pub fn transform_from_responses_request(body: Value) -> Value {
     {
         out.insert("reasoning".to_string(), reasoning);
     }
+    if let Some(effort) = body
+        .pointer("/output_config/effort")
+        .and_then(Value::as_str)
+        && let Some(reasoning) = out
+            .get_mut("reasoning")
+            .and_then(Value::as_object_mut)
+        && reasoning.get("enabled") != Some(&Value::Bool(false))
+    {
+        reasoning
+            .entry("effort".to_string())
+            .or_insert_with(|| Value::String(effort.to_string()));
+    }
 
     Value::Object(out)
 }
@@ -2530,7 +2568,7 @@ mod tests {
                 {"role": "user", "content": "hello"}
             ]
         });
-        let out = transform_to_bedrock_anthropic_format(openai);
+        let out = transform_to_bedrock_anthropic_format(openai, "us.anthropic.claude-sonnet-4-5-20250929-v1:0");
         // model travels in the URL for InvokeModel — it must NOT be in the body
         assert!(out.get("model").is_none(), "model must be removed for Bedrock InvokeModel");
         // anthropic_version is a required BODY field for Bedrock (a header for native Anthropic)
@@ -3225,12 +3263,15 @@ mod tests {
 
     #[test]
     fn bedrock_anthropic_drops_user_metadata_and_service_tier() {
-        let shaped = transform_to_bedrock_anthropic_format(json!({
-            "model": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
-            "messages": [{ "role": "user", "content": "hi" }],
-            "user": "u-42",
-            "service_tier": "auto"
-        }));
+        let shaped = transform_to_bedrock_anthropic_format(
+            json!({
+                "model": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "messages": [{ "role": "user", "content": "hi" }],
+                "user": "u-42",
+                "service_tier": "auto"
+            }),
+            "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+        );
         assert!(shaped.get("user").is_none());
         assert!(
             shaped
@@ -3248,10 +3289,13 @@ mod tests {
     }
 
     fn bedrock_body(parts: Value) -> Value {
-        transform_to_bedrock_anthropic_format(json!({
-            "model": "anthropic.claude-3-5-haiku-20241022-v1:0",
-            "messages": [{ "role": "user", "content": parts }]
-        }))
+        transform_to_bedrock_anthropic_format(
+            json!({
+                "model": "anthropic.claude-3-5-haiku-20241022-v1:0",
+                "messages": [{ "role": "user", "content": parts }]
+            }),
+            "anthropic.claude-3-5-haiku-20241022-v1:0",
+        )
     }
 
     #[test]
@@ -3382,16 +3426,19 @@ mod tests {
         ]));
         assert_eq!(bedrock_unsupported_source(&file_id), Some(BEDROCK_FILE_SOURCE_UNSUPPORTED));
 
-        let in_tool_result = transform_to_bedrock_anthropic_format(json!({
-            "model": "anthropic.claude-3-5-haiku-20241022-v1:0",
-            "messages": [
-                { "role": "assistant", "tool_calls": [{ "id": "t1", "type": "function",
-                    "function": { "name": "snap", "arguments": "{}" } }] },
-                { "role": "tool", "tool_call_id": "t1", "content": [
-                    { "type": "image_url", "image_url": { "url": "https://example.com/shot.png" } }
-                ] }
-            ]
-        }));
+        let in_tool_result = transform_to_bedrock_anthropic_format(
+            json!({
+                "model": "anthropic.claude-3-5-haiku-20241022-v1:0",
+                "messages": [
+                    { "role": "assistant", "tool_calls": [{ "id": "t1", "type": "function",
+                        "function": { "name": "snap", "arguments": "{}" } }] },
+                    { "role": "tool", "tool_call_id": "t1", "content": [
+                        { "type": "image_url", "image_url": { "url": "https://example.com/shot.png" } }
+                    ] }
+                ]
+            }),
+            "anthropic.claude-3-5-haiku-20241022-v1:0",
+        );
         assert_eq!(bedrock_unsupported_source(&in_tool_result), Some(BEDROCK_URL_SOURCE_UNSUPPORTED));
     }
 
@@ -3958,13 +4005,66 @@ mod tests {
     }
 
     #[test]
-    fn bedrock_wire_sends_adaptive_thinking_to_a_current_claude_model() {
-        let shaped = transform_to_bedrock_anthropic_format(json!({
-            "model": "us.anthropic.claude-opus-4-7-v1:0",
+    fn bedrock_wire_shapes_thinking_by_the_configured_model_not_the_caller_model() {
+        let body = json!({
+            "model": "gpt-4o",
             "messages": [{ "role": "user", "content": "hi" }],
             "max_tokens": 4000,
             "reasoning": { "effort": "medium" }
+        });
+        let current = transform_to_bedrock_anthropic_format(body.clone(), "us.anthropic.claude-opus-4-7-v1:0");
+        assert_eq!(current["thinking"]["type"], json!("adaptive"));
+        let older = transform_to_bedrock_anthropic_format(body, "us.anthropic.claude-sonnet-4-5-20250929-v1:0");
+        assert_eq!(older["thinking"]["type"], json!("enabled"));
+        assert!(older.get("model").is_none());
+    }
+
+    #[test]
+    fn anthropic_ingress_carries_output_config_effort_into_reasoning() {
+        let canonical = transform_from_anthropic_request(json!({
+            "model": "claude-opus-5-5",
+            "max_tokens": 100,
+            "messages": [{ "role": "user", "content": "hi" }],
+            "thinking": { "type": "adaptive" },
+            "output_config": { "effort": "low" }
         }));
+        assert_eq!(canonical["reasoning"], json!({ "enabled": true, "effort": "low" }));
+    }
+
+    #[test]
+    fn anthropic_ingress_ignores_output_config_effort_without_thinking() {
+        let canonical = transform_from_anthropic_request(json!({
+            "model": "claude-opus-5-5",
+            "max_tokens": 100,
+            "messages": [{ "role": "user", "content": "hi" }],
+            "output_config": { "effort": "low" }
+        }));
+        assert!(
+            canonical
+                .get("reasoning")
+                .is_none()
+        );
+        let disabled = transform_from_anthropic_request(json!({
+            "model": "claude-opus-5-5",
+            "max_tokens": 100,
+            "messages": [{ "role": "user", "content": "hi" }],
+            "thinking": { "type": "disabled" },
+            "output_config": { "effort": "low" }
+        }));
+        assert_eq!(disabled["reasoning"], json!({ "enabled": false }));
+    }
+
+    #[test]
+    fn bedrock_wire_sends_adaptive_thinking_to_a_current_claude_model() {
+        let shaped = transform_to_bedrock_anthropic_format(
+            json!({
+                "model": "us.anthropic.claude-opus-4-7-v1:0",
+                "messages": [{ "role": "user", "content": "hi" }],
+                "max_tokens": 4000,
+                "reasoning": { "effort": "medium" }
+            }),
+            "us.anthropic.claude-opus-4-7-v1:0",
+        );
         assert_eq!(shaped["thinking"]["type"], json!("adaptive"));
         assert_eq!(shaped["output_config"]["effort"], json!("medium"));
         assert!(shaped.get("model").is_none(), "Bedrock names the model in the URL");

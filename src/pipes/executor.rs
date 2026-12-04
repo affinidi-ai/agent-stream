@@ -4971,7 +4971,8 @@ impl PipeExecutor {
                 if let Some(reason) = crate::pipes::request_shaping::claude_unreadable_file(&modified_request) {
                     return Err(PipeError::UnsupportedContent(reason));
                 }
-                let body = crate::pipes::request_shaping::transform_to_bedrock_anthropic_format(modified_request);
+                let body =
+                    crate::pipes::request_shaping::transform_to_bedrock_anthropic_format(modified_request, &model);
                 if let Some(reason) = crate::pipes::request_shaping::bedrock_unsupported_source(&body) {
                     return Err(PipeError::UnsupportedContent(reason));
                 }
@@ -6937,7 +6938,10 @@ impl PipeExecutor {
                     if let Some(reason) = crate::pipes::request_shaping::claude_unreadable_file(&modified) {
                         return Err(PipeError::UnsupportedContent(reason));
                     }
-                    let body = crate::pipes::request_shaping::transform_to_bedrock_anthropic_format(modified);
+                    let body = crate::pipes::request_shaping::transform_to_bedrock_anthropic_format(
+                        modified,
+                        provider.get_model(),
+                    );
                     if let Some(reason) = crate::pipes::request_shaping::bedrock_unsupported_source(&body) {
                         return Err(PipeError::UnsupportedContent(reason));
                     }

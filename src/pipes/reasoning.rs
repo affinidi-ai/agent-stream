@@ -34,16 +34,31 @@ pub fn effort_to_budget(effort: &str) -> u64 {
     }
 }
 
-/// Map a thinking-token budget back to the nearest effort level.
+/// Map a thinking-token budget back to the nearest effort level, by distance
+/// to each effort's budget (`high` above 10240).
 pub fn budget_to_effort(budget: u64) -> &'static str {
-    if budget <= BUDGET_MINIMAL {
+    if budget <= (BUDGET_MINIMAL + BUDGET_LOW) / 2 {
         "minimal"
-    } else if budget <= BUDGET_LOW {
+    } else if budget <= (BUDGET_LOW + BUDGET_MEDIUM) / 2 {
         "low"
-    } else if budget <= BUDGET_MEDIUM {
+    } else if budget <= (BUDGET_MEDIUM + BUDGET_HIGH) / 2 {
         "medium"
     } else {
         "high"
+    }
+}
+
+/// The highest effort level whose budget fits within `cap` tokens, never below
+/// `minimal`.
+fn effort_within_budget(cap: u64) -> &'static str {
+    if cap >= BUDGET_HIGH {
+        "high"
+    } else if cap >= BUDGET_MEDIUM {
+        "medium"
+    } else if cap >= BUDGET_LOW {
+        "low"
+    } else {
+        "minimal"
     }
 }
 
@@ -117,6 +132,10 @@ pub fn resolve(body: &Value) -> Option<ResolvedReasoning> {
         .and_then(|o| o.get("effort"))
         .and_then(|v| v.as_str())
         .or(scalar)
+        .or_else(|| {
+            body.pointer("/output_config/effort")
+                .and_then(|v| v.as_str())
+        })
         .map(str::to_string);
     let max_tokens = reasoning_obj
         .and_then(|o| o.get("max_tokens"))
@@ -256,10 +275,12 @@ impl AnthropicThinking {
             return Self::Budget;
         };
         let minor = version(parts.next()).unwrap_or(0);
-        match (major, minor) {
-            (major, _) if major >= 5 => Self::AdaptiveWithDisplay,
-            (4, minor) if minor >= 7 => Self::AdaptiveWithDisplay,
-            (4, 6) => Self::Adaptive,
+        match (family, major, minor) {
+            ("opus", 4, 6) | ("sonnet", 4, 6) => Self::Adaptive,
+            ("opus", 4, minor) if minor >= 7 => Self::AdaptiveWithDisplay,
+            ("opus" | "sonnet", major, _) if major >= 5 => Self::AdaptiveWithDisplay,
+            ("haiku", 5, minor) if minor >= 5 => Self::AdaptiveWithDisplay,
+            ("haiku", major, _) if major >= 6 => Self::AdaptiveWithDisplay,
             _ => Self::Budget,
         }
     }
@@ -406,13 +427,16 @@ fn effort_rank(effort: &str) -> u8 {
 
 /// Clamp the requested reasoning budget to a per-surface ceiling (governor).
 ///
-/// Sets `reasoning.max_tokens` to at most `cap` and lowers `reasoning.effort`
-/// (and the legacy scalar) to the capped level, so budget-based upstreams
-/// (Anthropic, Gemini) and effort-based upstreams (OpenAI, adaptive Claude) are
-/// both bounded. An effort above `high` (`xhigh`, `max`) has no budget of its
-/// own, so a cap at or below the `high` budget lowers it by rank, and a larger
-/// cap admits it. A `cap` of `0` disables the governor. No-op when reasoning is
-/// absent, disabled, or already within the ceiling.
+/// Sets `reasoning.max_tokens` to at most `cap` and lowers every effort the
+/// body carries (`reasoning.effort`, the legacy `reasoning_effort` scalar and
+/// `output_config.effort`) to the highest effort whose budget fits the cap, so
+/// budget-based upstreams (Anthropic, Gemini) and effort-based upstreams
+/// (OpenAI, adaptive Claude) are both bounded. A budget derived from an effort
+/// is never raised by lowering that effort. An effort above `high` (`xhigh`,
+/// `max`) has no budget of its own, so a cap at or below the `high` budget
+/// lowers it by rank, and a larger cap admits it. A `cap` of `0` disables the
+/// governor. No-op when reasoning is absent, disabled, or already within the
+/// ceiling.
 pub fn apply_cap(
     body: &mut Value,
     cap: u64,
@@ -429,38 +453,56 @@ pub fn apply_cap(
     let requested = resolved
         .max_tokens
         .unwrap_or_else(|| effort_to_budget(&resolved.effort_or_default()));
-    let capped_effort = budget_to_effort(cap).to_string();
-    let admits = |effort: &str| cap > BUDGET_HIGH || effort_rank(effort) <= effort_rank(&capped_effort);
-    if requested <= cap
-        && resolved
-            .effort
-            .as_deref()
-            .is_none_or(admits)
-    {
+    let capped_effort = effort_within_budget(cap);
+    let admits = |effort: &str| cap > BUDGET_HIGH || effort_rank(effort) <= effort_rank(capped_effort);
+    let lowered = |effort: &str| {
+        if admits(effort) {
+            effort.to_string()
+        } else {
+            capped_effort.to_string()
+        }
+    };
+    let efforts_admitted = ["/reasoning/effort", "/reasoning_effort", "/output_config/effort"]
+        .into_iter()
+        .filter_map(|pointer| {
+            body.pointer(pointer)
+                .and_then(Value::as_str)
+        })
+        .all(admits);
+    if requested <= cap && efforts_admitted {
         return;
     }
 
     let effort = match &resolved.effort {
-        Some(e) if admits(e) => e.clone(),
-        _ => capped_effort,
+        Some(effort) => lowered(effort),
+        None => capped_effort.to_string(),
     };
-    let budget = resolved
-        .max_tokens
-        .map_or(cap, |max_tokens| max_tokens.min(cap));
+    let budget = requested.min(cap);
 
     let Some(obj) = body.as_object_mut() else {
         return;
     };
-    let had_scalar = obj.contains_key("reasoning_effort");
     let reasoning = obj
         .entry("reasoning".to_string())
         .or_insert_with(|| serde_json::json!({}));
     if let Some(r) = reasoning.as_object_mut() {
         r.insert("max_tokens".to_string(), Value::from(budget));
-        r.insert("effort".to_string(), Value::String(effort.clone()));
+        r.insert("effort".to_string(), Value::String(effort));
     }
-    if had_scalar {
-        obj.insert("reasoning_effort".to_string(), Value::String(effort));
+    if let Some(scalar) = obj
+        .get("reasoning_effort")
+        .and_then(Value::as_str)
+        .map(lowered)
+    {
+        obj.insert("reasoning_effort".to_string(), Value::String(scalar));
+    }
+    if let Some(configured) = obj
+        .get("output_config")
+        .and_then(|config| config.get("effort"))
+        .and_then(Value::as_str)
+        .map(lowered)
+    {
+        obj["output_config"]["effort"] = Value::String(configured);
     }
 }
 
@@ -608,7 +650,7 @@ mod tests {
     fn budget_explicit_wins() {
         let r = resolve(&json!({ "reasoning": { "max_tokens": 8000 } })).unwrap();
         assert_eq!(r.budget(None), 8000);
-        assert_eq!(r.effort_or_default(), "high");
+        assert_eq!(r.effort_or_default(), "medium");
     }
 
     #[test]
@@ -649,9 +691,27 @@ mod tests {
     #[test]
     fn budget_to_effort_boundaries() {
         assert_eq!(budget_to_effort(512), "minimal");
+        assert_eq!(budget_to_effort(768), "minimal");
+        assert_eq!(budget_to_effort(769), "low");
         assert_eq!(budget_to_effort(1024), "low");
+        assert_eq!(budget_to_effort(2560), "low");
+        assert_eq!(budget_to_effort(2561), "medium");
         assert_eq!(budget_to_effort(4096), "medium");
-        assert_eq!(budget_to_effort(4097), "high");
+        assert_eq!(budget_to_effort(10240), "medium");
+        assert_eq!(budget_to_effort(10241), "high");
+        assert_eq!(budget_to_effort(16384), "high");
+    }
+
+    #[test]
+    fn effort_within_budget_never_exceeds_the_cap() {
+        assert_eq!(effort_within_budget(100), "minimal");
+        assert_eq!(effort_within_budget(1023), "minimal");
+        assert_eq!(effort_within_budget(1024), "low");
+        assert_eq!(effort_within_budget(4095), "low");
+        assert_eq!(effort_within_budget(4096), "medium");
+        assert_eq!(effort_within_budget(8192), "medium");
+        assert_eq!(effort_within_budget(16384), "high");
+        assert_eq!(effort_within_budget(100_000), "high");
     }
 
     #[test]
@@ -920,6 +980,66 @@ mod tests {
     }
 
     #[test]
+    fn apply_cap_does_not_raise_a_budget_derived_from_a_lowered_effort() {
+        let mut body = json!({ "reasoning": { "effort": "xhigh" }, "messages": [] });
+        apply_cap(&mut body, 16384);
+        assert_eq!(body["reasoning"]["effort"], json!("high"));
+        assert_eq!(body["reasoning"]["max_tokens"], json!(4096));
+    }
+
+    #[test]
+    fn apply_cap_between_effort_budgets_rounds_down() {
+        let mut body = json!({ "reasoning": { "effort": "xhigh" }, "messages": [] });
+        apply_cap(&mut body, 8192);
+        assert_eq!(body["reasoning"]["effort"], json!("medium"));
+        assert_eq!(body["reasoning"]["max_tokens"], json!(4096));
+    }
+
+    #[test]
+    fn apply_cap_bounds_a_scalar_hidden_behind_a_lower_object_effort() {
+        let mut body = json!({
+            "reasoning": { "effort": "low" },
+            "reasoning_effort": "max",
+            "messages": []
+        });
+        apply_cap(&mut body, 4096);
+        assert_eq!(body["reasoning"]["effort"], json!("low"));
+        assert_eq!(body["reasoning_effort"], json!("medium"));
+    }
+
+    #[test]
+    fn apply_cap_bounds_an_output_config_effort() {
+        let mut body = json!({
+            "reasoning": { "enabled": true },
+            "output_config": { "effort": "xhigh", "format": { "type": "json_schema" } },
+            "messages": []
+        });
+        apply_cap(&mut body, 4096);
+        assert_eq!(body["output_config"]["effort"], json!("medium"));
+        assert_eq!(body["output_config"]["format"], json!({ "type": "json_schema" }));
+    }
+
+    #[test]
+    fn apply_cap_leaves_an_output_config_effort_alone_without_reasoning() {
+        let mut body = json!({ "output_config": { "effort": "xhigh" }, "messages": [] });
+        apply_cap(&mut body, 4096);
+        assert_eq!(body, json!({ "output_config": { "effort": "xhigh" }, "messages": [] }));
+    }
+
+    #[test]
+    fn shape_anthropic_adaptive_keeps_a_capped_output_config_effort() {
+        let mut body = json!({
+            "model": "claude-opus-5-5",
+            "reasoning": { "enabled": true },
+            "output_config": { "effort": "xhigh" },
+            "messages": []
+        });
+        apply_cap(&mut body, 4096);
+        shape_anthropic_body(&mut body);
+        assert_eq!(body["output_config"]["effort"], json!("medium"));
+    }
+
+    #[test]
     fn thinking_shape_follows_the_claude_model() {
         use AnthropicThinking::{Adaptive, AdaptiveWithDisplay, Budget};
         let cases = [
@@ -930,6 +1050,10 @@ mod tests {
             ("claude-sonnet-5-5", AdaptiveWithDisplay),
             ("claude-sonnet-5", AdaptiveWithDisplay),
             ("claude-haiku-5-5", AdaptiveWithDisplay),
+            ("claude-haiku-6", AdaptiveWithDisplay),
+            ("claude-sonnet-4-7", Budget),
+            ("claude-haiku-5-0", Budget),
+            ("claude-haiku-4-6", Budget),
             ("claude-fable-5-2", AdaptiveWithDisplay),
             ("claude-mythos-5-2", AdaptiveWithDisplay),
             ("claude-opus-5-5[1m]", AdaptiveWithDisplay),
@@ -1017,7 +1141,8 @@ mod tests {
             shape_anthropic_body(&mut body);
             body["output_config"]["effort"].clone()
         };
-        assert_eq!(effort_of("claude-opus-5-5", json!({ "max_tokens": 8000 })), json!("high"));
+        assert_eq!(effort_of("claude-opus-5-5", json!({ "max_tokens": 8000 })), json!("medium"));
+        assert_eq!(effort_of("claude-opus-5-5", json!({ "max_tokens": 12000 })), json!("high"));
         assert_eq!(effort_of("claude-opus-5-5", json!({ "max_tokens": 1000 })), json!("low"));
         assert_eq!(effort_of("claude-opus-5-5", json!({ "effort": "minimal" })), json!("low"));
         assert_eq!(effort_of("claude-opus-5-5", json!({ "effort": "xhigh" })), json!("xhigh"));

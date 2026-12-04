@@ -20,6 +20,16 @@ changes:
         ask for either past a cap of 4096 to 16384 tokens. A cap at or below 16384 now lowers
         them to the cap's effort, keeping any smaller explicit budget; a larger cap still
         lets them through.
+    - timestamp: '2026-12-04T09:00:00.000Z'
+      title: Honour output_config.effort and the Bedrock model for Claude thinking
+      description: >-
+        An Anthropic Messages request that sets output_config.effort alongside thinking now
+        keeps that effort, the reasoning cap bounds an effort set in output_config or in
+        the reasoning_effort scalar behind a lower reasoning.effort, and a cap between two
+        effort budgets lowers to the effort below it without raising the budget the
+        original effort implied. A budget runs at its nearest effort, Claude on Bedrock
+        picks the thinking shape from the Surface's configured model rather than the
+        caller's, and Sonnet before 5 and Haiku before 5.5 keep budget thinking.
   removed: []
   security: []
   breaking: []
