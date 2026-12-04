@@ -38,15 +38,21 @@ changes:
         LLM Surface created this way and not saved since should be opened and saved, or its
         source_auth checked in the Config view.
     - timestamp: '2026-12-04T10:20:00.000Z'
-      title: Require a Surface's caller authentication on Variants saved from the dashboard
+      title: Require a Surface's caller authentication on every Variant
       description: >-
-        Affects 1.0.2 and earlier, fixed in the next release. The dashboard saved each
-        Variant as a complete snapshot without source_auth, and the appliance reads a
-        complete Variant's caller authentication from the Variant alone, so a request to a
-        Variant's $alias, or to the plain route when that Variant was the default, was
-        served without a credential whatever the Surface's Caller Context required. The
-        dashboard now copies the Surface's source_auth into every Variant it saves. Any LLM
-        Surface with caller authentication and a Variant saved from an earlier dashboard
-        should be edited and saved again, then each Variant's source_auth checked in the
-        Config view.
-  breaking: []
+        Affects 1.0.2 and earlier, fixed in the next release. A Variant saved as a complete
+        snapshot without source_auth, which is how the dashboard saved every Variant,
+        dropped the Surface's caller authentication, so a request to that Variant's $alias,
+        or to the plain route when it was the default, was served without a credential. A
+        Variant with no source_auth now uses the Surface's own, so existing Surfaces are
+        protected on upgrade with no further step, and the dashboard also writes the
+        Surface's source_auth into each Variant it saves.
+  breaking:
+    - timestamp: '2026-12-04T10:21:00.000Z'
+      title: Stop complete Variants from clearing a Surface's source_auth
+      description: >-
+        PipeVariantOverrides.source_auth left unset on a Variant with complete set to true
+        no longer clears the Surface's source_auth; the Variant uses the Surface's instead.
+        Callers of such a Variant's $alias, or of the plain route when it is the default,
+        must now send the Surface's credential. To give a Variant different caller
+        authentication, set its own source_auth.

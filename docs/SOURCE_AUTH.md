@@ -28,7 +28,7 @@ One `SourceAuthMiddleware` is built at startup and serves every Surface.
 
 | Surface | Configured as | Notes |
 | --- | --- | --- |
-| LLM Surface, IDE Surface | `source_auth` on the surface config (`PipeConfig`) | One method. A surface variant can override it (`PipeVariantOverrides.source_auth`). |
+| LLM Surface, IDE Surface | `source_auth` on the surface config (`PipeConfig`) | One method. A surface variant can override it (`PipeVariantOverrides.source_auth`); a variant that sets none, complete or not, uses the surface's. |
 | Fabric surfaces (A2A, MCP, DIDComm) | `access_point.caller_authentication.methods` | A list, but only the first entry is enforced. |
 
 A Surface with no source authentication configured admits the caller with no identity.

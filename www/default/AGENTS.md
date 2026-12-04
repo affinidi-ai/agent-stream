@@ -258,10 +258,10 @@ key secret, or mTLS certificate). The LLM Surface saves it via `sourceAuthFromCa
 IDE Surface reads it with `readIdeSourceAuth`. **API Key (provider)** (`api_key_provider`)
 names the Surface's own id as its `agent_id`, so both editors fix a new Surface's id before
 mapping it (`buildPipePayload` mints it once for the payload and the Caller Context) and the
-first save is never stored without caller authentication. Variants are saved as complete
-snapshots, so `buildPipePayload` copies the base Surface's `source_auth` into every
-Variant's `overrides` (and removes it when the base has none); a Variant never serves with
-different caller authentication from its Surface. The panel's read-only **Agent
+first save is never stored without caller authentication. `buildPipePayload` copies the base
+Surface's `source_auth` into every Variant's `overrides` (and removes it when the base has
+none), so the saved config shows the caller authentication each Variant enforces; the
+appliance also gives a Variant with none the Surface's own. The panel's read-only **Agent
 ID** (`caller-auth-agent-id`) reads the `/llm/:pipeId` or `/ide/:pipeId` route param and
 says the id is assigned on save until then.
 
