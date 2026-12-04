@@ -10,6 +10,14 @@ changes:
         carries event_id and occurred_at at the top level of its body, as every other event
         does, and its NEW_STATE carries the same two. Before, these deliveries carried
         neither, and no timestamp either, so a consumer could not read their time.
+    - timestamp: '2026-12-04T11:30:00.000Z'
+      title: Retry a Redis stream delivery whose connection is lost
+      description: >-
+        A Redis stream delivery whose connection breaks while the event is being added
+        (broken pipe, reset, end of stream) is now retried like a timeout, instead of
+        failing after one attempt. The entry may already have been added when the
+        connection was lost; the retry carries the same event_id, so a consumer can drop
+        the copy.
   removed: []
   security: []
   breaking: []

@@ -19,14 +19,16 @@ async fn checked_connection(config: &Value) -> Result<redis::ConnectionInfo> {
 }
 
 /// `error` from Redis, `what` naming the step: transient when the connection
-/// could not be made (`connecting`) or the command timed out; permanent
-/// otherwise.
+/// could not be made (`connecting`), was lost (broken pipe, reset, end of
+/// stream) or the command timed out; permanent otherwise. A lost connection
+/// may have appended the entry already; the retry carries the same
+/// `event_id`, so a consumer can drop the copy.
 fn redis_failure(
     error: redis::RedisError,
     what: &'static str,
     connecting: bool,
 ) -> anyhow::Error {
-    let transient = error.is_timeout() || (connecting && error.is_io_error());
+    let transient = error.is_timeout() || error.is_connection_dropped() || (connecting && error.is_io_error());
     let error = anyhow::Error::new(error).context(what);
     if transient {
         crate::integrations::delivery::transient(error)
@@ -127,5 +129,25 @@ mod tests {
 
         let internal = deliver("redis://169.254.169.254:6379".to_string()).await;
         assert_eq!(failure_of(&internal), Failure::Permanent, "{internal:#}");
+    }
+
+    #[test]
+    fn a_connection_lost_while_adding_is_retried_and_another_io_error_is_not() {
+        let adding = |kind: std::io::ErrorKind| {
+            redis_failure(
+                redis::RedisError::from(std::io::Error::from(kind)),
+                "Failed to add event to Redis Stream",
+                false,
+            )
+        };
+
+        for kind in
+            [std::io::ErrorKind::BrokenPipe, std::io::ErrorKind::ConnectionReset, std::io::ErrorKind::UnexpectedEof]
+        {
+            let lost = adding(kind);
+            assert_eq!(failure_of(&lost), Failure::Transient { retry_after: None }, "{kind:?}: {lost:#}");
+        }
+        let denied = adding(std::io::ErrorKind::PermissionDenied);
+        assert_eq!(failure_of(&denied), Failure::Permanent, "{denied:#}");
     }
 }

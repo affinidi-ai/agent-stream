@@ -734,7 +734,8 @@ transient failure is retried:
 | --- | --- |
 | Webhook, Slack, Langfuse | A connection that cannot be made or is lost before an answer, a timeout, and the answers `408`, `425`, `429`, `500`, `502`, `503` and `504` |
 | Kafka | Message timed out, queue full, all brokers down, broker transport failure, request or operation timed out, leader not available, not leader for partition, broker or replica not available, network exception, not enough replicas (before or after append) |
-| Kinesis, Pulsar, Redis, email | A connection that cannot be made, and a timeout |
+| Redis | A connection that cannot be made or is lost (broken pipe, reset, end of stream), and a timeout. An entry may already be appended when the connection is lost; the retry carries the same `event_id` |
+| Kinesis, Pulsar, email | A connection that cannot be made, and a timeout |
 
 Every other failure is tried once: any other `4xx` (authentication and request errors among
 them), a configuration error, a secret that cannot be resolved, a destination the address
