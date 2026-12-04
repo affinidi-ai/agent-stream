@@ -348,8 +348,9 @@ its place, so the provider meters and bills each caller on their own key or sign
   splits traffic to another upstream refuses that share. The reason is logged, not told to
   the caller.
 - A request that carries neither header, or carries a front-door credential in it (with or
-  without its scheme, any key of an API-key front door's secret, or any active managed key
-  issued for an API Key Provider front door's `agent_id`), is refused with 401
+  without its scheme, any key of an API-key front door's secret, any active managed key
+  issued for an API Key Provider front door's `agent_id`, or any unexpired JWT a JWT front
+  door's strategy and audiences accept), is refused with 401
   `caller_credential_required` before any provider is called. On `/v1/messages` it is an
   Anthropic `authentication_error`, whose envelope has no code; its message asks for the
   credential in `x-api-key` or `Authorization`. A token count is refused the same way.

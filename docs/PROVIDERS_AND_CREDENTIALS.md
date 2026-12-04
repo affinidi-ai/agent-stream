@@ -1141,9 +1141,11 @@ identity, such as a Graph token for a Microsoft 365 Copilot member.
 - from a value equal to a front-door credential
   (`SourceAuthMiddleware::is_front_door_credential`: the presented credential
   with or without its scheme, any key of an API-key front door's secret,
-  compared in constant time, or any active managed key of an API Key Provider
-  front door's `agent_id`; a key that cannot be checked is withheld). This covers an SDK that fills `Authorization`
-  from the key it also sends in the front door's header.
+  compared in constant time, any active managed key of an API Key Provider
+  front door's `agent_id`, or any unexpired JWT a JWT front door's strategy and
+  audiences accept; a key or JWT that cannot be checked is withheld). This
+  covers an SDK that fills `Authorization` from the key it also sends in the
+  front door's header.
 
 So a Surface whose front door reads `Authorization` takes the caller's key from
 `X-Agent-Stream-Upstream-Authorization` alone. The sandbox treats its

@@ -125,10 +125,11 @@ impl SourceAuthMiddleware {
     /// Whether `candidate` is a credential this front door accepts: the one the
     /// request presented in the header `config` reads (see
     /// [`SourceAuthConfig::presents_credential`]), any key of an API-key
-    /// front door's secret, or any active managed key of an API Key Provider
-    /// front door's agent. Such a value is never sent upstream as the caller's
-    /// provider key. A secret that cannot be loaded, or a managed key that
-    /// cannot be checked, counts as a match, so the value is withheld.
+    /// front door's secret, any active managed key of an API Key Provider
+    /// front door's agent, or any JWT a JWT front door's strategy accepts.
+    /// Such a value is never sent upstream as the caller's provider key. A
+    /// secret that cannot be loaded, or a managed key or JWT that cannot be
+    /// checked, counts as a match, so the value is withheld.
     pub async fn is_front_door_credential(
         &self,
         config: &SourceAuthConfig,
@@ -162,7 +163,46 @@ impl SourceAuthMiddleware {
                 ),
                 None => true,
             },
-            SourceAuthConfig::JwtBearer(_) | SourceAuthConfig::Mtls(_) => false,
+            SourceAuthConfig::JwtBearer(jwt_config) => {
+                self.is_front_door_jwt(jwt_config, candidate)
+                    .await
+            }
+            SourceAuthConfig::Mtls(_) => false,
+        }
+    }
+
+    /// Whether `candidate` is a JWT that `config`'s strategy accepts. A value
+    /// that is not a compact JWT is not one. A JWT whose strategy or signing
+    /// keys cannot be loaded counts as one, so it is withheld.
+    async fn is_front_door_jwt(
+        &self,
+        config: &JwtBearerAuthConfig,
+        candidate: &str,
+    ) -> bool {
+        if candidate.contains(char::is_whitespace) || candidate.split('.').count() != 3 {
+            return false;
+        }
+        let Ok(Some(strategy)) = self
+            .jwt_strategy_store
+            .get(&config.jwt_verification_strategy_id)
+            .await
+        else {
+            return true;
+        };
+        match self
+            .jwt_verifier
+            .validate_with_audience_policy(candidate, &strategy, &config.audiences, config.allow_missing_audience)
+            .await
+        {
+            Ok(_) => true,
+            Err(
+                JwtBearerError::InvalidToken(_)
+                | JwtBearerError::ExpiredToken
+                | JwtBearerError::InvalidIssuer
+                | JwtBearerError::InvalidAudience
+                | JwtBearerError::KeyNotFound(_),
+            ) => false,
+            Err(_) => true,
         }
     }
 
@@ -1281,6 +1321,63 @@ MC4CAQAwBQYDK2VwBCIEIPiOVQaSEcxl/NogGyUAX88ouBy1bWJFMp4gi0pcCgcY
             .await;
         let err = result.expect_err("should fail");
         assert!(matches!(err, SourceAuthError::ConfigNotFound { .. }), "expected ConfigNotFound, got: {err:?}");
+    }
+
+    #[tokio::test]
+    async fn a_front_door_credential_is_any_jwt_its_strategy_accepts() {
+        let kid = "source-auth-test-key";
+        let (mw, strategy_id, _server) = jwt_test_setup().await;
+        let token = |sub: &str, aud: &str, exp: u64| {
+            make_token(
+                json!({ "iss": "https://issuer.example.com", "sub": sub, "aud": aud, "exp": exp, "iat": now_secs() }),
+                kid,
+            )
+        };
+        let presented = token("user-1", "my-audience", now_secs() + 3600);
+        let earlier = token("user-1-earlier", "my-audience", now_secs() + 600);
+        let expired = token("user-1-expired", "my-audience", now_secs() - 3600);
+        let other_audience = token("user-1", "another-audience", now_secs() + 3600);
+        let config = SourceAuthConfig::JwtBearer(JwtBearerAuthConfig {
+            jwt_verification_strategy_id: strategy_id,
+            audiences: vec!["my-audience".to_string()],
+            token_header: "X-Agent-Stream-Token".to_string(),
+            ..Default::default()
+        });
+        let mut headers = HeaderMap::new();
+        headers.insert("X-Agent-Stream-Token", HeaderValue::from_str(&format!("Bearer {presented}")).unwrap());
+
+        assert!(
+            mw.is_front_door_credential(&config, &headers, None, &earlier)
+                .await,
+            "another unexpired token the strategy accepts"
+        );
+        assert!(
+            !mw.is_front_door_credential(&config, &headers, None, &expired)
+                .await,
+            "an expired token"
+        );
+        assert!(
+            !mw.is_front_door_credential(&config, &headers, None, &other_audience)
+                .await,
+            "a token for another audience"
+        );
+        assert!(
+            !mw.is_front_door_credential(&config, &headers, None, "sk-ant-api03-provider-key")
+                .await,
+            "a provider key"
+        );
+
+        let unknown_strategy = SourceAuthConfig::JwtBearer(JwtBearerAuthConfig {
+            jwt_verification_strategy_id: "deleted-strategy".to_string(),
+            audiences: vec!["my-audience".to_string()],
+            token_header: "X-Agent-Stream-Token".to_string(),
+            ..Default::default()
+        });
+        assert!(
+            mw.is_front_door_credential(&unknown_strategy, &HeaderMap::new(), None, &earlier)
+                .await,
+            "a JWT that cannot be checked is withheld"
+        );
     }
 
     #[tokio::test]
