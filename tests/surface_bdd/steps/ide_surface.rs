@@ -823,6 +823,46 @@ async fn ide_surface_issues_personal_keys(
     .await;
 }
 
+#[given(expr = "the operator has stopped IDE Surface {string} issuing personal keys")]
+async fn ide_surface_stops_issuing_personal_keys(
+    world: &mut SurfaceWorld,
+    surface_name: String,
+) {
+    update_surface(
+        world,
+        &surface_name,
+        |pipe| {
+            pipe["pipe_type"]["config"]["personal_keys"]["enabled"] = json!(false);
+        },
+        "personal keys switched off",
+    )
+    .await;
+}
+
+#[given(expr = "the operator has disabled member {string}")]
+async fn operator_has_disabled_member(
+    world: &mut SurfaceWorld,
+    member_name: String,
+) {
+    let member_id = world
+        .member_ids
+        .get(&member_name)
+        .cloned()
+        .unwrap_or_else(|| panic!("member {member_name:?} should exist"));
+    let path = format!("/v1/members/{member_id}");
+    let mut member = world
+        .admin_client()
+        .get_admin_json(&path)
+        .await
+        .body;
+    member["status"] = json!("disabled");
+    let response = world
+        .admin_client()
+        .put_admin_json(&path, member)
+        .await;
+    assert_eq!(response.status, 200, "expected the member to be disabled, got {}: {}", response.status, response.text);
+}
+
 async fn ask_for_personal_key(
     world: &mut SurfaceWorld,
     surface_name: &str,
@@ -908,12 +948,24 @@ async fn developer_receives_personal_key(
 
 #[then(expr = "the caller is told to sign in again")]
 async fn caller_is_told_to_sign_in_again(world: &mut SurfaceWorld) {
+    assert_no_personal_key(world, 401, "sign_in_failed");
+}
+
+fn assert_no_personal_key(
+    world: &SurfaceWorld,
+    status: u16,
+    code: &str,
+) {
     let response = world
         .caller_response
         .as_ref()
         .expect("caller response should be recorded");
-    assert_eq!(response.status, 401, "expected the sign-in to be refused, got {}: {}", response.status, response.text);
-    assert_eq!(response.body["error"]["code"], "sign_in_failed", "unexpected refusal: {}", response.text);
+    assert_eq!(
+        response.status, status,
+        "expected the request to be refused, got {}: {}",
+        response.status, response.text
+    );
+    assert_eq!(response.body["error"]["code"], code, "unexpected refusal: {}", response.text);
     assert!(
         response
             .body
@@ -922,6 +974,16 @@ async fn caller_is_told_to_sign_in_again(world: &mut SurfaceWorld) {
         "no key may be issued: {}",
         response.text
     );
+}
+
+#[then(expr = "the developer is told their access is disabled")]
+async fn developer_is_told_access_is_disabled(world: &mut SurfaceWorld) {
+    assert_no_personal_key(world, 403, "sign_in_refused");
+}
+
+#[then(expr = "the caller is told the IDE Surface issues no personal keys")]
+async fn caller_is_told_no_personal_keys(world: &mut SurfaceWorld) {
+    assert_no_personal_key(world, 404, "not_found");
 }
 
 #[when(
