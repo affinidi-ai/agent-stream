@@ -7,15 +7,24 @@ changes:
         Usage recorded before this version can count a call an IDE Surface dispatched
         twice, and cannot be corrected. The first start over existing telemetry records
         the instant, GET /v1/telemetry/history returns it as double_counted_before, the
-        spend report carries it when its window starts earlier, and the dashboard's usage
-        views show a notice for such windows.
+        spend report carries it when its window starts earlier (in the JSON body, and in
+        the x-agent-stream-double-counted-before header of the CSV), and the dashboard's
+        usage views show a notice for such windows.
     - timestamp: '2026-12-04T11:04:36.000Z'
       title: Add usage routes that list every Member's and Team's enforced figures
       description: >-
         GET /v1/members/usage returns, for every Member the caller can list, the spend and
         tokens the budget gate enforces in that Member's own budget period, and
         GET /v1/teams/usage does the same for Teams' current month, so a list can show
-        each one's enforced figure in one request.
+        each one's enforced figure in one request. An access token limited to particular
+        Members or Teams gets only those.
+    - timestamp: '2026-12-04T12:30:00.000Z'
+      title: Mark which spend report rows count in its totals
+      description: >-
+        An IDE Surface's row repeats the calls its Catalogue members served, so the
+        report leaves it out of its totals. Each JSON row and the CSV's new last column
+        now carry in_totals, false on an IDE Surface's row, so anyone adding up the rows
+        can leave those rows out too instead of counting IDE traffic twice.
   changed:
     - timestamp: '2026-12-02T06:40:00.000Z'
       title: Log the token split behind each dispatched call's cost
@@ -29,19 +38,19 @@ changes:
     - timestamp: '2026-12-02T05:39:32.000Z'
       title: Count each IDE-dispatched call once in Dashboard totals and streamed usage
       description: >-
-        A call an IDE Surface dispatched to a member LLM Surface was recorded for both
-        Surfaces. A streamed call added both records to the caller's Member and Team usage
-        series, so the spend report showed most IDE traffic, which streams, at twice its
-        spend and tokens. Every dispatched call, failure and guardrail rejection also added
-        both records to the appliance-wide spend, operational and rejection series, the
-        Dashboard's appliance-wide totals and charts, the Prometheus connection counters
-        and the OpenTelemetry and CloudWatch exports, and the spend report's Surface totals
-        added the IDE Surface's row to its members' rows. The IDE Surface's copy now counts
-        only in its own figures, so it still shows its traffic while every total counts the
-        call once. Usage recorded before upgrading keeps the double count; the dashboard
-        and the spend report mark windows that include it. Alert thresholds set against
-        the doubled connection counts may need lowering. Enforced budgets were never
-        affected.
+        A call an IDE Surface dispatched to a Catalogue member was recorded for both
+        Surfaces. A streamed call added both records to the caller's Member and Team
+        usage series, so the spend report showed most IDE traffic, which streams, at twice
+        its spend and tokens. Every dispatched call, failure and guardrail rejection also
+        added both records to the appliance-wide spend, operational and rejection series,
+        the Dashboard's appliance-wide totals, charts and latency charts, the Prometheus
+        connection counters and the OpenTelemetry and CloudWatch exports, and the spend
+        report's Surface totals added the IDE Surface's row to its members' rows. The IDE
+        Surface's copy now counts only in its own figures, so it still shows its traffic
+        while every total counts the call once. Usage recorded before upgrading keeps the
+        double count; the dashboard and the spend report mark windows that include it.
+        Alert thresholds set against the doubled connection counts may need lowering.
+        Enforced budgets were never affected.
     - timestamp: '2026-12-02T05:39:32.000Z'
       title: Draw budget bars from billed cost and show billed spend on Usage tabs
       description: >-
@@ -62,7 +71,7 @@ changes:
       title: Show response-cache hits and refused calls' spend on the IDE Surface
       description: >-
         A response-cache hit and the spend of a call refused after a model call had run
-        were recorded on the member LLM Surface only, so the IDE Surface that dispatched
+        were recorded on the Catalogue member only, so the IDE Surface that dispatched
         them showed less traffic and cost than its members. Both now appear in the IDE
         Surface's own Monitoring and activity log, without adding to any total.
     - timestamp: '2026-12-04T10:48:04.000Z'

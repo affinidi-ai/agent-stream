@@ -228,7 +228,7 @@ pub async fn record_rejection(
 }
 
 /// The rejection samples for an IDE Surface's copy of a call it dispatched:
-/// its own surface and stage scopes only, since the member LLM Surface's
+/// its own surface and stage scopes only, since its Catalogue member's
 /// record counts the rejection appliance-wide and against the member and teams.
 fn build_front_door_rejection_samples(
     pipe_id: &str,
@@ -436,7 +436,7 @@ pub async fn record_pipe_execution(
 }
 
 /// The samples for an IDE Surface's copy of a call it dispatched: its own
-/// grand total and stages only. The member LLM Surface that served the call
+/// grand total and stages only. The Catalogue member that served the call
 /// records it appliance-wide and against the caller's member and teams.
 fn front_door_samples(
     keys: &SurfaceKeys,
@@ -453,7 +453,7 @@ fn front_door_samples(
 
 /// Record a call an IDE Surface dispatched under the IDE Surface's own series,
 /// so its Monitoring tab shows the call while the appliance-wide, member and
-/// team series count it once, from the member LLM Surface's record.
+/// team series count it once, from its Catalogue member's record.
 pub async fn record_front_door_execution(
     pipe_id: &str,
     llm: &StageUsage,

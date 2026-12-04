@@ -197,11 +197,20 @@ pub struct ConnectionMetric {
     /// upstream call would have consumed). `None` for non-cache metrics.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_saved_tokens: Option<u64>,
-    /// An IDE Surface's copy of a call it dispatched to a member LLM Surface.
+    /// An IDE Surface's copy of a call it dispatched to a Catalogue member.
     /// It counts in the IDE Surface's own figures only: the member's record
     /// counts the call in appliance-wide totals and exports.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub front_door: bool,
+}
+
+impl ConnectionMetric {
+    /// Whether the record counts in appliance-wide figures: totals, charts and
+    /// exports that are not scoped to one Surface. An IDE Surface's copy of a
+    /// dispatched call does not, since its Catalogue member's record counts it.
+    pub fn counts_appliance_wide(&self) -> bool {
+        !self.front_door
+    }
 }
 
 /// Hierarchical connection data point for storage efficiency

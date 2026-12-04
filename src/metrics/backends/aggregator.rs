@@ -29,7 +29,7 @@ impl MetricsAggregator {
 
         for conn in connections
             .iter()
-            .filter(|conn| !conn.front_door)
+            .filter(|conn| conn.counts_appliance_wide())
         {
             // Count by direction
             if conn.direction == ConnectionDirection::Request {

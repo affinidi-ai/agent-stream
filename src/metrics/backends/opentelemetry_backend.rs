@@ -327,7 +327,7 @@ impl MetricsBackend for OpenTelemetryMetricsBackend {
         // Export connection metrics
         for conn in connections
             .iter()
-            .filter(|conn| !conn.front_door)
+            .filter(|conn| conn.counts_appliance_wide())
         {
             self.record_connection(conn);
         }

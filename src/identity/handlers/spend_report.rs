@@ -132,8 +132,7 @@ pub struct SpendRow {
     /// were counted carry none, so these can sum to less than `requests`.
     pub requests_by_key_source: KeySourceCounts,
     /// Whether the row counts in the report's totals. An IDE Surface's row
-    /// repeats the calls its member LLM Surfaces served, so it does not.
-    #[serde(skip)]
+    /// repeats the calls its Catalogue members served, so it does not.
     pub in_totals: bool,
 }
 
@@ -152,8 +151,8 @@ pub struct SpendReport {
     pub total_requests: u64,
     pub total_requests_by_key_source: KeySourceCounts,
     /// Present when the window starts before this instant (unix seconds), up to
-    /// which an earlier version may have counted a call an IDE Surface
-    /// dispatched twice in these figures.
+    /// which Agent Stream 1.0.2 and earlier may have counted a call an IDE
+    /// Surface dispatched twice in these figures.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub double_counted_before: Option<i64>,
     pub rows: Vec<SpendRow>,
@@ -382,6 +381,7 @@ pub async fn spend_report(
 
     let totals = report_totals(&rows);
 
+    let double_counted_before = double_counted_within(q.from, crate::telemetry::double_counted_before());
     match format {
         ReportFormat::Json => {
             let report = SpendReport {
@@ -396,21 +396,35 @@ pub async fn spend_report(
                 total_tokens: totals.tokens,
                 total_requests: totals.requests,
                 total_requests_by_key_source: totals.requests_by_key_source,
-                double_counted_before: double_counted_within(q.from, crate::telemetry::double_counted_before()),
+                double_counted_before,
                 rows,
             };
             Ok(axum::Json(report).into_response())
         }
         ReportFormat::Csv => {
-            let body = render_csv(&rows);
             let filename = format!("spend-report_{}_{}-{}.csv", scope_label(scope), q.from, q.to);
-            let headers = [
-                (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
-                (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{filename}\"")),
-            ];
-            Ok((headers, body).into_response())
+            Ok(csv_response(&rows, &filename, double_counted_before))
         }
     }
+}
+
+/// Header on a CSV report whose window starts before
+/// [`SpendReport::double_counted_before`], carrying that instant.
+const DOUBLE_COUNTED_BEFORE_HEADER: &str = "x-agent-stream-double-counted-before";
+
+fn csv_response(
+    rows: &[SpendRow],
+    filename: &str,
+    double_counted_before: Option<i64>,
+) -> Response {
+    let mut headers = vec![
+        (header::CONTENT_TYPE.to_string(), "text/csv; charset=utf-8".to_string()),
+        (header::CONTENT_DISPOSITION.to_string(), format!("attachment; filename=\"{filename}\"")),
+    ];
+    if let Some(before) = double_counted_before {
+        headers.push((DOUBLE_COUNTED_BEFORE_HEADER.to_string(), before.to_string()));
+    }
+    (axum::response::AppendHeaders(headers), render_csv(rows)).into_response()
 }
 
 /// Escape a field for RFC 4180 CSV: wrap in quotes and double any inner quotes
@@ -426,11 +440,11 @@ fn csv_escape(field: &str) -> String {
 /// Render the rows as a CSV document (header + one line per row).
 fn render_csv(rows: &[SpendRow]) -> String {
     let mut out = String::from(
-        "dimension,id,label,cost_usd,tokens,requests,billed_cost_usd,requests_client,requests_customer,requests_platform\r\n",
+        "dimension,id,label,cost_usd,tokens,requests,billed_cost_usd,requests_client,requests_customer,requests_platform,in_totals\r\n",
     );
     for r in rows {
         out.push_str(&format!(
-            "{},{},{},{:.6},{},{},{:.6},{},{},{}\r\n",
+            "{},{},{},{:.6},{},{},{:.6},{},{},{},{}\r\n",
             r.dimension,
             csv_escape(&r.id),
             csv_escape(&r.label),
@@ -444,6 +458,7 @@ fn render_csv(rows: &[SpendRow]) -> String {
                 .customer,
             r.requests_by_key_source
                 .platform,
+            r.in_totals,
         ));
     }
     out
@@ -526,10 +541,10 @@ mod tests {
         let lines: Vec<&str> = csv.lines().collect();
         assert_eq!(
             lines[0],
-            "dimension,id,label,cost_usd,tokens,requests,billed_cost_usd,requests_client,requests_customer,requests_platform"
+            "dimension,id,label,cost_usd,tokens,requests,billed_cost_usd,requests_client,requests_customer,requests_platform,in_totals"
         );
-        assert_eq!(lines[1], "team,t1,\"Platform, Inc\",12.500000,1000,3,2.500000,1,1,1");
-        assert_eq!(lines[2], "member,m1,ada@example.com,0.000000,0,1,0.000000,0,0,0");
+        assert_eq!(lines[1], "team,t1,\"Platform, Inc\",12.500000,1000,3,2.500000,1,1,1,true");
+        assert_eq!(lines[2], "member,m1,ada@example.com,0.000000,0,1,0.000000,0,0,0,true");
     }
 
     fn surface_row(
@@ -574,6 +589,29 @@ mod tests {
     }
 
     #[test]
+    fn the_csv_marks_an_ide_surface_row_as_left_out_of_the_totals() {
+        let csv = render_csv(&[surface_row("member-llm", true), surface_row("ide", false)]);
+        let lines: Vec<&str> = csv.lines().collect();
+        assert!(lines[1].starts_with("surface,member-llm,") && lines[1].ends_with(",true"));
+        assert!(lines[2].starts_with("surface,ide,") && lines[2].ends_with(",false"));
+    }
+
+    #[test]
+    fn a_csv_report_carries_the_double_count_marker_only_when_its_window_starts_before_it() {
+        let flagged = csv_response(&[], "r.csv", Some(200));
+        assert_eq!(flagged.headers()[DOUBLE_COUNTED_BEFORE_HEADER], "200");
+        assert_eq!(flagged.headers()[header::CONTENT_TYPE], "text/csv; charset=utf-8");
+        let clean = csv_response(&[], "r.csv", None);
+        assert!(
+            clean
+                .headers()
+                .get(DOUBLE_COUNTED_BEFORE_HEADER)
+                .is_none()
+        );
+        assert_eq!(clean.headers()[header::CONTENT_DISPOSITION], "attachment; filename=\"r.csv\"");
+    }
+
+    #[test]
     fn a_window_starting_before_the_marker_is_flagged() {
         assert_eq!(double_counted_within(100, Some(200)), Some(200));
         assert_eq!(double_counted_within(200, Some(200)), None);
@@ -590,12 +628,11 @@ mod tests {
     }
 
     #[test]
-    fn an_ide_surface_row_is_still_listed_and_serialized_without_the_flag() {
-        let json = serde_json::to_value(surface_row("ide", false)).unwrap();
-        assert_eq!(json["id"], "ide");
-        assert!(
-            json.get("in_totals")
-                .is_none()
-        );
+    fn a_json_row_says_whether_it_counts_in_the_totals() {
+        let ide = serde_json::to_value(surface_row("ide", false)).unwrap();
+        assert_eq!(ide["id"], "ide");
+        assert_eq!(ide["in_totals"], false);
+        let member = serde_json::to_value(surface_row("member-llm", true)).unwrap();
+        assert_eq!(member["in_totals"], true);
     }
 }

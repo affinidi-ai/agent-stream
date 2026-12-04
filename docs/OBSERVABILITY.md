@@ -225,8 +225,8 @@ drops old entries.
 
 A call an IDE Surface dispatched has a second connection record, the IDE Surface's copy,
 tagged `front_door`. It counts in that Surface's own stats and per-Surface charts only:
-the appliance-wide totals and charts, Prometheus, OpenTelemetry and CloudWatch count the
-member LLM Surface's record, so each call once
+the appliance-wide totals and charts, including the latency charts, Prometheus,
+OpenTelemetry and CloudWatch count its Catalogue member's record, so each call once
 ([IDE_SURFACES.md](IDE_SURFACES.md#attribution-to-the-ide-surface)).
 
 `GET /api/v1/version` is public and returns `{"version": ...}`, the version of the running
@@ -576,7 +576,7 @@ tiers are flushed on shutdown.
 | `rejection:all:{category}`, `rejection:surface:{pipe_id}[:stage:{stage}]:{category}`, `rejection:team:{team_id}:{category}`, `rejection:member:{member_id}:{category}` | Guardrail blocks by canonical rejection category |
 | `ops:all`, `ops:surface:{id}` | Connections, throughput, tokens and a latency histogram |
 
-A call an IDE Surface dispatched to a member LLM Surface is recorded under both
+A call an IDE Surface dispatched to a Catalogue member is recorded under both
 Surfaces' own keys, but only the member's record adds to `surfaces:all`, `ops:all`,
 `rejection:all:*`, and the Member and Team keys, so appliance-wide and attributed totals
 count it once.
@@ -590,7 +590,7 @@ A usage point carries `cost` (catalog price), `billed_cost` (spend on platform k
 | --- | --- |
 | `GET /v1/telemetry/series?keys=&from=&to=&max_points=&resolution=` | Up to 256 comma-separated keys; `max_points` defaults to 500; `resolution` forces a tier, otherwise the finest tier that fits and covers `from` is used |
 | `GET /v1/telemetry/rejections?scope=&from=&to=&resolution=` | Counts per rejection category under a `rejection:` prefix |
-| `GET /v1/telemetry/history` | `double_counted_before`: the instant before which the usage series may count a call an IDE Surface dispatched twice, or `null` ([USAGE_LIMITS_AND_ATTRIBUTION.md](USAGE_LIMITS_AND_ATTRIBUTION.md#usage-recorded-by-earlier-versions)) |
+| `GET /v1/telemetry/history` | `double_counted_before`: the instant before which the usage series may count a call an IDE Surface dispatched twice, or `null` ([USAGE_LIMITS_AND_ATTRIBUTION.md](USAGE_LIMITS_AND_ATTRIBUTION.md#usage-recorded-by-agent-stream-102-and-earlier)) |
 | `GET /v1/dashboard/ops-series` | Operational `ops:*` series |
 
 These routes require `metrics.view`; member and team keys also require

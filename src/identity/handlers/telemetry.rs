@@ -134,8 +134,8 @@ pub async fn series(
 #[derive(Debug, Serialize)]
 pub struct UsageHistoryResponse {
     /// Unix seconds before which the usage series may count a call an IDE
-    /// Surface dispatched twice, as recorded by an earlier version; `null` when
-    /// none of them can.
+    /// Surface dispatched twice, as Agent Stream 1.0.2 and earlier recorded it;
+    /// `null` when none of them can.
     pub double_counted_before: Option<i64>,
 }
 

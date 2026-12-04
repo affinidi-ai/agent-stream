@@ -1,10 +1,11 @@
 //! When the usage telemetry stops possibly counting an IDE-dispatched call twice.
 //!
-//! Earlier versions recorded a call an IDE Surface dispatched under both
-//! Surfaces in the shared usage series, so the usage they recorded may count
-//! such a call twice. Those samples cannot be told apart from the rest, so the
-//! first start of this version on existing telemetry records the instant, and
-//! the dashboard and the spend report mark windows that start before it.
+//! Agent Stream 1.0.2 and earlier recorded a call an IDE Surface dispatched
+//! under both Surfaces in the shared usage series, so the usage they recorded
+//! may count such a call twice. Those samples cannot be told apart from the
+//! rest, so the first start of a later version on existing telemetry records
+//! the instant, and the dashboard and the spend report mark windows that start
+//! before it.
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -21,9 +22,10 @@ struct UsageHistory {
     double_counted_before: Option<i64>,
 }
 
-/// Read the telemetry directory's history marker or, on the first start of
-/// this version, record it: `now` when the directory already holds telemetry
-/// an earlier version wrote, nothing on a fresh install. Runs before the
+/// Read the telemetry directory's history marker or, when there is none,
+/// record it: `now` when the directory already holds telemetry, nothing on a
+/// fresh install. A marker that cannot be read or written is recorded again at
+/// the next start, which only moves it later. Runs before the
 /// telemetry store opens the directory.
 pub async fn init_usage_history(
     storage_dir: impl AsRef<Path>,

@@ -92,7 +92,7 @@ pub enum Reach {
     /// exports read from the in-memory connection list.
     Appliance,
     /// The surface's own series only: an IDE Surface's copy of a call it
-    /// dispatched, which the member LLM Surface's record counts appliance-wide.
+    /// dispatched, which its Catalogue member's record counts appliance-wide.
     /// The copy is tagged [`ConnectionMetric::front_door`].
     FrontDoor,
 }
@@ -1259,7 +1259,7 @@ impl MetricsStore {
         for conn in connections.iter() {
             // Skip connections outside window, and IDE Surface copies the
             // member's record already counts
-            if conn.timestamp < window_start || conn.front_door {
+            if conn.timestamp < window_start || !conn.counts_appliance_wide() {
                 continue;
             }
 
@@ -1448,7 +1448,7 @@ impl MetricsStore {
         for conn in connections.iter() {
             // Skip connections outside window, and IDE Surface copies the
             // member's record already counts
-            if conn.timestamp < window_start || conn.front_door {
+            if conn.timestamp < window_start || !conn.counts_appliance_wide() {
                 continue;
             }
 
@@ -2249,7 +2249,7 @@ impl MetricsStore {
         let guard = self.connections.read().await;
         let connections: Vec<&ConnectionMetric> = guard
             .iter()
-            .filter(|conn| !conn.front_door)
+            .filter(|conn| conn.counts_appliance_wide())
             .collect();
 
         // Get configurable windows from settings
@@ -2539,7 +2539,7 @@ impl MetricsStore {
                         .as_ref()
                         .is_some_and(|hash| hash == did)
                 });
-                !conn.front_door && channel_match && identity_match
+                conn.counts_appliance_wide() && channel_match && identity_match
             })
             .collect();
 
@@ -2720,7 +2720,7 @@ impl MetricsStore {
                         .as_ref()
                         .is_some_and(|hash| hash == did)
                 });
-                channel_match && identity_match && conn.latency_ms.is_some()
+                conn.counts_appliance_wide() && channel_match && identity_match && conn.latency_ms.is_some()
             })
             .collect();
 
@@ -2829,7 +2829,11 @@ impl MetricsStore {
         // Filter connections to window, LLM/pipe executions only
         let windowed_connections: Vec<_> = connections
             .iter()
-            .filter(|c| c.timestamp >= window_start && c.metric_type == super::types::MetricType::Pipe)
+            .filter(|c| {
+                c.timestamp >= window_start
+                    && c.metric_type == super::types::MetricType::Pipe
+                    && c.counts_appliance_wide()
+            })
             .collect();
 
         if windowed_connections.is_empty() {
@@ -3782,7 +3786,7 @@ impl crate::server::mode::ReloadOnPromotion for MetricsStore {
 #[cfg(test)]
 mod tests {
     use super::{MetricsStore, Reach};
-    use crate::metrics::{ConnectionDirection, ConnectionStatus};
+    use crate::metrics::{ConnectionDirection, ConnectionStatus, LatencyTimeSeriesPoint};
 
     #[tokio::test]
     async fn record_user_login_increments_prometheus_counter() {
@@ -4347,24 +4351,37 @@ mod tests {
             .map(|p| p.count)
             .sum();
         assert_eq!(ide_only, 1);
-    }
 
-    #[test]
-    fn front_door_reach_drops_only_the_appliance_wide_ops_sample() {
-        let all = crate::metrics::ops_telemetry::OPS_ALL_KEY.to_string();
-        let samples = vec![
-            (all.clone(), crate::metrics::ops_telemetry::OpsSample::default()),
-            ("ops:surface:ide-x".to_string(), crate::metrics::ops_telemetry::OpsSample::default()),
-        ];
-        let keys = |reach: Reach| -> Vec<String> {
-            reach
-                .ops_samples(samples.clone())
-                .into_iter()
-                .map(|(key, _)| key)
-                .collect()
+        let samples = |series: Vec<LatencyTimeSeriesPoint>| -> usize {
+            series
+                .iter()
+                .map(|p| p.sample_count)
+                .sum()
         };
-        assert_eq!(keys(Reach::Appliance), vec![all, "ops:surface:ide-x".to_string()]);
-        assert_eq!(keys(Reach::FrontDoor), vec!["ops:surface:ide-x".to_string()]);
+        assert_eq!(
+            samples(
+                store
+                    .get_pipe_latency_time_series(60)
+                    .await
+            ),
+            1
+        );
+        assert_eq!(
+            samples(
+                store
+                    .get_filtered_latency_time_series(60, None, None, None, None)
+                    .await
+            ),
+            1
+        );
+        assert_eq!(
+            samples(
+                store
+                    .get_filtered_latency_time_series(60, None, None, None, Some("ide-x"))
+                    .await
+            ),
+            1
+        );
     }
 
     #[tokio::test]

@@ -340,12 +340,13 @@ Every model call's tokens and cost are counted per stage: `llm`, `judge`, `jury`
 (`member:{id}`, `member:{id}:surface:{id}`), each Team (`team:{id}`), and each Member
 within a Team (`team:{id}:member:{id}`)
 ([`src/telemetry/mod.rs`](../src/telemetry/mod.rs)). A call an IDE Surface dispatched
-counts once in the Member, Team and appliance-wide series, from the member LLM
-Surface's record ([IDE_SURFACES.md](IDE_SURFACES.md#attribution-to-the-ide-surface)).
-Earlier versions counted it twice; see [Usage recorded by earlier versions](#usage-recorded-by-earlier-versions).
-A blocked request records the
-spend incurred before the block. `pipe.executed` and Governance Records carry
-`usage_by_stage` and `currency`; see [OBSERVABILITY.md](OBSERVABILITY.md) and
+counts once in the Member, Team and appliance-wide series, from its Catalogue
+member's record ([IDE_SURFACES.md](IDE_SURFACES.md#attribution-to-the-ide-surface)).
+Agent Stream 1.0.2 and earlier counted it twice; see
+[Usage recorded by Agent Stream 1.0.2 and earlier](#usage-recorded-by-agent-stream-102-and-earlier).
+A blocked request records the spend incurred before the block. `pipe.executed` and
+Governance Records carry `usage_by_stage` and `currency`; see
+[OBSERVABILITY.md](OBSERVABILITY.md) and
 [GOVERNANCE_RECORDS.md](GOVERNANCE_RECORDS.md#metrics).
 
 ![A Surface's Monitoring cards for the main LLM, Judge, and Jury stages, each with latency and tokens over the selected window, and a total-cost card split into LLM, Judge, Jury, and Decider.](assets/diagrams/screenshot-usage-limits-per-stage-cost.png)
@@ -378,22 +379,28 @@ window in one batched read, drops entities with no activity, and sorts by spend.
   "rows": [
     { "dimension": "team", "id": "...", "label": "Platform", "cost_usd": 812.30, "catalog_cost_usd": 812.30,
       "billed_cost_usd": 700.00, "tokens": 6120000, "requests": 2900,
-      "requests_by_key_source": { "client": 100, "customer": 300, "platform": 2500 } }
+      "requests_by_key_source": { "client": 100, "customer": 300, "platform": 2500 },
+      "in_totals": true }
   ]
 }
 ```
 
 `cost_usd` (alias `catalog_cost_usd`) is catalog cost; `billed_cost_usd` is the part
 billed to the account. When the window starts before the instant in
-`GET /v1/telemetry/history`, the report carries it as `double_counted_before`. An IDE Surface's row repeats the calls its member LLM Surfaces
-served, so it is listed but left out of the totals. With `scope=all`, the totals add
-every dimension, so a call counts once for its Team, once for its Member and once for
-its Surface. `requests_by_key_source` counts requests by the key their main
-call sent; requests recorded before key sources were counted carry none, so it can
-sum to less than `requests`.
+`GET /v1/telemetry/history`, the report carries it as `double_counted_before`. An IDE
+Surface's row repeats the calls its Catalogue members served, so it is listed with
+`in_totals: false` and left out of the totals; every other row has `in_totals: true`.
+With `scope=all`, the totals add every dimension, so a call counts once for its Team,
+once for its Member and once for its Surface. `requests_by_key_source` counts requests
+by the key their main call sent; requests recorded before key sources were counted
+carry none, so it can sum to less than `requests`.
 
 The CSV form is a download (`Content-Disposition`) with RFC 4180 escaping and the
-columns `dimension,id,label,cost_usd,tokens,requests,billed_cost_usd,requests_client,requests_customer,requests_platform`.
+columns `dimension,id,label,cost_usd,tokens,requests,billed_cost_usd,requests_client,requests_customer,requests_platform,in_totals`.
+`in_totals` is `false` on an IDE Surface's row, which repeats its Catalogue members'
+calls: leave those rows out when adding up the Surface rows. A CSV report whose window
+starts before `double_counted_before` carries it in the
+`x-agent-stream-double-counted-before` response header.
 
 ## Breach alerts
 
@@ -515,18 +522,23 @@ All default to administrator. See [RBAC.md](RBAC.md).
   Surface rows it can access.
 - The Surface cost budget alerts but never blocks.
 
-## Usage recorded by earlier versions
+## Usage recorded by Agent Stream 1.0.2 and earlier
 
-Earlier versions recorded a call an IDE Surface dispatched under both Surfaces in the
-shared usage series, so the usage they recorded can count such a call twice: in the
-Member, Team and appliance-wide series and in the spend report. They also kept no
-`team:{id}:member:{id}` series. Those samples cannot be told apart and corrected. On its
-first start over telemetry an earlier version wrote, this version records the instant in
-`usage-history.json` beside the series ([`src/telemetry/history.rs`](../src/telemetry/history.rs)),
-and `GET /v1/telemetry/history` (`metrics.view`) returns it as `double_counted_before`
-(`null` on a fresh install). The dashboard marks a usage window that starts before it,
-and so does the spend report. Enforced budgets read the usage tracker, which never
-counted these calls twice.
+Agent Stream 1.0.2 and earlier recorded a call an IDE Surface dispatched under both
+Surfaces in the shared usage series, so the usage they recorded can count such a call
+twice: in the Member, Team and appliance-wide series and in the spend report. They also
+kept no `team:{id}:member:{id}` series. Those samples cannot be told apart and corrected.
+When a later version first starts over a telemetry directory that already holds series,
+it records that instant in `usage-history.json` beside them
+([`src/telemetry/history.rs`](../src/telemetry/history.rs)), and
+`GET /v1/telemetry/history` (`metrics.view`) returns it as `double_counted_before`
+(`null` when the directory held no series, as on a fresh install). Any existing series
+sets it, including on an appliance that never had an IDE Surface, since a deleted IDE
+Surface leaves nothing to check. A marker file that cannot be read, parsed or written
+is set again at the next start, which can only move it later: it marks more of the
+history, never less. The dashboard marks a usage window that starts before it, and so
+does the spend report. Enforced budgets read the usage tracker, which never counted
+these calls twice.
 
 ## Related
 
