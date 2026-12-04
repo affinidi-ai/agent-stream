@@ -20,15 +20,16 @@ changes:
         tokens, so its cost can be checked against the provider's prices.
   fixed:
     - timestamp: '2026-12-02T05:39:32.000Z'
-      title: Count each call an IDE Surface dispatches once in Team and Member usage
+      title: Count each call an IDE Surface dispatches once in every usage total
       description: >-
         A call an IDE Surface dispatched to a member LLM Surface was recorded for both
-        Surfaces, and both records added to the caller's Member and Team usage series,
-        the appliance-wide spend and operational series, and the Prometheus connection
-        counters, so Team and Member spend, tokens, requests and guardrail rejections,
-        and the Dashboard totals, showed it twice. The IDE Surface's copy now feeds only
-        its own series, so it still shows its traffic while every total counts the call
-        once. Enforced budgets were not affected.
+        Surfaces. A streamed call added both records to the caller's Member and Team usage
+        series, so the spend report showed most IDE traffic, which streams, at twice its
+        spend and tokens. Every dispatched call, failure and guardrail rejection also added
+        both records to the appliance-wide spend, operational and rejection series and the
+        Prometheus connection counters, so the Dashboard totals showed it twice. The IDE
+        Surface's copy now feeds only its own series, so it still shows its traffic while
+        every total counts the call once. Enforced budgets were not affected.
   removed: []
   security: []
   breaking: []

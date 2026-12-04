@@ -19,6 +19,22 @@ Feature: IDE Surface project attribution
     And team "search" accounting reports 0 total tokens
     And the spend report attributes 10 tokens to team "payments"
 
+  Scenario: A streamed request's usage counts once against the project it names
+    Given provider "bravo" can stream chat completion "Hello from bravo"
+    And the operator can use the Admin API
+    And the operator has published LLM Surface "alpha-chat" for route "/ide-alpha-chat" targeting provider "bravo"
+    And LLM Surface "alpha-chat" enforces member and team usage
+    And member "dana" is identified by header "X-Caller-Email" value "dana@example.com"
+    And team "payments" contains member "dana" without a usage cap
+    And team "search" contains member "dana" without a usage cap
+    And the operator has published IDE Surface "developer-tools" for route "/ide-chat"
+    And IDE Surface "developer-tools" publishes LLM Surface "alpha-chat" as model "alpha"
+    And IDE Surface "developer-tools" attributes usage to the project each request names
+    When member "dana" streams model "alpha" through IDE Surface "developer-tools" for project "payments"
+    Then the caller receives an OpenAI-compatible event stream containing "Hello from bravo"
+    And the spend report attributes 10 tokens to team "payments"
+    And the spend report attributes 0 tokens to team "search"
+
   Scenario: A caller cannot charge a project they are not part of
     Given provider "bravo" can return chat completions
     And the operator can use the Admin API
