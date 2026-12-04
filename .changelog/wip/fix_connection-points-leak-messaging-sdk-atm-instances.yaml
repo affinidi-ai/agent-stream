@@ -22,7 +22,7 @@ changes:
         to run next. make install-git-hooks refuses while core.hooksPath is set, since
         pre-commit would install hooks Git never runs, and prints the commands for the
         configuration that holds it; SKIP_GIT_HOOKS=1 acknowledges that you manage the hooks
-        yourself.
+        yourself. The local-tooling CI job now tests both targets with stand-in tools.
   changed: []
   fixed:
     - timestamp: '2026-12-03T00:00:00.000Z'

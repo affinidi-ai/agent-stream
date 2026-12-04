@@ -332,6 +332,7 @@ calling them directly.
 | `local/test-parallel.sh`                                       | Tests `local/parallel.sh` with a stand-in `make` (`make ci-local-tooling`, CI job `local-tooling`)                                       |
 | `local/clean-stale.sh`                                         | Prunes stale incremental caches and old build artifacts from `target/` (`make clean-stale`, run first by `make local` and `ci-happy-*`)  |
 | `local/test-clean-stale.sh`                                    | Tests `local/clean-stale.sh` on a fake `target/` (`make ci-local-tooling`, CI job `local-tooling`)                                       |
+| `local/test-install-deps.sh`                                   | Tests `make install-deps` and `make install-git-hooks` with stand-in tools (`make ci-local-tooling`, CI job `local-tooling`)             |
 
 ## Tests And Quality Checks
 

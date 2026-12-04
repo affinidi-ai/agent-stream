@@ -218,7 +218,8 @@ GitHub Actions runs on every pull request and every push to `main`.
 Frontend and Rust jobs are skipped on a pull request that does not touch their files. The
 appliance testkit and Playwright tests are not run in CI; run them before a release (see
 [`RELEASING.md`](RELEASING.md)). The changelog job needs the pull request to add or change
-its branch fragment, which `make lint-changelog` checks locally, and
+its branch fragment. `make lint-changelog` validates all fragments and requires the branch's
+fragment, but does not check whether it changed.
 `python3 .github/scripts/check_docs.py` runs the docs check.
 
 ## Related

@@ -916,9 +916,10 @@ ci-changelog: ## CI job changelog: validator tests, then, off main, the release 
 ci-toolchain: ## CI job release guards: workflow toolchain pins match the MSRV
 	@bash scripts/check-toolchain-sync.sh
 
-ci-local-tooling: ## CI job local-tooling: tests of scripts/local/parallel.sh, the runner behind make local and ci-happy-*, and of scripts/local/clean-stale.sh
+ci-local-tooling: ## CI job local-tooling: tests of scripts/local/parallel.sh, the runner behind make local and ci-happy-*, of scripts/local/clean-stale.sh, and of make install-deps and install-git-hooks
 	@bash scripts/local/test-parallel.sh
 	@bash scripts/local/test-clean-stale.sh
+	@bash scripts/local/test-install-deps.sh
 
 ci-test: ## CI job test: unit and component tests of the appliance binary (needs make config-test)
 	@cargo test --bin agent-stream --all-features --no-run
