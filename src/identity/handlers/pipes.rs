@@ -311,6 +311,8 @@ async fn validate_ide_catalog(
                 }
             }
         }
+        // A Variant cannot override `team_attribution`, so the base Surface's
+        // setting is the one a dispatched request's team gate reads.
         if config
             .project_attribution()
             .is_some()
