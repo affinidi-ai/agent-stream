@@ -1140,8 +1140,9 @@ identity, such as a Graph token for a Microsoft 365 Copilot member.
   carries a member's identity token);
 - from a value equal to a front-door credential
   (`SourceAuthMiddleware::is_front_door_credential`: the presented credential
-  with or without its scheme, or any key of an API-key front door's secret,
-  compared in constant time). This covers an SDK that fills `Authorization`
+  with or without its scheme, any key of an API-key front door's secret,
+  compared in constant time, or any active managed key of an API Key Provider
+  front door's `agent_id`; a key that cannot be checked is withheld). This covers an SDK that fills `Authorization`
   from the key it also sends in the front door's header.
 
 So a Surface whose front door reads `Authorization` takes the caller's key from

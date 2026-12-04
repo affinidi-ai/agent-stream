@@ -124,10 +124,11 @@ impl SourceAuthMiddleware {
 
     /// Whether `candidate` is a credential this front door accepts: the one the
     /// request presented in the header `config` reads (see
-    /// [`SourceAuthConfig::presents_credential`]), or, for API-key auth, any
-    /// key of its secret. Such a value is never sent upstream as the caller's
-    /// provider key. A secret that cannot be loaded counts as a match, so the
-    /// value is withheld.
+    /// [`SourceAuthConfig::presents_credential`]), any key of an API-key
+    /// front door's secret, or any active managed key of an API Key Provider
+    /// front door's agent. Such a value is never sent upstream as the caller's
+    /// provider key. A secret that cannot be loaded, or a managed key that
+    /// cannot be checked, counts as a match, so the value is withheld.
     pub async fn is_front_door_credential(
         &self,
         config: &SourceAuthConfig,
@@ -138,16 +139,30 @@ impl SourceAuthMiddleware {
         if config.presents_credential(headers, candidate) {
             return true;
         }
-        let SourceAuthConfig::ApiKey(apikey_config) = config else {
-            return false;
-        };
-        match get_cached_secret(&apikey_config.secret_id, owner_tenant_id, &self.secrets_store, &self.secrets_cache)
+        match config {
+            SourceAuthConfig::ApiKey(apikey_config) => match get_cached_secret(
+                &apikey_config.secret_id,
+                owner_tenant_id,
+                &self.secrets_store,
+                &self.secrets_cache,
+            )
             .await
-        {
-            Ok(valid_keys) => valid_keys
-                .iter()
-                .any(|valid| constant_time_compare(candidate, valid)),
-            Err(_) => true,
+            {
+                Ok(valid_keys) => valid_keys
+                    .iter()
+                    .any(|valid| constant_time_compare(candidate, valid)),
+                Err(_) => true,
+            },
+            SourceAuthConfig::ApiKeyProvider(provider_config) => match &self.api_key_validator {
+                Some(validator) => !matches!(
+                    validator
+                        .validate(&provider_config.agent_id, candidate)
+                        .await,
+                    Ok(None)
+                ),
+                None => true,
+            },
+            SourceAuthConfig::JwtBearer(_) | SourceAuthConfig::Mtls(_) => false,
         }
     }
 
@@ -883,6 +898,59 @@ mod tests {
             mw.is_front_door_credential(&unknown, &HeaderMap::new(), None, "sk-provider-key")
                 .await,
             "a secret that cannot be loaded withholds the key"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_front_door_credential_is_any_active_managed_key_of_its_agent() {
+        let (_, strategy_store) = default_stores();
+        let validator = Arc::new(InMemoryApiKeyValidator::new());
+        validator
+            .add_key("ide-agent", "managed-new", "key-new")
+            .await;
+        validator
+            .add_key("ide-agent", "managed-previous", "key-previous")
+            .await;
+        validator
+            .add_key("other-agent", "managed-elsewhere", "key-elsewhere")
+            .await;
+        let mw = build_middleware(None, Some(validator), strategy_store.clone(), default_jwks_client());
+        let config = SourceAuthConfig::ApiKeyProvider(ApiKeyProviderAuthConfig {
+            extraction: CredentialExtraction::HttpHeader {
+                field: "X-Agent-Stream-Key".to_string(),
+            },
+            agent_id: "ide-agent".to_string(),
+        });
+        let mut headers = HeaderMap::new();
+        headers.insert("X-Agent-Stream-Key", HeaderValue::from_static("managed-new"));
+
+        assert!(
+            mw.is_front_door_credential(&config, &headers, None, "managed-new")
+                .await,
+            "the presented key"
+        );
+        assert!(
+            mw.is_front_door_credential(&config, &headers, None, "managed-previous")
+                .await,
+            "another active key of the agent"
+        );
+        assert!(
+            !mw.is_front_door_credential(&config, &headers, None, "managed-elsewhere")
+                .await,
+            "another agent's key"
+        );
+        assert!(
+            !mw.is_front_door_credential(&config, &headers, None, "sk-provider-key")
+                .await,
+            "a provider key"
+        );
+
+        let unchecked = build_middleware(None, None, strategy_store, default_jwks_client());
+        assert!(
+            unchecked
+                .is_front_door_credential(&config, &headers, None, "sk-provider-key")
+                .await,
+            "a managed key that cannot be checked withholds the value"
         );
     }
 

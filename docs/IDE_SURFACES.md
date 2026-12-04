@@ -328,8 +328,10 @@ its place, so the provider meters and bills each caller on their own key or sign
   sign-in on `Authorization`, and so the bootstrap sign-in and the VS Code extension, cannot
   be used. Saving refuses forwarding without pass-through, without source auth, or with
   source auth that reads either header. To record each developer against their own Member,
-  give each a front-door credential of their own (an API key per Member, or a certificate
-  bound by `email_san`).
+  give each a front-door credential of their own: a managed API key per developer
+  (`api_key_provider`), whose key id is an `api_key` identifier on their Member, or a
+  certificate bound by `email_san`. Every key of an `api_key` secret authenticates as that
+  secret's id, so it cannot tell developers apart.
 - The IDE Surface accepts Anthropic Messages requests and token counts only. A request in
   another API format would be sent the member's stored key, so it is refused with 404
   `ingress_format_not_accepted`.
@@ -343,7 +345,8 @@ its place, so the provider meters and bills each caller on their own key or sign
   on another upstream refuses every request, and an LLM Surface that splits traffic to
   another upstream refuses that share. The reason is logged, not told to the caller.
 - A request that carries neither header, or carries a front-door credential in it (with or
-  without its scheme, or any key of an API-key front door's secret), is refused with 401
+  without its scheme, any key of an API-key front door's secret, or any active managed key
+  issued for an API Key Provider front door's `agent_id`), is refused with 401
   `caller_credential_required` before any provider is called. On `/v1/messages` it is an
   Anthropic `authentication_error`, whose envelope has no code; its message asks for the
   credential in `x-api-key` or `Authorization`. A token count is refused the same way.
