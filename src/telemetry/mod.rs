@@ -9,9 +9,11 @@
 //! future surface type inherits time-series for free by emitting the same
 //! `(key, cost, tokens)` samples.
 
+mod history;
 mod store;
 mod types;
 
+pub use history::{double_counted_before, init_usage_history};
 pub use store::{TelemetryStore, global_telemetry_store, set_global_telemetry_store};
 pub use types::SeriesResponse;
 
@@ -104,6 +106,15 @@ pub fn member_key(member_id: &str) -> String {
 /// Series key for one team's spend/tokens aggregated across every surface.
 pub fn team_key(team_id: &str) -> String {
     format!("team:{team_id}")
+}
+
+/// Series key for one member's spend/tokens attributed to one team, so a team's
+/// view breaks its own usage down by member.
+pub fn team_member_key(
+    team_id: &str,
+    member_id: &str,
+) -> String {
+    format!("team:{team_id}:member:{member_id}")
 }
 
 /// Reserved category id recorded once per rejection (in addition to each
@@ -249,33 +260,47 @@ pub async fn record_front_door_rejection(
 
 /// Garbage-collect a soft-deleted member's usage series (memory + disk). The
 /// member record is retained as `status: deleted`, but its graph can never
-/// accrue again, so the series is dropped to bound store growth. Removes both
-/// the member grand total and every per-surface (`member:{id}:surface:*`) series.
-/// No-op when no telemetry store is registered.
+/// accrue again, so the series is dropped to bound store growth. Removes the
+/// member grand total, every per-surface (`member:{id}:surface:*`) series and
+/// the member's series in each team (`team:*:member:{id}`). No-op when no
+/// telemetry store is registered.
 pub async fn remove_member_series(member_id: &str) {
     if let Some(store) = global_telemetry_store() {
-        let exact = member_key(member_id);
-        let prefix = format!("{exact}:");
-        let rejection_prefix = format!("rejection:member:{member_id}:");
         store
-            .delete_series_matching(&KeyMatch::Any(vec![
-                KeyMatch::Exact(exact),
-                KeyMatch::Prefix(prefix),
-                KeyMatch::Prefix(rejection_prefix),
-            ]))
+            .delete_series_matching(&member_series(member_id))
             .await;
     }
 }
 
-/// Garbage-collect a soft-deleted team's usage series (memory + disk).
+fn member_series(member_id: &str) -> KeyMatch {
+    let exact = member_key(member_id);
+    let prefix = format!("{exact}:");
+    KeyMatch::Any(vec![
+        KeyMatch::Exact(exact),
+        KeyMatch::Prefix(prefix),
+        KeyMatch::Suffix(format!(":member:{member_id}")),
+        KeyMatch::Prefix(format!("rejection:member:{member_id}:")),
+    ])
+}
+
+/// Garbage-collect a soft-deleted team's usage series (memory + disk),
+/// including each member's series in the team.
 pub async fn remove_team_series(team_id: &str) {
     if let Some(store) = global_telemetry_store() {
-        let exact = team_key(team_id);
-        let rejection_prefix = format!("rejection:team:{team_id}:");
         store
-            .delete_series_matching(&KeyMatch::Any(vec![KeyMatch::Exact(exact), KeyMatch::Prefix(rejection_prefix)]))
+            .delete_series_matching(&team_series(team_id))
             .await;
     }
+}
+
+fn team_series(team_id: &str) -> KeyMatch {
+    let exact = team_key(team_id);
+    let prefix = format!("{exact}:");
+    KeyMatch::Any(vec![
+        KeyMatch::Exact(exact),
+        KeyMatch::Prefix(prefix),
+        KeyMatch::Prefix(format!("rejection:team:{team_id}:")),
+    ])
 }
 
 /// Garbage-collect a soft-deleted surface's usage series — its grand total, every
@@ -357,8 +382,8 @@ fn build_samples(
             .unwrap_or_default(),
     );
     // surfaces:all + surface grand total + up to 4 stages + (member grand total
-    // & member-per-surface) + one per team.
-    let mut samples: Vec<(String, Sample)> = Vec::with_capacity(2 + keys.stages.len() + 2 + team_ids.len());
+    // & member-per-surface) + per team (and the member within it).
+    let mut samples: Vec<(String, Sample)> = Vec::with_capacity(2 + keys.stages.len() + 2 + 2 * team_ids.len());
     samples.push((all_surfaces_key(), total));
     samples.push((keys.surface.clone(), total));
     for (key, stage) in keys.stages.iter().zip(stages) {
@@ -375,6 +400,9 @@ fn build_samples(
     }
     for team in team_ids {
         samples.push((team_key(team), total));
+        if let Some(member) = member_id {
+            samples.push((team_member_key(team, member), total));
+        }
     }
     samples
 }
@@ -519,9 +547,50 @@ mod tests {
         assert!(sample_keys.contains(&"member:m1:surface:p1"));
         assert!(sample_keys.contains(&"team:t1"));
         assert!(sample_keys.contains(&"team:t2"));
+        assert!(sample_keys.contains(&"team:t1:member:m1"));
+        assert!(sample_keys.contains(&"team:t2:member:m1"));
         // Member/team carry the grand total, not a stage figure.
         let member = sample(&s, "member:m1");
         assert_eq!((member.cost, member.tokens), (2.0, 20));
+        let in_team = sample(&s, "team:t1:member:m1");
+        assert_eq!((in_team.cost, in_team.tokens, in_team.requests), (2.0, 20, 1));
+    }
+
+    #[test]
+    fn samples_without_a_member_record_no_member_in_team() {
+        let keys = compute_surface_keys("p1");
+        let teams = vec!["t1".to_string()];
+        let idle = StageUsage::default();
+        let llm = usage(1.0, 1.0, 10, KeySourceCounts::one(KeySource::Platform));
+        let s = build_samples(&keys, "p1", [&llm, &idle, &idle, &idle], Some(KeySource::Platform), None, &teams);
+        assert!(sample_keys(&s).contains(&"team:t1"));
+        assert!(
+            !sample_keys(&s)
+                .iter()
+                .any(|k| k.starts_with("team:t1:"))
+        );
+    }
+
+    #[test]
+    fn member_gc_covers_the_member_in_every_team_but_no_other_member() {
+        let gc = member_series("m1");
+        for key in ["member:m1", "member:m1:surface:p1", "team:t1:member:m1", "rejection:member:m1:pii"] {
+            assert!(gc.matches(key), "{key} is the member's");
+        }
+        for key in ["member:m10", "team:t1:member:m10", "team:t1", "rejection:member:m10:pii"] {
+            assert!(!gc.matches(key), "{key} is not the member's");
+        }
+    }
+
+    #[test]
+    fn team_gc_covers_its_members_series_but_no_other_team() {
+        let gc = team_series("t1");
+        for key in ["team:t1", "team:t1:member:m1", "rejection:team:t1:pii"] {
+            assert!(gc.matches(key), "{key} is the team's");
+        }
+        for key in ["team:t10", "team:t10:member:m1", "member:m1"] {
+            assert!(!gc.matches(key), "{key} is not the team's");
+        }
     }
 
     #[test]

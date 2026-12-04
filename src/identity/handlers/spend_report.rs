@@ -151,6 +151,11 @@ pub struct SpendReport {
     pub total_tokens: u64,
     pub total_requests: u64,
     pub total_requests_by_key_source: KeySourceCounts,
+    /// Present when the window starts before this instant (unix seconds), up to
+    /// which an earlier version may have counted a call an IDE Surface
+    /// dispatched twice in these figures.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub double_counted_before: Option<i64>,
     pub rows: Vec<SpendRow>,
 }
 
@@ -180,6 +185,13 @@ struct Totals {
     tokens: u64,
     requests: u64,
     requests_by_key_source: KeySourceCounts,
+}
+
+fn double_counted_within(
+    from: i64,
+    double_counted_before: Option<i64>,
+) -> Option<i64> {
+    double_counted_before.filter(|before| from < *before)
 }
 
 fn report_totals(rows: &[SpendRow]) -> Totals {
@@ -384,6 +396,7 @@ pub async fn spend_report(
                 total_tokens: totals.tokens,
                 total_requests: totals.requests,
                 total_requests_by_key_source: totals.requests_by_key_source,
+                double_counted_before: double_counted_within(q.from, crate::telemetry::double_counted_before()),
                 rows,
             };
             Ok(axum::Json(report).into_response())
@@ -558,6 +571,14 @@ mod tests {
                 },
             }
         );
+    }
+
+    #[test]
+    fn a_window_starting_before_the_marker_is_flagged() {
+        assert_eq!(double_counted_within(100, Some(200)), Some(200));
+        assert_eq!(double_counted_within(200, Some(200)), None);
+        assert_eq!(double_counted_within(300, Some(200)), None);
+        assert_eq!(double_counted_within(100, None), None);
     }
 
     #[test]

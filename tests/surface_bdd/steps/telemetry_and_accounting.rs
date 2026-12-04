@@ -142,11 +142,7 @@ async fn spend_report_attributes_tokens_to_team(
     expected_tokens: u64,
     team_name: String,
 ) {
-    let team_id = world
-        .team_ids
-        .get(&team_name)
-        .unwrap_or_else(|| panic!("team {team_name:?} should have an id"))
-        .clone();
+    let team_id = entity_id(&world.team_ids, "team", &team_name);
     let settled = settled_spend_report_tokens(
         world,
         expected_tokens,
@@ -209,6 +205,58 @@ async fn member_accounting_reports_total_tokens(
         })
         .unwrap_or_else(|| panic!("member {member_name:?} should appear in team usage report: {report}"));
     assert_eq!(member["total_tokens"], expected_tokens, "expected member token accounting, got {member}");
+}
+
+#[then(expr = "the Members usage list reports {int} total tokens for member {string}")]
+async fn members_usage_list_reports_total_tokens(
+    world: &mut SurfaceWorld,
+    expected_tokens: u64,
+    member_name: String,
+) {
+    let member_id = entity_id(&world.member_ids, "member", &member_name);
+    let tokens =
+        settled_tokens(world, "/v1/members/usage", expected_tokens, |rows| tokens_of(rows, "member_id", &member_id))
+            .await;
+    assert_eq!(tokens, expected_tokens, "expected the Members usage list to report member {member_name:?}");
+}
+
+#[then(expr = "the Teams usage list reports {int} total tokens for team {string}")]
+async fn teams_usage_list_reports_total_tokens(
+    world: &mut SurfaceWorld,
+    expected_tokens: u64,
+    team_name: String,
+) {
+    let team_id = entity_id(&world.team_ids, "team", &team_name);
+    let tokens =
+        settled_tokens(world, "/v1/teams/usage", expected_tokens, |rows| tokens_of(rows, "team_id", &team_id)).await;
+    assert_eq!(tokens, expected_tokens, "expected the Teams usage list to report team {team_name:?}");
+}
+
+#[then(expr = "team {string} telemetry attributes {int} tokens to member {string}")]
+async fn team_telemetry_attributes_tokens_to_member(
+    world: &mut SurfaceWorld,
+    team_name: String,
+    expected_tokens: u64,
+    member_name: String,
+) {
+    let team_id = entity_id(&world.team_ids, "team", &team_name);
+    let member_id = entity_id(&world.member_ids, "member", &member_name);
+    let now = chrono::Utc::now().timestamp();
+    let path =
+        format!("/v1/telemetry/series?keys=team:{team_id}:member:{member_id}&from={}&to={}", now - 3600, now + 3600);
+    let tokens = settled_tokens(world, &path, expected_tokens, |series| {
+        series[0]["points"]
+            .as_array()
+            .map(|points| {
+                points
+                    .iter()
+                    .filter_map(|p| p["tokens"].as_u64())
+                    .sum()
+            })
+            .unwrap_or(0)
+    })
+    .await;
+    assert_eq!(tokens, expected_tokens, "expected team {team_name:?} to attribute its usage to member {member_name:?}");
 }
 
 #[then(expr = "cache accounting reports {int} hit, {int} saved tokens, and {float} saved dollars")]
@@ -279,29 +327,66 @@ async fn settled_spend_report_tokens(
     tokens_in: impl Fn(&serde_json::Value) -> u64,
     scope: &str,
 ) -> u64 {
-    let mut tokens = tokens_in(&spend_report(world, scope).await);
+    let now = chrono::Utc::now().timestamp();
+    let path = format!("/v1/spend-report?from={}&to={}&scope={scope}", now - 3600, now + 3600);
+    settled_tokens(world, &path, expected_tokens, tokens_in).await
+}
+
+/// Read `path` until `tokens_in` reaches `expected_tokens` (usage is recorded
+/// off the response path), then once more after a pause, so a figure that
+/// would overshoot has time to.
+async fn settled_tokens(
+    world: &SurfaceWorld,
+    path: &str,
+    expected_tokens: u64,
+    tokens_in: impl Fn(&serde_json::Value) -> u64,
+) -> u64 {
+    let mut tokens = tokens_in(&admin_json(world, path).await);
     for _ in 0..30 {
         if tokens >= expected_tokens {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        tokens = tokens_in(&spend_report(world, scope).await);
+        tokens = tokens_in(&admin_json(world, path).await);
     }
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    tokens_in(&spend_report(world, scope).await)
+    tokens_in(&admin_json(world, path).await)
 }
 
-async fn spend_report(
+async fn admin_json(
     world: &SurfaceWorld,
-    scope: &str,
+    path: &str,
 ) -> serde_json::Value {
-    let now = chrono::Utc::now().timestamp();
     let response = world
         .admin_client()
-        .get_admin_json(&format!("/v1/spend-report?from={}&to={}&scope={scope}", now - 3600, now + 3600))
+        .get_admin_json(path)
         .await;
-    assert_eq!(response.status, 200, "expected the spend report to succeed: {}", response.text);
+    assert_eq!(response.status, 200, "expected {path} to succeed: {}", response.text);
     response.body
+}
+
+fn entity_id(
+    ids: &std::collections::HashMap<String, String>,
+    kind: &str,
+    name: &str,
+) -> String {
+    ids.get(name)
+        .unwrap_or_else(|| panic!("{kind} {name:?} should have an id"))
+        .clone()
+}
+
+fn tokens_of(
+    rows: &serde_json::Value,
+    id_field: &str,
+    id: &str,
+) -> u64 {
+    rows.as_array()
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| row[id_field] == id)
+        })
+        .and_then(|row| row["total_tokens"].as_u64())
+        .unwrap_or(0)
 }
 
 async fn team_usage_report(

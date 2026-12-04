@@ -17,6 +17,11 @@ Feature: IDE Surface project attribution
     And provider "bravo" received 1 chat completion request
     And team "payments" accounting reports 10 total tokens
     And team "search" accounting reports 0 total tokens
+    And the Teams usage list reports 10 total tokens for team "payments"
+    And the Teams usage list reports 0 total tokens for team "search"
+    And the Members usage list reports 10 total tokens for member "dana"
+    And team "payments" telemetry attributes 10 tokens to member "dana"
+    And team "search" telemetry attributes 0 tokens to member "dana"
     And the spend report attributes 10 tokens to team "payments"
     And LLM Surface "alpha-chat" telemetry reports 10 total tokens
     And IDE Surface "developer-tools" telemetry reports 10 total tokens

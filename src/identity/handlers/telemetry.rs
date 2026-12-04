@@ -130,6 +130,29 @@ pub async fn series(
     Ok(Json(out))
 }
 
+/// The response of `GET /v1/telemetry/history`.
+#[derive(Debug, Serialize)]
+pub struct UsageHistoryResponse {
+    /// Unix seconds before which the usage series may count a call an IDE
+    /// Surface dispatched twice, as recorded by an earlier version; `null` when
+    /// none of them can.
+    pub double_counted_before: Option<i64>,
+}
+
+/// `GET /v1/telemetry/history` — how far back the usage series may count a
+/// call an IDE Surface dispatched twice. RBAC-gated on `metrics.view`.
+pub async fn history(
+    Extension(caller_id): Extension<String>,
+    Extension(storage): Extension<Arc<PasskeyStorage>>,
+    Extension(rbac): Extension<Arc<RbacConfig>>,
+    pat: Option<Extension<PatContext>>,
+) -> ApiResult<Json<UsageHistoryResponse>> {
+    require(&caller_id, &storage, &rbac, pat.as_deref(), &Feature::MetricsView).await?;
+    Ok(Json(UsageHistoryResponse {
+        double_counted_before: crate::telemetry::double_counted_before(),
+    }))
+}
+
 /// `GET /v1/dashboard/ops-series` — operational metrics (connections, throughput,
 /// tokens, latency) over time for one or more `ops:*` series keys. Backs the
 /// dashboard's shared drag-rail charts. RBAC-gated on `metrics.view`, served from

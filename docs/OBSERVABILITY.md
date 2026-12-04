@@ -572,7 +572,7 @@ tiers are flushed on shutdown.
 | Series key | Records |
 | --- | --- |
 | `surface:{pipe_id}`, `surface:{pipe_id}:stage:{llm,judge,jury,decider}` | A surface and its model-calling stages |
-| `member:{member_id}`, `member:{member_id}:surface:{pipe_id}`, `team:{team_id}` | Attributed usage |
+| `member:{member_id}`, `member:{member_id}:surface:{pipe_id}`, `team:{team_id}`, `team:{team_id}:member:{member_id}` | Attributed usage |
 | `rejection:all:{category}`, `rejection:surface:{pipe_id}[:stage:{stage}]:{category}`, `rejection:team:{team_id}:{category}`, `rejection:member:{member_id}:{category}` | Guardrail blocks by canonical rejection category |
 | `ops:all`, `ops:surface:{id}` | Connections, throughput, tokens and a latency histogram |
 
@@ -590,10 +590,11 @@ A usage point carries `cost` (catalog price), `billed_cost` (spend on platform k
 | --- | --- |
 | `GET /v1/telemetry/series?keys=&from=&to=&max_points=&resolution=` | Up to 256 comma-separated keys; `max_points` defaults to 500; `resolution` forces a tier, otherwise the finest tier that fits and covers `from` is used |
 | `GET /v1/telemetry/rejections?scope=&from=&to=&resolution=` | Counts per rejection category under a `rejection:` prefix |
+| `GET /v1/telemetry/history` | `double_counted_before`: the instant before which the usage series may count a call an IDE Surface dispatched twice, or `null` ([USAGE_LIMITS_AND_ATTRIBUTION.md](USAGE_LIMITS_AND_ATTRIBUTION.md#usage-recorded-by-earlier-versions)) |
 | `GET /v1/dashboard/ops-series` | Operational `ops:*` series |
 
 These routes require `metrics.view`; member and team keys also require
-`metrics.view_attributed`. Deleting a surface or Member removes its series.
+`metrics.view_attributed`. Deleting a surface, Member or Team removes its series.
 
 ## Langfuse export
 

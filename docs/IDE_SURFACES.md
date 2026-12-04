@@ -242,7 +242,9 @@ appliance-wide series (`surfaces:all`, `ops:all`, `rejection:all:*`), the Dashbo
 appliance-wide totals and charts, the Prometheus, OpenTelemetry and CloudWatch
 exports, and the caller's Member and Team series, so each dispatched call is counted
 there once. The spend report lists the IDE Surface's row but leaves it out of its
-totals.
+totals. Usage recorded by earlier versions can still count such a call twice; the
+dashboard and the spend report mark it
+([USAGE_LIMITS_AND_ATTRIBUTION.md](USAGE_LIMITS_AND_ATTRIBUTION.md#usage-recorded-by-earlier-versions)).
 
 ## Anthropic pass-through
 

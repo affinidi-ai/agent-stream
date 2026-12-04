@@ -1,6 +1,21 @@
 branch: fix/dispatched-usage-counted-once
 changes:
-  added: []
+  added:
+    - timestamp: '2026-12-04T11:04:36.000Z'
+      title: Mark usage that earlier versions may have counted twice
+      description: >-
+        Usage recorded before this version can count a call an IDE Surface dispatched
+        twice, and cannot be corrected. The first start over existing telemetry records
+        the instant, GET /v1/telemetry/history returns it as double_counted_before, the
+        spend report carries it when its window starts earlier, and the dashboard's usage
+        views show a notice for such windows.
+    - timestamp: '2026-12-04T11:04:36.000Z'
+      title: Add usage routes that list every Member's and Team's enforced figures
+      description: >-
+        GET /v1/members/usage returns, for every Member the caller can list, the spend and
+        tokens the budget gate enforces in that Member's own budget period, and
+        GET /v1/teams/usage does the same for Teams' current month, so a list can show
+        each one's enforced figure in one request.
   changed:
     - timestamp: '2026-12-02T06:40:00.000Z'
       title: Log the token split behind each dispatched call's cost
@@ -23,11 +38,10 @@ changes:
         and the OpenTelemetry and CloudWatch exports, and the spend report's Surface totals
         added the IDE Surface's row to its members' rows. The IDE Surface's copy now counts
         only in its own figures, so it still shows its traffic while every total counts the
-        call once. Usage recorded before upgrading keeps the double count, in earlier
-        Dashboard totals and spend reports and in this month's budget bars on the Teams and
-        Members lists.
-        Alert thresholds set against the doubled connection counts may need lowering.
-        Enforced budgets were never affected.
+        call once. Usage recorded before upgrading keeps the double count; the dashboard
+        and the spend report mark windows that include it. Alert thresholds set against
+        the doubled connection counts may need lowering. Enforced budgets were never
+        affected.
     - timestamp: '2026-12-02T05:39:32.000Z'
       title: Draw budget bars from billed cost and show billed spend on Usage tabs
       description: >-
@@ -57,6 +71,20 @@ changes:
         The Tasks page's totals added every Surface's stats, so a call an IDE Surface
         dispatched counted twice. They, and the Dashboard's response-cache totals, now
         leave out IDE Surfaces, whose stats repeat their members' calls.
+    - timestamp: '2026-12-04T11:04:36.000Z'
+      title: Show each Member's and Team's enforced figure on the Members and Teams lists
+      description: >-
+        The lists' budget bars summed telemetry for the calendar month, so a Member whose
+        budget period resets on another day showed a different figure from the one the
+        budget enforces, and usage an earlier version counted twice inflated the bars. The
+        bars now show the enforced figures from the new usage routes.
+    - timestamp: '2026-12-04T11:04:36.000Z'
+      title: Count a Team's per-Member usage rows within that Team only
+      description: >-
+        A Team's Usage tab showed each Member's usage across all their Teams, so a Member
+        on several projects showed the same figure in every Team. Usage is now also
+        recorded per Member within each Team, and the rows read it. Usage recorded
+        before upgrading has no such series.
   removed: []
   security: []
   breaking: []

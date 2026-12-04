@@ -427,6 +427,56 @@ pub struct TeamUsageReport {
     pub members: Vec<MemberUsageReport>,
 }
 
+/// One team's current-month usage, as the enforcement gate counts it.
+#[derive(Debug, Serialize)]
+pub struct TeamUsageSummary {
+    pub team_id: String,
+    pub name: String,
+    pub total_cost: f64,
+    pub total_tokens: u64,
+    pub monthly_budget_usd: Option<f64>,
+    pub monthly_token_cap: Option<u64>,
+}
+
+/// `GET /v1/teams/usage` — every listed team's usage for the month.
+pub async fn list_team_usage(
+    State(state): State<IdentityApiState>,
+    Extension(caller_id): Extension<String>,
+    Extension(storage): Extension<Arc<PasskeyStorage>>,
+    Extension(rbac): Extension<Arc<RbacConfig>>,
+    context: Option<Extension<PatTenantContext>>,
+    scope: Option<Extension<PatResourceScope>>,
+    pat: Option<Extension<PatContext>>,
+) -> ApiResult<Json<Vec<TeamUsageSummary>>> {
+    require(&caller_id, &storage, &rbac, pat.as_deref(), &Feature::TeamsView).await?;
+    let tracker = state
+        .team_usage_tracker
+        .clone()
+        .ok_or((StatusCode::INTERNAL_SERVER_ERROR, "Team usage tracker not configured".to_string()))?;
+    let teams: Vec<Team> = store(&state)?
+        .list()
+        .await
+        .into_iter()
+        .filter(|t| !t.status.is_deleted())
+        .filter(|team| team_allowed(team, &context, &scope))
+        .collect();
+    let mut summaries = Vec::with_capacity(teams.len());
+    for team in teams {
+        let usage = tracker
+            .team_usage(&team.id)
+            .await;
+        summaries.push(TeamUsageSummary {
+            team_id: team.id,
+            name: team.name,
+            total_cost: usage.total_cost,
+            total_tokens: usage.total_tokens,
+            monthly_budget_usd: team.monthly_budget_usd,
+            monthly_token_cap: team.monthly_token_cap,
+        });
+    }
+    Ok(Json(summaries))
+}
+
 /// `GET /v1/teams/{id}/usage` — aggregated and per-member usage for the month.
 pub async fn team_usage(
     State(state): State<IdentityApiState>,
