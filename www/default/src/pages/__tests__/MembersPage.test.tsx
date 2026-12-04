@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
 import MembersPage from '../MembersPage';
@@ -20,43 +20,103 @@ jest.mock('../../context/PermissionsContext', () => ({
 
 const mockGet = apiClient.get as jest.Mock;
 
-const MEMBER = {
-  id: 'm1',
-  name: 'Dev',
+const member = (id: string, name: string, extra: Record<string, unknown> = {}) => ({
+  id,
+  name,
   status: 'enabled',
-  identifiers: [{ kind: 'email', email: 'dev@example.com' }],
+  identifiers: [{ kind: 'email', email: `${id}@example.com` }],
   monthly_budget_usd: 10,
-  monthly_token_cap: null,
-};
+  monthly_token_cap: 1000,
+  ...extra,
+});
 
-describe('MembersPage budget bar', () => {
-  beforeEach(() => {
-    mockGet.mockImplementation((url: string) =>
-      Promise.resolve({
-        data: url.startsWith('/telemetry/series')
-          ? [
-              {
-                key: 'member:m1',
-                resolution: '1d',
-                step_secs: 86_400,
-                points: [{ t: 0, cost: 5, billed_cost: 1, tokens: 40, requests: 2 }],
-              },
-            ]
-          : [MEMBER],
-      })
-    );
+const report = (memberId: string, totalCost: number, totalTokens: number) => ({
+  member_id: memberId,
+  label: memberId,
+  total_cost: totalCost,
+  total_tokens: totalTokens,
+  monthly_budget_usd: 10,
+  monthly_token_cap: 1000,
+  period_start: '2026-11-15T00:00:00Z',
+  period_end: '2026-12-15T00:00:00Z',
+});
+
+const telemetry = (key: string) => [
+  {
+    key,
+    resolution: '1d',
+    step_secs: 86_400,
+    points: [{ t: 0, cost: 5, billed_cost: 5, tokens: 500, requests: 2 }],
+  },
+];
+
+const serve = (members: unknown[], usage: () => Promise<{ data: unknown }>) =>
+  mockGet.mockImplementation((url: string) => {
+    if (url === '/members/usage') return usage();
+    if (url.startsWith('/telemetry/series')) {
+      return Promise.resolve({ data: telemetry('member:m1') });
+    }
+    return Promise.resolve({ data: members });
   });
 
-  it('draws the billed spend, not the catalog spend', async () => {
-    render(
-      <MemoryRouter>
-        <MembersPage />
-      </MemoryRouter>
-    );
+const renderPage = () =>
+  render(
+    <MemoryRouter>
+      <MembersPage />
+    </MemoryRouter>
+  );
+
+const rowOrder = () => screen.getAllByText(/^(Alpha|Beta)$/).map(name => name.textContent);
+
+describe('MembersPage budget bars', () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  it('draws the billed spend and tokens from the members usage report', async () => {
+    serve([member('m1', 'Dev')], () => Promise.resolve({ data: [report('m1', 1, 300)] }));
+    renderPage();
 
     const row = await screen.findByRole('row', { name: /Dev/ });
     const budget = await within(row).findByText('$1.00 billed / $10.00');
     expect(budget).toHaveAttribute('title', BILLED_SPEND_HINT);
+    expect(within(row).getByText('300 / 1.0K')).toBeInTheDocument();
+    expect(mockGet).toHaveBeenCalledWith('/members/usage', expect.anything());
+  });
+
+  it('shows the figure of an anchored budget period and never reads telemetry for the bars', async () => {
+    serve([member('m1', 'Dev', { budget_period_anchor: '2026-01-15T00:00:00Z' })], () =>
+      Promise.resolve({ data: [report('m1', 1, 300)] })
+    );
+    renderPage();
+
+    const row = await screen.findByRole('row', { name: /Dev/ });
+    await within(row).findByText('$1.00 billed / $10.00');
     expect(row).not.toHaveTextContent('$5.00');
+    expect(row).not.toHaveTextContent('500');
+    expect(mockGet.mock.calls.some(([url]) => String(url).startsWith('/telemetry'))).toBe(false);
+  });
+
+  it('keeps the bars at zero when the usage report fails', async () => {
+    serve([member('m1', 'Dev')], () => Promise.reject(new Error('forbidden')));
+    renderPage();
+
+    const row = await screen.findByRole('row', { name: /Dev/ });
+    expect(await within(row).findByText('$0.00 billed / $10.00')).toBeInTheDocument();
+    expect(within(row).getByText('0 / 1.0K')).toBeInTheDocument();
+  });
+
+  it('sorts by the enforced spend and tokens', async () => {
+    serve([member('m1', 'Alpha'), member('m2', 'Beta')], () =>
+      Promise.resolve({ data: [report('m1', 4, 100), report('m2', 2, 900)] })
+    );
+    renderPage();
+    await screen.findByText('$4.00 billed / $10.00');
+
+    fireEvent.click(screen.getByTestId('members-sort-budget'));
+    expect(rowOrder()).toEqual(['Beta', 'Alpha']);
+
+    fireEvent.click(screen.getByTestId('members-sort-tokens'));
+    expect(rowOrder()).toEqual(['Alpha', 'Beta']);
   });
 });

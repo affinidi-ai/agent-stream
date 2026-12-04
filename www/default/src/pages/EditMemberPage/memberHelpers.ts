@@ -157,6 +157,15 @@ export interface MemberPeriodUsage {
   period_end: string;
 }
 
+/** A member's budget-period usage with its label and caps, as `/members/usage` and a team
+ * usage report list it. */
+export interface MemberUsageReport extends MemberPeriodUsage {
+  member_id: string;
+  label: string;
+  monthly_budget_usd?: number | null;
+  monthly_token_cap?: number | null;
+}
+
 const pad = (n: number): string => String(n).padStart(2, '0');
 
 /** An ISO-8601 instant as a `datetime-local` value in the viewer's time zone. */

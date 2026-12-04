@@ -23,6 +23,7 @@ import { useChartAxisColors } from '../utils/chartTheme';
 import RejectionBreakdown from '../components/usage/RejectionBreakdown';
 import RejectionTimeline from '../components/usage/RejectionTimeline';
 import TimeRangeScrubber, { type SparkMetric } from '../components/usage/TimeRangeScrubber';
+import UsageHistoryNotice from '../components/usage/UsageHistoryNotice';
 import { useChartKind } from '../components/usage/chartPrefs';
 import { useDragWindow } from '../components/usage/useDragWindow';
 import { useOpsSeries } from '../components/usage/useOpsSeries';
@@ -789,6 +790,12 @@ const Dashboard: React.FC = () => {
     <div className="container-fluid" data-testid="page-dashboard">
       {/* Statistics Cards Row */}
       <div id="statistics-section"></div>
+
+      <UsageHistoryNotice
+        windowSecs={win.committed.windowSecs}
+        endOffset={win.committed.endOffset}
+        data-testid="dashboard-usage-history-notice"
+      />
 
       {/* Pipe Metrics Row — always shown */}
       <div className="row">

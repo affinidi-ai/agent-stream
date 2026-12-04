@@ -3,14 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useLimitGuard } from '../hooks/useLimitGuard';
 import { apiClient } from '../api';
 import CapUsageBar from '../components/usage/CapUsageBar';
-import {
-  fetchSeries,
-  indexByKey,
-  memberKey,
-  monthToDateWindow,
-  sumWindow,
-  type WindowTotals,
-} from '../components/usage/usageSeries';
+import { useBudgetUsage, type BudgetUsage } from '../components/usage/useBudgetUsage';
 import { DeleteButton } from '../components/shared/DeleteButton';
 import SearchInput from '../components/shared/SearchInput';
 import { AppButton } from '../components/shared/AppButton';
@@ -26,6 +19,7 @@ import {
   primaryIdentifier,
   primaryIdentifierValue,
   type Member,
+  type MemberUsageReport,
 } from './EditMemberPage/memberHelpers';
 
 const PAGE_SIZE = 10;
@@ -44,11 +38,13 @@ const MEMBER_SORT_TESTID: Record<MemberSortColumn, string> = {
 const DEFAULT_MEMBER_SORT: TableSort<MemberSortColumn> = { column: 'name', direction: 'asc' };
 const MEMBER_SORT_STORAGE_KEY = 'members-sort';
 
+const reportMemberId = (report: MemberUsageReport): string => report.member_id;
+
 const compareMembers = (
   a: Member,
   b: Member,
   column: MemberSortColumn,
-  usage: Record<string, WindowTotals>
+  usage: Map<string, BudgetUsage>
 ): number => {
   switch (column) {
     case 'name':
@@ -56,9 +52,9 @@ const compareMembers = (
     case 'identity':
       return primaryIdentifierValue(a).localeCompare(primaryIdentifierValue(b));
     case 'budget':
-      return (usage[a.id]?.billed ?? 0) - (usage[b.id]?.billed ?? 0);
+      return (usage.get(a.id)?.cost ?? 0) - (usage.get(b.id)?.cost ?? 0);
     case 'tokens':
-      return (usage[a.id]?.tokens ?? 0) - (usage[b.id]?.tokens ?? 0);
+      return (usage.get(a.id)?.tokens ?? 0) - (usage.get(b.id)?.tokens ?? 0);
     default:
       return 0;
   }
@@ -80,7 +76,7 @@ const MembersPage: React.FC<MembersPageProps> = ({
   const canDelete = hasPermission('members.delete');
 
   const [members, setMembers] = useState<Member[]>([]);
-  const [usage, setUsage] = useState<Record<string, WindowTotals>>({});
+  const usage = useBudgetUsage('/members/usage', reportMemberId);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [internalSearch, setInternalSearch] = useState('');
@@ -109,23 +105,6 @@ const MembersPage: React.FC<MembersPageProps> = ({
   useEffect(() => {
     fetchMembers();
   }, [fetchMembers]);
-
-  useEffect(() => {
-    if (members.length === 0) return;
-    const controller = new AbortController();
-    const keys = members.map(m => memberKey(m.id));
-    fetchSeries(keys, monthToDateWindow(), 400, 'auto', controller.signal)
-      .then(series => {
-        const byKey = indexByKey(series);
-        const next: Record<string, WindowTotals> = {};
-        for (const m of members) next[m.id] = sumWindow(byKey.get(memberKey(m.id)));
-        setUsage(next);
-      })
-      .catch(() => {
-        /* usage bars simply stay at zero on error */
-      });
-    return () => controller.abort();
-  }, [members]);
 
   const handleDelete = useCallback(
     async (member: Member) => {
@@ -365,7 +344,7 @@ const MembersPage: React.FC<MembersPageProps> = ({
                           </td>
                           <td>
                             <CapUsageBar
-                              used={usage[member.id]?.billed ?? 0}
+                              used={usage.get(member.id)?.cost ?? 0}
                               cap={member.monthly_budget_usd}
                               kind="usd"
                               compact
@@ -373,7 +352,7 @@ const MembersPage: React.FC<MembersPageProps> = ({
                           </td>
                           <td>
                             <CapUsageBar
-                              used={usage[member.id]?.tokens ?? 0}
+                              used={usage.get(member.id)?.tokens ?? 0}
                               cap={member.monthly_token_cap}
                               kind="tokens"
                               compact

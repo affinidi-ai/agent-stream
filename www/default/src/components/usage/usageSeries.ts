@@ -523,6 +523,8 @@ export const surfaceStageKey = (pipeId: string, stage: string): string =>
   `surface:${pipeId}:stage:${stage}`;
 export const memberKey = (memberId: string): string => `member:${memberId}`;
 export const teamKey = (teamId: string): string => `team:${teamId}`;
+export const teamMemberKey = (teamId: string, memberId: string): string =>
+  `team:${teamId}:member:${memberId}`;
 export const memberSurfaceKey = (memberId: string, pipeId: string): string =>
   `member:${memberId}:surface:${pipeId}`;
 

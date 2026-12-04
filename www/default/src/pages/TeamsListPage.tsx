@@ -3,14 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useLimitGuard } from '../hooks/useLimitGuard';
 import { apiClient } from '../api';
 import CapUsageBar from '../components/usage/CapUsageBar';
-import {
-  fetchSeries,
-  indexByKey,
-  monthToDateWindow,
-  sumWindow,
-  teamKey,
-  type WindowTotals,
-} from '../components/usage/usageSeries';
+import { useBudgetUsage, type BudgetUsage } from '../components/usage/useBudgetUsage';
 import { DeleteButton } from '../components/shared/DeleteButton';
 import SearchInput from '../components/shared/SearchInput';
 import { AppButton } from '../components/shared/AppButton';
@@ -18,7 +11,7 @@ import { Badge } from '../components/shared/Badge';
 import { EmptyState } from '../components/shared/EmptyState';
 import { SortableHeader, useTableSort, type TableSort } from '../components/shared/tableSort';
 import { usePermissions } from '../context/PermissionsContext';
-import { type Team } from './EditTeamPage/teamHelpers';
+import { type Team, type TeamUsageSummary } from './EditTeamPage/teamHelpers';
 
 const PAGE_SIZE = 10;
 
@@ -36,11 +29,13 @@ const TEAM_SORT_TESTID: Record<TeamSortColumn, string> = {
 const DEFAULT_TEAM_SORT: TableSort<TeamSortColumn> = { column: 'name', direction: 'asc' };
 const TEAM_SORT_STORAGE_KEY = 'teams-sort';
 
+const summaryTeamId = (summary: TeamUsageSummary): string => summary.team_id;
+
 const compareTeams = (
   a: Team,
   b: Team,
   column: TeamSortColumn,
-  usage: Record<string, WindowTotals>
+  usage: Map<string, BudgetUsage>
 ): number => {
   switch (column) {
     case 'name':
@@ -48,9 +43,9 @@ const compareTeams = (
     case 'members':
       return a.members.length - b.members.length;
     case 'budget':
-      return (usage[a.id]?.billed ?? 0) - (usage[b.id]?.billed ?? 0);
+      return (usage.get(a.id)?.cost ?? 0) - (usage.get(b.id)?.cost ?? 0);
     case 'tokens':
-      return (usage[a.id]?.tokens ?? 0) - (usage[b.id]?.tokens ?? 0);
+      return (usage.get(a.id)?.tokens ?? 0) - (usage.get(b.id)?.tokens ?? 0);
     default:
       return 0;
   }
@@ -72,7 +67,7 @@ const TeamsListPage: React.FC<TeamsListPageProps> = ({
   const canDelete = hasPermission('teams.delete');
 
   const [teams, setTeams] = useState<Team[]>([]);
-  const [usage, setUsage] = useState<Record<string, WindowTotals>>({});
+  const usage = useBudgetUsage('/teams/usage', summaryTeamId);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [internalSearch, setInternalSearch] = useState('');
@@ -101,23 +96,6 @@ const TeamsListPage: React.FC<TeamsListPageProps> = ({
   useEffect(() => {
     fetchTeams();
   }, [fetchTeams]);
-
-  useEffect(() => {
-    if (teams.length === 0) return;
-    const controller = new AbortController();
-    const keys = teams.map(t => teamKey(t.id));
-    fetchSeries(keys, monthToDateWindow(), 400, 'auto', controller.signal)
-      .then(series => {
-        const byKey = indexByKey(series);
-        const next: Record<string, WindowTotals> = {};
-        for (const t of teams) next[t.id] = sumWindow(byKey.get(teamKey(t.id)));
-        setUsage(next);
-      })
-      .catch(() => {
-        /* usage bars simply stay at zero on error */
-      });
-    return () => controller.abort();
-  }, [teams]);
 
   const handleDelete = useCallback(
     async (team: Team) => {
@@ -335,7 +313,7 @@ const TeamsListPage: React.FC<TeamsListPageProps> = ({
                         </td>
                         <td>
                           <CapUsageBar
-                            used={usage[team.id]?.billed ?? 0}
+                            used={usage.get(team.id)?.cost ?? 0}
                             cap={team.monthly_budget_usd}
                             kind="usd"
                             compact
@@ -343,7 +321,7 @@ const TeamsListPage: React.FC<TeamsListPageProps> = ({
                         </td>
                         <td>
                           <CapUsageBar
-                            used={usage[team.id]?.tokens ?? 0}
+                            used={usage.get(team.id)?.tokens ?? 0}
                             cap={team.monthly_token_cap}
                             kind="tokens"
                             compact

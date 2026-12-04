@@ -455,11 +455,23 @@ Retirement notices come from `GET /v1/pipes-model-lifecycle` through
   spend and `SeriesPoint.billed_cost` the part billed to the account; `sumWindow` returns
   both (`WindowTotals.cost`, `WindowTotals.billed`). Member and Team budgets count billed
   cost only, so a USD `CapUsageBar` captions its figure "billed" with the
-  `BILLED_SPEND_HINT` tooltip. The Team and Member Caps & Limits tabs draw their bars from
-  the enforcement figures in `/teams/{id}/usage` and `/members/{id}/usage` (billed cost
-  over the budget period; the Team tab falls back to billed telemetry without a report).
-  The Teams and Members lists draw billed telemetry for the calendar month, so a Member
-  with an anchored budget period can show a different figure there. `UsageSummary` shows
+  `BILLED_SPEND_HINT` tooltip. Budget and token bars show the figures the budget is
+  enforced on: billed cost and tokens in a Member's current budget period (the calendar
+  month, or from its `budget_period_anchor` when set) and a Team's UTC calendar month. The
+  Team and Member Caps & Limits tabs read them from `/teams/{id}/usage` and
+  `/members/{id}/usage` (the Team tab falls back to billed telemetry without a report);
+  the Teams and Members lists read `/teams/usage` and `/members/usage` through
+  `useBudgetUsage`, sort their Budget and Tokens columns by them, and keep the bars at zero
+  when the read fails. A Team's Usage tab reads each member row and member chart line from
+  `teamMemberKey` (`team:{teamId}:member:{memberId}`), that Member's usage within the Team,
+  which exists only for usage recorded since this version was installed.
+  `useUsageHistory` reads `double_counted_before` (unix seconds) from `/telemetry/history`
+  once per page load, `null` on a fresh install or on error. While the selected window
+  starts before it, `UsageHistoryNotice` (`role="status"`) says usage before then was
+  recorded by an earlier version that counted calls made through an IDE Surface twice, on
+  the Dashboard (`dashboard-usage-history-notice`), a Member's Usage tab
+  (`member-usage-history-notice`) and a Team's Usage tab (`team-usage-history-notice`),
+  where it adds that per-member figures start then. `UsageSummary` shows
   Spend (`usage-summary-spend`) with the billed amount beneath it (`usage-summary-billed`,
   same tooltip) and a Billed column per row. Client totals summed over `pipe_stats` (the
   Dashboard cache hit rate, the Tasks page totals) leave out IDE Surfaces through

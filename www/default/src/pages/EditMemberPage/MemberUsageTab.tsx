@@ -5,6 +5,7 @@ import RejectionBreakdown from '../../components/usage/RejectionBreakdown';
 import RejectionTimeline from '../../components/usage/RejectionTimeline';
 import TimeRangeScrubber from '../../components/usage/TimeRangeScrubber';
 import UsageCharts from '../../components/usage/UsageCharts';
+import UsageHistoryNotice from '../../components/usage/UsageHistoryNotice';
 import UsageSummary from '../../components/usage/UsageSummary';
 import { useUsageSeries } from '../../components/usage/useUsageSeries';
 import {
@@ -97,6 +98,11 @@ const MemberUsageTab: React.FC<MemberUsageTabProps> = ({ memberId }) => {
       <div className="card shadow mb-4">
         <div className="card-body">{renderScrubber()}</div>
       </div>
+      <UsageHistoryNotice
+        windowSecs={u.committed.windowSecs}
+        endOffset={u.committed.endOffset}
+        data-testid="member-usage-history-notice"
+      />
       <UsageSummary
         series={u.series}
         primaryKey={memberKey(memberId)}
