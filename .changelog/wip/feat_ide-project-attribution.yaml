@@ -11,10 +11,15 @@ changes:
         that Team only, and Team caps and budgets are checked against it, so each project's
         cost reads on its own in the Team usage view and the spend report. Before, a request
         counted against every Team its caller belonged to. A project that is not one of the
-        caller's Teams is refused with 403 project_not_permitted, a missing one with 400
-        project_required when required, and a member LLM Surface must attribute usage to
-        Teams. A client can name the project per repository, for example through Claude
-        Code's ANTHROPIC_CUSTOM_HEADERS. Off by default.
+        caller's Teams, or that the member LLM Surface does not permit, is refused with 403
+        project_not_permitted, a malformed or repeated header with 400 project_invalid, and a
+        missing one with 400 project_required when required. Every member LLM Surface must
+        attribute usage to Teams, which saving checks. The caller's other Teams neither see
+        nor cap a request that names a project, so the Member's own budget and caps are what
+        bound a developer's total; the dashboard warns while it is on. A client can name the
+        project per repository, for example through Claude Code's ANTHROPIC_CUSTOM_HEADERS;
+        the VS Code extension sends no project yet, discovery ignores the header, and a
+        Team's per-Member usage rows are not scoped to the project. Off by default.
   changed: []
   fixed: []
   removed: []

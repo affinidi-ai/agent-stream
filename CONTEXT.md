@@ -22,7 +22,7 @@ term can be found in `src/`.
 | **Catalogue member** | One LLM Surface (optionally a Variant) listed in an IDE Surface's Catalogue. Distinct from a Member. |
 | **Bootstrap** | The public discovery document an IDE Surface serves so an editor can configure itself and sign in. |
 | **Anthropic pass-through** | An IDE Surface setting that sends Anthropic Messages requests to Anthropic Catalogue members as the caller wrote them, and returns the answer unchanged, instead of converting either. |
-| **Project** | The Team a request names as the project it is for, on an IDE Surface with project attribution. Its usage counts against that Team only. |
+| **Project** | The Team a request names as the project it is for, on an IDE Surface with project attribution. Its usage counts against that Team only. A project is a Team; there is no separate project record. |
 | **Access Point** | Where callers reach a Surface: its URL on a Listener. Owns caller authentication. _Avoid: ingress, entry point, endpoint._ |
 | **Listener** | A configured network endpoint that serves Access Points. One Listener may serve many. _Avoid: port, socket, server._ |
 | **Upstream** | The provider endpoint a Surface sends model calls to, with its credentials. _Avoid: target, backend._ |

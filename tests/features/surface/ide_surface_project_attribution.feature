@@ -14,6 +14,7 @@ Feature: IDE Surface project attribution
     And IDE Surface "developer-tools" attributes usage to the project each request names
     When member "dana" invokes model "alpha" through IDE Surface "developer-tools" for project "payments"
     Then the caller receives a successful chat completion from provider "bravo"
+    And provider "bravo" received 1 chat completion request
     And team "payments" accounting reports 10 total tokens
     And team "search" accounting reports 0 total tokens
 

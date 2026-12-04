@@ -94,6 +94,8 @@ Every create and update runs `IdeCatalogConfig::validate` and
   that Surface is an **LLM** Surface;
 - a `variant_alias` names a real Variant of that Surface;
 - every `model_id()` is unique across the Catalogue;
+- with `project_attribution` on, every member's LLM Surface attributes usage to Teams
+  (`team_attribution` enabled; see [Project attribution](#project-attribution));
 - `client_auth`, when present, has a non-blank `provider`, and for `entra`
   without an OAuth Identifier reference also a `tenant_id`, a `client_id` and
   at least one scope;
@@ -129,11 +131,14 @@ Surface. The order, in `handle_chat_completions`:
 4. **IDE rate limit**, the IDE Surface's own aggregate `rate_limit`, held in an
    executor cached under the IDE Surface's id. Members' own limits still apply
    after dispatch.
-5. **Member lookup.** The request's `model` must equal the `model_id()` of an
+5. **Project**, with [project attribution](#project-attribution): the project the
+   `X-Agent-Stream-Project` header names is read and checked for form; the member's team
+   gate checks it against the caller's Teams in step 8.
+6. **Member lookup.** The request's `model` must equal the `model_id()` of an
    exposed member; the member's Surface must exist and be enabled.
-6. **Model Policy**, when the member has `opa_policy_id`, under the
+7. **Model Policy**, when the member has `opa_policy_id`, under the
    front-door identity. A policy that is set but not compiled fails closed.
-7. **Member LLM Surface pipeline.** The request is re-pointed at the member
+8. **Member LLM Surface pipeline.** The request is re-pointed at the member
    Surface (and its Variant) and continues from the Router and Variant stage
    on: the member's inbound policy, team gate, usage limits, guards, executor
    and recording. The member's source auth is skipped; the identity
@@ -144,18 +149,19 @@ flowchart TB
     A[IDE source auth] --> B[Appliance-wide IDE policy]
     B --> C[IDE Surface policy]
     C --> D[IDE rate limit]
-    D --> E["Member lookup by model id"]
+    D --> P["Project header,<br/>with project attribution"]
+    P --> E["Member lookup by model id"]
     E --> F[Model Policy]
     F --> G["Member LLM Surface pipeline,<br/>from the Router and Variant stage"]
 ```
 
-Before step 7 the `model` field is removed from the body, so the member's own
+Before step 8 the `model` field is removed from the body, so the member's own
 provider configuration supplies the upstream model. Circuit breaking, retry
 and failover belong to the member, not the IDE front door.
 
 `POST {route}/v1/vp-challenge` is the exception: it dispatches nothing. When an
 exposed, enabled member has VP evidence enabled, it issues the VP challenge
-that member redeems in step 7, after IDE source auth only. An IDE Surface takes
+that member redeems in step 8, after IDE source auth only. An IDE Surface takes
 no VP evidence of its own: saving one with VP evidence is refused. See
 [POLICY.md](POLICY.md#getting-a-vp-challenge).
 
@@ -190,8 +196,8 @@ See [POLICY.md](POLICY.md).
 | 401 | `caller_credential_required` | The IDE Surface forwards the caller's own Anthropic credential and the request carried none of its own |
 | 404 | `ingress_format_not_accepted` | The IDE Surface does not accept the request's API format; one that forwards the caller's own Anthropic credential accepts Anthropic Messages requests and token counts only |
 | 400 | `project_required` | Project attribution requires a project and the request named none |
-| 400 | `project_invalid` | The `X-Agent-Stream-Project` header is not text, or longer than 256 characters |
-| 403 | `project_not_permitted` | The project is not one of the caller's Teams, names more than one of them, or is a Team the member Surface does not permit (from the member's team gate) |
+| 400 | `project_invalid` | The `X-Agent-Stream-Project` header is sent more than once, is not UTF-8 text, has a control character, or is longer than 256 characters |
+| 403 | `project_not_permitted` | From the member's team gate: the project is not one of the caller's Teams or names more than one of them, the caller is not a recognised Member or is in no Team, or the member's `allowed_teams` does not permit that Team |
 | 400 | `project_attribution_unavailable` | A request named a project but the member Surface attributes no usage to Teams |
 
 After dispatch, refusals are the member LLM Surface's own; see
@@ -402,7 +408,8 @@ mTLS.
 A caller's request counts against every Team the caller belongs to, so a Member on two
 projects charges both. With `project_attribution` on, a request names the project it is
 for in the `X-Agent-Stream-Project` header, and its usage, token caps and budgets count that
-one Team only ([`src/teams/project.rs`](../src/teams/project.rs)):
+one Team only ([`src/teams/project.rs`](../src/teams/project.rs)). A project is a Team:
+there is no separate project record.
 
 ```json
 "config": {
@@ -411,35 +418,86 @@ one Team only ([`src/teams/project.rs`](../src/teams/project.rs)):
 }
 ```
 
+To set it up:
+
+1. Create a Team for each project and add the developers who work on it as its Members
+   (see [USAGE_LIMITS_AND_ATTRIBUTION.md](USAGE_LIMITS_AND_ATTRIBUTION.md#teams)).
+2. On every Catalogue member LLM Surface, turn on **Surface use contributes to team
+   quotas** (`team_attribution`), with a caller identity source that reads the identity
+   callers sign in to the IDE Surface with, such as the `email` claim of its JWT, so the
+   member's team gate finds the same Member.
+3. On the IDE Surface, turn on **Project attribution**, and **Require every request to
+   name a project** if every request must name one.
+4. In each repository, have the client send the header with that project's Team id. An id
+   does not change when the Team is renamed.
+
+How a request is handled:
+
 - The header names one of the caller's own enabled Teams: by its id, else by a name that
-  matches exactly one of them, ignoring case. A project that is not one of them, or names
-  more than one, is refused with 403 `project_not_permitted`. The refusal never says
-  whether a Team the caller is not in exists.
+  matches exactly one of them, ignoring case. It is read as UTF-8 text, trimmed, and may be
+  at most 256 characters with no control characters, sent once; otherwise the request is
+  refused with 400 `project_invalid`. An empty header names no project.
+- A project that is not one of the caller's Teams or names more than one of them, a caller
+  the member does not recognise as a Member or who is in no Team, and a Team the member's
+  `allowed_teams` does not permit are all refused with 403 `project_not_permitted`. The
+  refusal never says whether a Team the caller is not in exists.
 - The member LLM Surface's team gate does the narrowing, so the member must attribute
-  usage to Teams (`team_attribution`). Saving the IDE Surface refuses a member, base or the
-  Variant it names, that does not. A request that names a project and still reaches such a
-  member is refused with 400 `project_attribution_unavailable`, rather than recorded
-  without its project.
-- The named Team must also pass the member's `allowed_teams`. The Member's own budget,
-  token cap and rate limits still apply; Team caps and budgets are checked against the
-  named Team alone.
+  usage to Teams (`team_attribution`). Saving the IDE Surface refuses a member that does
+  not. A request that names a project and still reaches such a member, for example after
+  its team attribution was turned off, is refused with 400
+  `project_attribution_unavailable` and recorded as a refusal, rather than served without
+  its project.
 - With `required`, a request that names no project is refused with 400
   `project_required`. Without it, such a request counts against every Team of the caller's,
   as on any Surface.
 - The header is read after the IDE front door has authenticated and admitted the caller,
   and is never sent upstream. It works for every client dialect, with or without Anthropic
-  pass-through.
+  pass-through. On `/v1/messages` the refusal comes in the Anthropic error envelope, which
+  has no code; its message names the problem.
+
+> **Other Teams do not cap a request that names a project.** Such a request is charged to
+> the named Team and checked against that Team's budget and caps only, so a developer in
+> several Teams can name whichever one still has budget left. The Member's own budget,
+> token cap and rate limits still apply to every request: set them to bound what each
+> developer spends in total.
 
 Usage then reads per project from the Team views: `GET /v1/teams/{id}/usage`, and the
 spend report with `scope=team` (see
-[USAGE_LIMITS_AND_ATTRIBUTION.md](USAGE_LIMITS_AND_ATTRIBUTION.md#spend-report)).
+[USAGE_LIMITS_AND_ATTRIBUTION.md](USAGE_LIMITS_AND_ATTRIBUTION.md#spend-report)). The
+Team totals are per project; the per-Member rows within a Team's usage show each Member's
+usage across all their Teams, not within that project alone.
 
 A client that sends custom headers can name the project per repository. For Claude Code,
-set it in the repository's `.claude/settings.json`:
+set it in the repository's `.claude/settings.json`, here for the Team with id `payments`:
 
 ```json
 { "env": { "ANTHROPIC_CUSTOM_HEADERS": "X-Agent-Stream-Project: payments" } }
 ```
+
+Claude Code reads a single `ANTHROPIC_CUSTOM_HEADERS` value, one header per line. When the
+IDE Surface's key also goes in a custom header, put both headers in that one value, and
+keep it in `.claude/settings.local.json` so the key is not committed:
+
+```json
+{
+  "env": {
+    "ANTHROPIC_CUSTOM_HEADERS": "X-Agent-Stream-Key: <key>\nX-Agent-Stream-Project: payments"
+  }
+}
+```
+
+Limits of project attribution:
+
+- The [VS Code extension](#vs-code-extension) sends no project header, so its requests
+  count against every Team of the caller's, and are refused with `required` on.
+- Model discovery (`GET /v1/models`) ignores the header: it lists the models the caller's
+  Teams may use, not those the named project may use.
+- When the member's team attribution reads the caller from a request header or body
+  field, whoever sets that value chooses the Member, and with it the Teams a project can
+  name. Use those identity sources only behind a proxy that sets them (see
+  [USAGE_LIMITS_AND_ATTRIBUTION.md](USAGE_LIMITS_AND_ATTRIBUTION.md#team-attribution-on-a-surface)).
+- The IDE Surface's own policies run before the header is checked, so they see it in
+  `input.http.headers` as the caller sent it.
 
 ## Model discovery
 
