@@ -35,6 +35,7 @@ use tracing::{info, warn};
 use super::store::{LlmProviderCatalog, ModelLifecycle, ModelStatus, write_file_atomically};
 use crate::auth::storage::PasskeyStorage;
 use crate::auth::types::{UserRole, UserStatus};
+use crate::integrations::event_stamp::EventStamp;
 use crate::integrations::pipe_integration_triggers::{ModelLifecycleEvent, trigger_pipe_model_lifecycle};
 use crate::integrations::types::{Notification, NotificationAction, NotificationType};
 use crate::integrations::{FileSystemNotificationStore, NotificationStore};
@@ -411,7 +412,7 @@ pub(crate) async fn send_lifecycle_notices(
         sent.sent.insert(notice.key());
         write_sent(record, &sent)?;
         events
-            .fire(&contacts.integrations, notice.stage.event_type(), &notice.event())
+            .fire(&contacts.integrations, notice.stage.event_type(), &notice.event(EventStamp::now()))
             .await;
     }
     Ok(created)
@@ -443,9 +444,14 @@ impl Notice<'_> {
         }
     }
 
-    /// The `new_state` of the integration event for this notice.
-    fn event(&self) -> ModelLifecycleEvent {
+    /// The `new_state` of the integration event for this notice, fired as the
+    /// event `stamp` names.
+    fn event(
+        &self,
+        stamp: EventStamp,
+    ) -> ModelLifecycleEvent {
         ModelLifecycleEvent {
+            stamp,
             surface_id: self.pipe.pipe_id.clone(),
             surface_name: self.pipe.pipe_name.clone(),
             model: self.model.to_string(),
@@ -604,9 +610,11 @@ mod tests {
 
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].stage.event_type(), "model.retiring");
+        let stamp = EventStamp::at("2027-01-24T00:00:00+00:00".to_string());
         assert_eq!(
-            found[0].event(),
+            found[0].event(stamp.clone()),
             ModelLifecycleEvent {
+                stamp,
                 surface_id: "p1".to_string(),
                 surface_name: "Support bot".to_string(),
                 model: "gpt-old".to_string(),

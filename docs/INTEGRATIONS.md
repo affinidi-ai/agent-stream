@@ -525,8 +525,8 @@ logs one warning for each saved integration whose template still uses `TIMESTAMP
 webhook or a stream, writes a top-level `timestamp` key; the warning names the integration's
 id and name only.
 
-`pipe.executed`, `pipe.error`, the budget, usage-alert and drift events also carry
-`event_id` and `occurred_at` in `NEW_STATE`.
+`pipe.executed`, `pipe.error`, the budget, usage-alert, drift and model lifecycle events
+also carry `event_id` and `occurred_at` in `NEW_STATE`.
 
 `NEW_STATE` carries the event's full JSON:
 

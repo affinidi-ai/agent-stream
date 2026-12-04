@@ -1,0 +1,15 @@
+branch: fix/w3c-trace-context-follow
+changes:
+  added: []
+  changed: []
+  fixed:
+    - timestamp: '2026-12-04T11:00:00.000Z'
+      title: Stamp model lifecycle events with event_id and occurred_at
+      description: >-
+        A model.deprecated, model.retiring or model.retired webhook or stream delivery now
+        carries event_id and occurred_at at the top level of its body, as every other event
+        does, and its NEW_STATE carries the same two. Before, these deliveries carried
+        neither, and no timestamp either, so a consumer could not read their time.
+  removed: []
+  security: []
+  breaking: []
