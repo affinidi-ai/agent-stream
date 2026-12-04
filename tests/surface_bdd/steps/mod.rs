@@ -29,4 +29,5 @@ mod surface_run_access;
 mod telemetry_and_accounting;
 mod terms;
 mod usage_governance;
+mod usage_lists;
 mod variants_and_routing;

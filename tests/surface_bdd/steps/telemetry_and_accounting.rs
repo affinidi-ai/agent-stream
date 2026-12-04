@@ -117,13 +117,7 @@ async fn assert_surface_total_tokens(
     expected_tokens: u64,
 ) {
     let stats = pipe_stats(world, surface_name, expected_tokens).await;
-    let actual = stats["total_input_tokens"]
-        .as_u64()
-        .unwrap_or(0)
-        + stats["total_output_tokens"]
-            .as_u64()
-            .unwrap_or(0);
-    assert_eq!(actual, expected_tokens, "expected total token accounting, got {stats}");
+    assert_eq!(stats_tokens(&stats), expected_tokens, "expected total token accounting, got {stats}");
 }
 
 #[then(expr = "team {string} accounting reports {int} total tokens")]
@@ -290,6 +284,141 @@ async fn cache_accounting_reports_savings(
     );
 }
 
+#[then(expr = "LLM Surface {string} counts the refused call once, with {int} tokens")]
+async fn llm_surface_counts_refused_call_once(
+    world: &mut SurfaceWorld,
+    surface_name: String,
+    expected_tokens: u64,
+) {
+    assert_refused_call_counted_once(world, &surface_name, expected_tokens).await;
+}
+
+#[then(expr = "IDE Surface {string} counts the refused call once, with {int} tokens")]
+async fn ide_surface_counts_refused_call_once(
+    world: &mut SurfaceWorld,
+    surface_name: String,
+    expected_tokens: u64,
+) {
+    assert_refused_call_counted_once(world, &surface_name, expected_tokens).await;
+}
+
+async fn assert_refused_call_counted_once(
+    world: &SurfaceWorld,
+    surface_name: &str,
+    expected_tokens: u64,
+) {
+    let stats = settled_pipe_stats(world, surface_name, |stats| {
+        stats["failed_requests"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 1
+            && stats_tokens(stats) >= expected_tokens
+    })
+    .await;
+    assert_eq!(stats["total_requests"], 1, "expected Surface {surface_name:?} to count the call once, got {stats}");
+    assert_eq!(
+        stats["failed_requests"], 1,
+        "expected Surface {surface_name:?} to count the call as failed, got {stats}"
+    );
+    assert_eq!(
+        stats_tokens(&stats),
+        expected_tokens,
+        "expected Surface {surface_name:?} to carry the refused call's usage, got {stats}"
+    );
+}
+
+#[then(expr = "LLM Surface {string} request count is {int} with {int} served from the response cache")]
+async fn llm_surface_request_count_with_cache_hits(
+    world: &mut SurfaceWorld,
+    surface_name: String,
+    expected_requests: u64,
+    expected_hits: u64,
+) {
+    assert_request_count_with_cache_hits(world, &surface_name, expected_requests, expected_hits).await;
+}
+
+#[then(expr = "IDE Surface {string} request count is {int} with {int} served from the response cache")]
+async fn ide_surface_request_count_with_cache_hits(
+    world: &mut SurfaceWorld,
+    surface_name: String,
+    expected_requests: u64,
+    expected_hits: u64,
+) {
+    assert_request_count_with_cache_hits(world, &surface_name, expected_requests, expected_hits).await;
+}
+
+async fn assert_request_count_with_cache_hits(
+    world: &SurfaceWorld,
+    surface_name: &str,
+    expected_requests: u64,
+    expected_hits: u64,
+) {
+    let stats = settled_pipe_stats(world, surface_name, |stats| {
+        stats["total_requests"]
+            .as_u64()
+            .unwrap_or(0)
+            >= expected_requests
+            && stats["cache_hits"]
+                .as_u64()
+                .unwrap_or(0)
+                >= expected_hits
+    })
+    .await;
+    assert_eq!(stats["total_requests"], expected_requests, "unexpected request count on {surface_name:?}: {stats}");
+    assert_eq!(stats["cache_hits"], expected_hits, "unexpected response-cache hits on {surface_name:?}: {stats}");
+    assert_eq!(stats["failed_requests"], 0, "expected no failed requests on {surface_name:?}: {stats}");
+}
+
+#[then(expr = "the appliance-wide request count is {int} with {int} failed")]
+async fn appliance_wide_request_count(
+    world: &mut SurfaceWorld,
+    expected_requests: u64,
+    expected_failed: u64,
+) {
+    let counts = |text: &str| {
+        (
+            metric_value(text, "agent_stream_requests_total", &[]),
+            metric_value(text, "agent_stream_requests_failure_total", &[]),
+        )
+    };
+    for _ in 0..30 {
+        let (requests, _) = counts(&scrape_prometheus_metrics(world).await);
+        if requests >= expected_requests as f64 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let text = scrape_prometheus_metrics(world).await;
+    let (requests, failed) = counts(&text);
+    assert_eq!(requests, expected_requests as f64, "expected the appliance to count each call once\n{text}");
+    assert_eq!(failed, expected_failed as f64, "unexpected appliance-wide failure count\n{text}");
+}
+
+fn stats_tokens(stats: &serde_json::Value) -> u64 {
+    stats["total_input_tokens"]
+        .as_u64()
+        .unwrap_or(0)
+        + stats["total_output_tokens"]
+            .as_u64()
+            .unwrap_or(0)
+}
+
+async fn current_pipe_stats(
+    world: &SurfaceWorld,
+    pipe_id: &str,
+) -> Option<serde_json::Value> {
+    let response = world
+        .admin_client()
+        .get_admin_json(&format!("/v1/dashboard/delta?pipe_id={pipe_id}"))
+        .await;
+    assert_eq!(response.status, 200, "expected telemetry lookup to succeed: {}", response.text);
+    response.body["changes"]["metrics"]["pipe_stats"]
+        .as_array()
+        .and_then(|stats| stats.first())
+        .cloned()
+}
+
 async fn pipe_stats(
     world: &SurfaceWorld,
     surface_name: &str,
@@ -297,28 +426,38 @@ async fn pipe_stats(
 ) -> serde_json::Value {
     let pipe_id = surface_id(surface_name);
     for _ in 0..30 {
-        let response = world
-            .admin_client()
-            .get_admin_json(&format!("/v1/dashboard/delta?pipe_id={pipe_id}"))
-            .await;
-        assert_eq!(response.status, 200, "expected telemetry lookup to succeed: {}", response.text);
-        if let Some(stats) = response.body["changes"]["metrics"]["pipe_stats"]
-            .as_array()
-            .and_then(|stats| stats.first())
+        if let Some(stats) = current_pipe_stats(world, &pipe_id).await
+            && (stats_tokens(&stats) >= minimum_tokens || minimum_tokens == 0)
         {
-            let tokens = stats["total_input_tokens"]
-                .as_u64()
-                .unwrap_or(0)
-                + stats["total_output_tokens"]
-                    .as_u64()
-                    .unwrap_or(0);
-            if tokens >= minimum_tokens || minimum_tokens == 0 {
-                return stats.clone();
-            }
+            return stats;
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     panic!("telemetry for Surface {surface_name:?} did not become available");
+}
+
+/// Read a Surface's stats until `ready` holds, then once more after the
+/// appliance's one-second stats cache has expired, so a record that would
+/// overcount has time to land.
+async fn settled_pipe_stats(
+    world: &SurfaceWorld,
+    surface_name: &str,
+    ready: impl Fn(&serde_json::Value) -> bool,
+) -> serde_json::Value {
+    let pipe_id = surface_id(surface_name);
+    for _ in 0..30 {
+        if current_pipe_stats(world, &pipe_id)
+            .await
+            .is_some_and(|stats| ready(&stats))
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    current_pipe_stats(world, &pipe_id)
+        .await
+        .unwrap_or_else(|| panic!("telemetry for Surface {surface_name:?} did not become available"))
 }
 
 async fn settled_spend_report_tokens(

@@ -572,13 +572,47 @@ async fn caller_is_told_to_name_a_project(world: &mut SurfaceWorld) {
     assert_eq!(response.body["error"]["code"], "project_required", "unexpected refusal: {}", response.text);
 }
 
+#[given(expr = "the caller has cached a chat completion for model {string} through IDE Surface {string}")]
+async fn caller_has_cached_chat_completion_through_ide_surface(
+    world: &mut SurfaceWorld,
+    model: String,
+    surface_name: String,
+) {
+    send_chat_completion_to_ide_surface(world, &model, &surface_name).await;
+    let response = world
+        .caller_response
+        .as_ref()
+        .expect("cache-populating response should be recorded");
+    assert_eq!(
+        response.status, 200,
+        "expected cache-populating request to succeed, got {}: {}",
+        response.status, response.text
+    );
+    assert_eq!(
+        response
+            .headers
+            .get("x-agent-stream-cache")
+            .map(String::as_str),
+        Some("miss"),
+        "expected cache-populating request to report a miss"
+    );
+}
+
 #[when(expr = "the caller sends a chat completion request for model {string} to IDE Surface {string}")]
 async fn caller_sends_chat_completion_for_model_to_ide_surface(
     world: &mut SurfaceWorld,
     model: String,
     surface_name: String,
 ) {
-    let route = route_for_surface(world, &surface_name);
+    send_chat_completion_to_ide_surface(world, &model, &surface_name).await;
+}
+
+async fn send_chat_completion_to_ide_surface(
+    world: &mut SurfaceWorld,
+    model: &str,
+    surface_name: &str,
+) {
+    let route = route_for_surface(world, surface_name);
     let path = format!("{}/v1/chat/completions", route.trim_end_matches('/'));
     let response = world
         .admin_client()
