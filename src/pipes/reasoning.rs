@@ -89,13 +89,18 @@ impl ResolvedReasoning {
     }
 
     /// The token budget a policy sees: the explicit budget, else the budget the
-    /// effort implies. `xhigh` and `max` have no budget of their own, so they
-    /// report the `high` budget as a floor rather than the `medium` one.
+    /// effort implies, and never less than the budget of the effort itself.
+    /// An adaptive Claude model enforces the effort, not a budget, so a smaller
+    /// budget (including one the governor derived) does not lower what it may
+    /// spend. `xhigh` and `max` have no budget of their own and count as `high`.
     pub fn policy_budget(&self) -> u64 {
-        match (self.max_tokens, self.effort.as_deref()) {
-            (None, Some("xhigh" | "max")) => BUDGET_HIGH,
-            _ => self.budget(None),
-        }
+        let effort_budget = match self.effort.as_deref() {
+            Some("xhigh" | "max") => BUDGET_HIGH,
+            Some(effort) => effort_to_budget(effort),
+            None => 0,
+        };
+        self.budget(None)
+            .max(effort_budget)
     }
 
     /// The thinking-token budget to send. Resolved from an explicit budget, else
@@ -219,8 +224,9 @@ pub fn reasoning_from_responses(reasoning: &Value) -> Option<Value> {
 ///
 /// Chat Completions accepts only the `reasoning_effort` scalar, and only on
 /// reasoning-capable models. Translate the canonical `reasoning` object into the
-/// scalar (never overwriting an explicit one), then remove the object. OpenAI's
-/// highest effort is `xhigh`, so Anthropic's `max` is sent as `xhigh`. On a
+/// scalar (never overwriting an explicit one), then remove the object. `max` is
+/// Anthropic's top effort; OpenAI models differ on `xhigh`, so it is sent as
+/// `high`, which every reasoning model accepts. On a
 /// non-reasoning model, strip reasoning entirely so the upstream does not 400.
 pub fn shape_openai_body(
     body: &mut Value,
@@ -246,7 +252,7 @@ pub fn shape_openai_body(
         .entry("reasoning_effort".to_string())
         .or_insert_with(|| Value::String(resolved.effort_or_default()));
     if scalar.as_str() == Some("max") {
-        *scalar = Value::String("xhigh".to_string());
+        *scalar = Value::String("high".to_string());
     }
 }
 
@@ -1076,7 +1082,7 @@ mod tests {
     }
 
     #[test]
-    fn policy_budget_reports_at_least_the_high_budget_for_xhigh_and_max() {
+    fn policy_budget_never_reports_less_than_the_budget_of_the_effort() {
         let budget = |reasoning: Value| {
             resolve(&json!({ "reasoning": reasoning }))
                 .unwrap()
@@ -1084,7 +1090,10 @@ mod tests {
         };
         assert_eq!(budget(json!({ "effort": "xhigh" })), 16384);
         assert_eq!(budget(json!({ "effort": "max" })), 16384);
-        assert_eq!(budget(json!({ "effort": "xhigh", "max_tokens": 2000 })), 2000);
+        assert_eq!(budget(json!({ "effort": "xhigh", "max_tokens": 2000 })), 16384);
+        assert_eq!(budget(json!({ "effort": "high", "max_tokens": 4096 })), 16384);
+        assert_eq!(budget(json!({ "max_tokens": 2000 })), 2000);
+        assert_eq!(budget(json!({ "effort": "low", "max_tokens": 8000 })), 8000);
         assert_eq!(budget(json!({ "effort": "medium" })), 4096);
         assert_eq!(budget(json!({ "enabled": true })), 4096);
     }
@@ -1099,13 +1108,13 @@ mod tests {
     }
 
     #[test]
-    fn shape_openai_sends_max_as_xhigh() {
+    fn shape_openai_sends_max_as_high() {
         let mut from_object = json!({ "reasoning": { "effort": "max" }, "messages": [] });
         shape_openai_body(&mut from_object, true);
-        assert_eq!(from_object["reasoning_effort"], json!("xhigh"));
+        assert_eq!(from_object["reasoning_effort"], json!("high"));
         let mut explicit = json!({ "reasoning_effort": "max", "messages": [] });
         shape_openai_body(&mut explicit, true);
-        assert_eq!(explicit["reasoning_effort"], json!("xhigh"));
+        assert_eq!(explicit["reasoning_effort"], json!("high"));
     }
 
     #[test]

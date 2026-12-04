@@ -22,7 +22,7 @@ Rego rule can allow or deny it per caller:
 
 | Field | Set when |
 | --- | --- |
-| `reasoning_effort`, `reasoning_max_tokens` | The request asks for reasoning (after the Surface cap). An `xhigh` or `max` effort with no explicit budget reports the `high` budget (16384) as `reasoning_max_tokens`, a floor, since those efforts have no budget of their own; gate on `reasoning_effort` for the exact level. |
+| `reasoning_effort`, `reasoning_max_tokens` | The request asks for reasoning (after the Surface cap). `reasoning_max_tokens` is never below the budget of the effort: `xhigh` and `max` count as `high` (16384), and a smaller budget next to a higher effort does not lower it, because an adaptive Claude model enforces the effort. Gate on `reasoning_effort` for the exact level. |
 | `requested_models`, `requested_providers` | The request carries `models` or `provider`. `requested_providers` is `provider.only`, else `provider.order`. |
 | `server_tools` | The Surface has active server tools. |
 | `requested_transforms` | The request carries `transforms`. |
@@ -64,7 +64,7 @@ and a larger cap lets it through. Parameter override policy can also set or forc
 
 | Provider wire format | Sent | Notes |
 | --- | --- | --- |
-| OpenAI Chat | `reasoning_effort` (`shape_openai_body`) | `max` is sent as `xhigh`, OpenAI's highest effort. Only to a reasoning-capable model; otherwise reasoning is stripped so the provider does not reject it. The `reasoning` object is never sent. |
+| OpenAI Chat | `reasoning_effort` (`shape_openai_body`) | `max` is sent as `high`, since models differ on `xhigh` and the shaping path has no per-model effort list. Only to a reasoning-capable model; otherwise reasoning is stripped so the provider does not reject it. The `reasoning` object is never sent. |
 | Anthropic, and Claude on Bedrock | `thinking` in the shape the model takes (`shape_anthropic_body`, see below): the request's model on Anthropic, the Surface's configured model on Bedrock, where the model id is in the URL | `temperature` and `top_p` are removed while thinking is on. |
 | Gemini | `thinkingConfig: { thinkingBudget, includeThoughts }` (`gemini_thinking_config`) | `includeThoughts` is `false` when `exclude` is set; a disabled request sends `thinkingBudget: 0`. |
 
