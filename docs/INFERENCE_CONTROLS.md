@@ -48,7 +48,7 @@ defaults to `true` and `exclude` to `false`.
 
 ### Surface cap
 
-`max_reasoning_tokens` on `PipeConfig` caps the requested budget. The handler applies it
+`max_reasoning_tokens` on `PipeConfig` caps the requested budget. It bounds only reasoning the request asks for: a Claude model that thinks by default when `thinking` is omitted, or a request that disables reasoning on such a model, is not shaped by it. The handler applies it
 (`apply_cap`) right after dialect normalisation, before any gate. A request over the cap
 gets `reasoning.max_tokens` set to the cap and its effort lowered to match; `0` disables
 the cap. The cap's effort is the highest effort whose budget fits the cap (a cap of 8192

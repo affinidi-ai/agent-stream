@@ -142,7 +142,9 @@ pub(crate) fn transform_to_bedrock_anthropic_format(
     mut request: Value,
     model: &str,
 ) -> Value {
-    request["model"] = Value::String(model.to_string());
+    if let Some(obj) = request.as_object_mut() {
+        obj.insert("model".to_string(), Value::String(model.to_string()));
+    }
     let mut body = transform_to_anthropic_format(request);
     if let Some(obj) = body.as_object_mut() {
         obj.remove("model");
@@ -2234,18 +2236,6 @@ pub fn transform_from_responses_request(body: Value) -> Value {
     {
         out.insert("reasoning".to_string(), reasoning);
     }
-    if let Some(effort) = body
-        .pointer("/output_config/effort")
-        .and_then(Value::as_str)
-        && let Some(reasoning) = out
-            .get_mut("reasoning")
-            .and_then(Value::as_object_mut)
-        && reasoning.get("enabled") != Some(&Value::Bool(false))
-    {
-        reasoning
-            .entry("effort".to_string())
-            .or_insert_with(|| Value::String(effort.to_string()));
-    }
 
     Value::Object(out)
 }
@@ -4029,6 +4019,21 @@ mod tests {
             "output_config": { "effort": "low" }
         }));
         assert_eq!(canonical["reasoning"], json!({ "enabled": true, "effort": "low" }));
+    }
+
+    #[test]
+    fn responses_ingress_does_not_read_output_config_effort() {
+        let canonical = transform_from_responses_request(json!({
+            "model": "gpt-5",
+            "input": "hi",
+            "reasoning": { "summary": "auto" },
+            "output_config": { "effort": "low" }
+        }));
+        assert!(
+            canonical
+                .get("reasoning")
+                .is_none()
+        );
     }
 
     #[test]
