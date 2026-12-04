@@ -1,7 +1,8 @@
 //! Mediator-facing DIDComm operations for [`DIDCommClient`]: DID-document
-//! caching, authentication test, and trust ping. `test_authentication` and
-//! `trust_ping` each create a fresh ephemeral session profile per call and
-//! `stop_websocket()` after, so a mediator reset never wedges a cached profile.
+//! caching, authentication test, and trust ping. Each call uses a fresh session
+//! profile, so a mediator reset never wedges a cached one: `test_authentication`
+//! calls `stop_websocket()` on its profile afterwards, and `trust_ping` adds its
+//! profile to the client's ATM and removes it afterwards, on timeout too.
 #![allow(dead_code)]
 
 use std::time::{Duration, Instant};

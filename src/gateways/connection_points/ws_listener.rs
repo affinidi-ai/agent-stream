@@ -4578,3 +4578,51 @@ mod surface_exposure_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod unregistered_listener_tests {
+    use super::*;
+    use crate::comm::didcomm::client::test_support::{alive_tasks_return_to, client, settled_alive_tasks};
+
+    async fn listener_that_handed_over_its_client() -> (tokio::task::JoinHandle<()>, DIDCommClient) {
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+        let task = tokio::spawn(async move {
+            let client = client().await;
+            let _shutdown = client.shutdown_guard();
+            let _ = sender
+                .send(client.clone())
+                .await;
+            std::future::pending::<()>().await;
+        });
+        let client = receiver
+            .recv()
+            .await
+            .expect("the listener hands its client over");
+        (task, client)
+    }
+
+    #[tokio::test]
+    async fn aborting_an_unregistered_listener_stops_its_client() {
+        let baseline = settled_alive_tasks().await;
+        let (task, client) = listener_that_handed_over_its_client().await;
+        assert!(settled_alive_tasks().await > baseline);
+
+        abort_unregistered_listener(&task.abort_handle(), Some(client));
+
+        assert!(alive_tasks_return_to(baseline).await);
+    }
+
+    #[tokio::test]
+    async fn a_listener_left_running_keeps_its_client() {
+        let baseline = settled_alive_tasks().await;
+        let (task, client) = listener_that_handed_over_its_client().await;
+        let running = settled_alive_tasks().await;
+        assert!(running > baseline);
+
+        drop(client);
+
+        assert_eq!(settled_alive_tasks().await, running);
+        abort_unregistered_listener(&task.abort_handle(), None);
+        assert!(alive_tasks_return_to(baseline).await);
+    }
+}

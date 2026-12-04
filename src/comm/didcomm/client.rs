@@ -326,7 +326,53 @@ impl Drop for ShutdownGuard {
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use std::time::Duration;
+
+    use super::DIDCommClient;
+
+    pub(crate) async fn client() -> DIDCommClient {
+        DIDCommClient::new("did:example:client".to_string(), Vec::new(), None, None)
+            .await
+            .unwrap()
+    }
+
+    pub(crate) fn alive_tasks() -> usize {
+        tokio::runtime::Handle::current()
+            .metrics()
+            .num_alive_tasks()
+    }
+
+    pub(crate) async fn settled_alive_tasks() -> usize {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let before = alive_tasks();
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                if alive_tasks() == before {
+                    return before;
+                }
+            }
+        })
+        .await
+        .expect("task count did not settle")
+    }
+
+    pub(crate) async fn alive_tasks_return_to(baseline: usize) -> bool {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while alive_tasks() > baseline {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .is_ok()
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use futures::FutureExt;
+
+    use super::test_support::{alive_tasks, alive_tasks_return_to, client, settled_alive_tasks};
     use super::*;
 
     fn response(expires_at: u64) -> Vec<u8> {
@@ -354,42 +400,6 @@ mod tests {
         assert!(decode_oob_invite(br#"{"unexpected":true}"#, 100).is_err());
     }
 
-    async fn client() -> DIDCommClient {
-        DIDCommClient::new("did:example:client".to_string(), Vec::new(), None, None)
-            .await
-            .unwrap()
-    }
-
-    fn alive_tasks() -> usize {
-        tokio::runtime::Handle::current()
-            .metrics()
-            .num_alive_tasks()
-    }
-
-    async fn settled_alive_tasks() -> usize {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let before = alive_tasks();
-                tokio::time::sleep(Duration::from_millis(20)).await;
-                if alive_tasks() == before {
-                    return before;
-                }
-            }
-        })
-        .await
-        .expect("task count did not settle")
-    }
-
-    async fn alive_tasks_return_to(baseline: usize) -> bool {
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while alive_tasks() > baseline {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .is_ok()
-    }
-
     #[tokio::test]
     async fn shutting_a_guard_down_stops_the_client_background_tasks() {
         let baseline = settled_alive_tasks().await;
@@ -412,6 +422,24 @@ mod tests {
         assert!(settled_alive_tasks().await > baseline);
 
         drop(client.shutdown_guard());
+        drop(client);
+
+        assert!(alive_tasks_return_to(baseline).await);
+    }
+
+    #[tokio::test]
+    async fn a_shutdown_cancelled_after_its_first_poll_still_stops_the_client() {
+        let baseline = settled_alive_tasks().await;
+        let client = client().await;
+        assert!(settled_alive_tasks().await > baseline);
+
+        assert!(
+            client
+                .shutdown_guard()
+                .shutdown()
+                .now_or_never()
+                .is_none()
+        );
         drop(client);
 
         assert!(alive_tasks_return_to(baseline).await);

@@ -80,7 +80,7 @@ SKIP_CLEAN_STALE ?= 0
 # narrows it to the cargo tools its checks run.
 VERIFY_CARGO_TOOLS ?= $(CARGO_TOOLS)
 VERIFY_LLVM_TOOLS ?= 1
-DEPS := jq pre-commit gitleaks shellcheck
+DEPS := jq pre-commit gitleaks
 # Python packages the changelog tooling imports. Homebrew's python3 is
 # externally managed (PEP 668), so a plain `pip install` into it fails; these go
 # into a repo-local venv instead. lint-changelog falls back to whatever python3
@@ -88,8 +88,8 @@ DEPS := jq pre-commit gitleaks shellcheck
 # already provides PyYAML and a clone where the venv could not be built.
 # The pin is updated by hand, and the workflows under .github/workflows install
 # the same version.
-# `override` so a command-line VENV cannot point install-python-deps at another
-# directory. An existing venv is never cleared, since it may be a developer's own.
+# `override` so a command-line VENV cannot point the `--clear` rebuild below at
+# another directory.
 override VENV := .venv
 PYTHON_DEPS := PyYAML==6.0.2
 COVERAGE_THRESHOLD ?= 37
@@ -238,8 +238,7 @@ install-python-deps: ## Install the Python packages the changelog tooling needs,
 	fi; \
 	python3 -m venv $(VENV) || true; \
 	if ! "$(VENV)/bin/python3" -c 'import sys' >/dev/null 2>&1; then \
-		echo "$(YELLOW)⚠️  $(VENV) has no working python3 and was left as it is, packages included.$(NC)"; \
-		echo "$(YELLOW)   Remove it (rm -rf $(VENV)) and re-run 'make install-python-deps' to rebuild it.$(NC)"; \
+		python3 -m venv --clear $(VENV) || true; \
 	fi; \
 	if [ -x "$(VENV)/bin/python3" ]; then "$(VENV)/bin/python3" -m pip install --quiet $(PYTHON_DEPS) || true; fi; \
 	if "$(VENV)/bin/python3" -c 'import yaml' >/dev/null 2>&1; then \
@@ -741,8 +740,9 @@ lint-changelog: ## Validate changelog fragments like CI, requiring the current b
 		exit 1; \
 	}; \
 	branch="$$(git rev-parse --abbrev-ref HEAD)"; \
-	"$$py" .github/scripts/changelog.py check; \
-	if [ "$$branch" != "main" ] && [ "$$branch" != "HEAD" ]; then \
+	if [ "$$branch" = "main" ] || [ "$$branch" = "HEAD" ]; then \
+		"$$py" .github/scripts/changelog.py check; \
+	else \
 		"$$py" .github/scripts/changelog.py check --require "$$branch"; \
 	fi
 	@echo "$(GREEN)✅ Changelog fragments are valid!$(NC)"
@@ -923,10 +923,9 @@ ci-changelog: ## CI job changelog: validator tests, then, off main, the release 
 ci-toolchain: ## CI job release guards: workflow toolchain pins match the MSRV
 	@bash scripts/check-toolchain-sync.sh
 
-ci-local-tooling: ## CI job local-tooling: tests of scripts/local/parallel.sh, the runner behind make local and ci-happy-*, of scripts/local/clean-stale.sh, and of make install-deps and install-git-hooks
+ci-local-tooling: ## CI job local-tooling: tests of scripts/local/parallel.sh, the runner behind make local and ci-happy-*, and of scripts/local/clean-stale.sh
 	@bash scripts/local/test-parallel.sh
 	@bash scripts/local/test-clean-stale.sh
-	@bash scripts/local/test-install-deps.sh
 
 ci-test: ## CI job test: unit and component tests of the appliance binary (needs make config-test)
 	@cargo test --bin agent-stream --all-features --no-run

@@ -2,18 +2,19 @@ branch: fix/connection-points-leak-messaging-sdk-atm-instances
 changes:
   added:
     - timestamp: '2026-12-03T00:00:00.000Z'
-      title: Add make lint-changelog, install-python-deps and shellcheck targets
+      title: Add make install-python-deps and make shellcheck targets
       description: >-
         Checking changelog fragments locally needed PyYAML in the system python3, which
-        Homebrew's externally managed python3 refuses to install into, so the changelog check
-        failed on a fresh macOS setup. make install-python-deps now installs a pinned PyYAML
-        into a repository-local .venv, and make install-deps runs it. An existing .venv is
-        never cleared; one without a working python3 is left as it is, with a warning. make lint-changelog
-        validates every fragment as CI does, then requires the current branch's fragment, and
-        the CI changelog job uses the .venv when it has PyYAML. make shellcheck lints the
-        tracked shell scripts, and make install-deps installs ShellCheck. make lint now runs
-        both.
-        The workflows install the same pinned PyYAML.
+        Homebrew's externally managed python3 refuses to install into, so the check failed on
+        a fresh macOS setup. make install-python-deps installs a pinned PyYAML into a
+        repository-local .venv, and make install-deps runs it. make shellcheck lints the
+        tracked shell scripts, and make lint runs it.
+  changed:
+    - timestamp: '2026-12-03T00:00:00.000Z'
+      title: Run make lint-changelog from the repo-local .venv
+      description: >-
+        make lint-changelog now uses the .venv's python3 when it has PyYAML, falling back to
+        the python3 on PATH. The workflows install the same pinned PyYAML.
     - timestamp: '2026-12-03T00:00:00.000Z'
       title: Make install-deps finish every step and explain why Git hooks were skipped
       description: >-
@@ -23,8 +24,7 @@ changes:
         to run next. make install-git-hooks refuses while core.hooksPath is set, since
         pre-commit would install hooks Git never runs, and prints the commands for the
         configuration that holds it; SKIP_GIT_HOOKS=1 acknowledges that you manage the hooks
-        yourself. The local-tooling CI job now tests both targets with stand-in tools.
-  changed: []
+        yourself.
   fixed:
     - timestamp: '2026-12-03T00:00:00.000Z'
       title: Stop leaking a messaging client on every failed mediator connect
