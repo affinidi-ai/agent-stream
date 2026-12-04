@@ -4291,16 +4291,6 @@ async fn handle_chat_completions_inner(
             if _pipe.enable_metrics
                 && let Some(front_door) = front_door_attribution.clone()
             {
-                let (member_id_fd, team_ids_fd) = match &team_ctx {
-                    Some(ctx) => (
-                        Some(ctx.member_id.clone()),
-                        ctx.teams
-                            .iter()
-                            .map(|t| t.id.clone())
-                            .collect::<Vec<_>>(),
-                    ),
-                    None => (None, Vec::new()),
-                };
                 let member_pipe_id_fd = pipe_id.clone();
                 let metrics_fd = metrics.clone();
                 let metrics_store_fd = state.metrics_store.clone();
@@ -4312,8 +4302,6 @@ async fn handle_chat_completions_inner(
                         front_door,
                         member_pipe_id_fd,
                         metrics_fd,
-                        member_id_fd,
-                        team_ids_fd,
                         metrics_store_fd,
                         global_metrics_fd,
                     )
@@ -4509,7 +4497,8 @@ async fn handle_chat_completions_inner(
                 // dispatched this request (when applicable), so its own
                 // Rejection breakdown/timeline registers the block even though
                 // the guard ran on a member surface. Matches the success
-                // mirror's dual-attribution.
+                // mirror's dual-attribution, leaving the Member and Team
+                // series to the member's record.
                 let front_door_rej = front_door_attribution
                     .as_ref()
                     .map(|(id, _)| id.clone());
@@ -4523,14 +4512,7 @@ async fn handle_chat_completions_inner(
                     )
                     .await;
                     if let Some(ide_id) = front_door_rej {
-                        crate::telemetry::record_rejection(
-                            &ide_id,
-                            stage_label,
-                            &categories,
-                            member_id.as_deref(),
-                            &team_ids,
-                        )
-                        .await;
+                        crate::telemetry::record_rejection(&ide_id, stage_label, &categories, None, &[]).await;
                     }
                 });
             }
@@ -4812,13 +4794,12 @@ fn capture_governance_failure(
 /// latency, throughput), the activity log, and a `[PIPE:{ide}]`-prefixed
 /// completion line stating which member surface actually served the request.
 /// Cost is the same `metrics.cost` the member records, so it matches exactly.
-#[allow(clippy::too_many_arguments)]
+/// The caller's Member and Team series are left to the member's own record, so
+/// a dispatched call counts once in them and in the spend report.
 async fn mirror_front_door_execution(
     front_door: (String, String),
     member_pipe_id: String,
     metrics: crate::pipes::executor::ExecutionMetrics,
-    member_id: Option<String>,
-    team_ids: Vec<String>,
     metrics_store: Option<Arc<MetricsStore>>,
     global_metrics: Arc<crate::metrics::MetricsStore>,
 ) {
@@ -4841,8 +4822,8 @@ async fn mirror_front_door_execution(
         &metrics.jury_usage,
         &metrics.decider_usage,
         metrics.key_source,
-        member_id.as_deref(),
-        &team_ids,
+        None,
+        &[],
     )
     .await;
 
@@ -5176,7 +5157,8 @@ async fn stream_chat_completion(
                 // dispatched this streamed request (when applicable), so its
                 // own Rejection breakdown/timeline registers the block even
                 // though the guard ran on a member surface. Matches the
-                // success mirror's dual-attribution.
+                // success mirror's dual-attribution, leaving the Member and
+                // Team series to the member's record.
                 let front_door_rej = front_door_fail
                     .as_ref()
                     .map(|(id, _)| id.clone());
@@ -5190,14 +5172,7 @@ async fn stream_chat_completion(
                     )
                     .await;
                     if let Some(ide_id) = front_door_rej {
-                        crate::telemetry::record_rejection(
-                            &ide_id,
-                            stage_label,
-                            &categories,
-                            member_id.as_deref(),
-                            &team_ids,
-                        )
-                        .await;
+                        crate::telemetry::record_rejection(&ide_id, stage_label, &categories, None, &[]).await;
                     }
                 });
             }

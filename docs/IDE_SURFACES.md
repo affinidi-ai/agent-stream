@@ -230,7 +230,9 @@ the IDE Surface (`mirror_front_door_execution`): usage telemetry, operational
 metrics, cost, the activity log and a `[PIPE:{ide}]` log line. Failures and
 guard rejections are mirrored too. So the IDE Surface's own Monitoring and Logs
 show its traffic, and the cost recorded on it equals the member's cost for the
-same execution.
+same execution. The caller's Member and Team usage and rejection series are recorded
+from the member Surface only, so a dispatched call counts once in them and in the spend
+report.
 
 ## Anthropic pass-through
 

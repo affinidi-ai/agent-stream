@@ -17,6 +17,7 @@ Feature: IDE Surface project attribution
     And provider "bravo" received 1 chat completion request
     And team "payments" accounting reports 10 total tokens
     And team "search" accounting reports 0 total tokens
+    And the spend report attributes 10 tokens to team "payments"
 
   Scenario: A caller cannot charge a project they are not part of
     Given provider "bravo" can return chat completions

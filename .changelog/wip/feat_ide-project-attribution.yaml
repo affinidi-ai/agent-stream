@@ -21,7 +21,16 @@ changes:
         the VS Code extension sends no project yet, discovery ignores the header, and a
         Team's per-Member usage rows are not scoped to the project. Off by default.
   changed: []
-  fixed: []
+  fixed:
+    - timestamp: '2026-12-04T12:00:00.000Z'
+      title: Count each call an IDE Surface dispatches once in Member and Team usage
+      description: >-
+        A call an IDE Surface dispatched, or a guardrail refused, was recorded in the
+        caller's Member and Team usage and rejection series twice: once for the member LLM
+        Surface and again in the copy kept for the IDE Surface. The spend report read those
+        series, so it showed each Team, and so each project, at twice its spend and tokens,
+        while the Team usage view showed the right figure. The IDE Surface's copy now feeds
+        only its own Surface series.
   removed: []
   security: []
   breaking: []
