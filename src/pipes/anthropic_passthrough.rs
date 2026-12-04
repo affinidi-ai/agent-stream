@@ -88,10 +88,16 @@ pub struct PassthroughCall {
     pub client_headers: Vec<(String, String)>,
 }
 
-/// The [`FORWARDED_HEADERS`] the caller sent, every value of each.
-pub fn client_headers(headers: &HeaderMap) -> Vec<(String, String)> {
+/// The [`FORWARDED_HEADERS`] the caller sent, every value of each, apart from
+/// one the IDE Surface's `front_door` source auth reads its credential from:
+/// that credential authenticates the caller only and never goes upstream.
+pub fn client_headers(
+    headers: &HeaderMap,
+    front_door: Option<&crate::source_auth::SourceAuthConfig>,
+) -> Vec<(String, String)> {
     FORWARDED_HEADERS
         .iter()
+        .filter(|name| !front_door.is_some_and(|auth| auth.reads_header(name)))
         .flat_map(|name| {
             headers
                 .get_all(*name)
@@ -448,7 +454,7 @@ mod tests {
         headers.append("anthropic-beta", HeaderValue::from_static("b-2026-02-02"));
         headers.insert("x-api-key", HeaderValue::from_static("sk-caller"));
         headers.insert("authorization", HeaderValue::from_static("Bearer caller"));
-        let sent = client_headers(&headers);
+        let sent = client_headers(&headers, None);
         assert_eq!(
             sent,
             vec![
@@ -457,6 +463,29 @@ mod tests {
                 ("anthropic-beta".to_string(), "b-2026-02-02".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn client_headers_leave_out_the_header_the_front_door_reads() {
+        let mut headers = HeaderMap::new();
+        headers.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
+        headers.insert("anthropic-beta", HeaderValue::from_static("ide-access-key"));
+        let reads_beta = source_auth(serde_json::json!({
+            "type": "api_key",
+            "extraction": { "source": "http_header", "field": "Anthropic-Beta" },
+            "secret_id": "caller-keys"
+        }));
+        let reads_its_own = source_auth(serde_json::json!({
+            "type": "api_key",
+            "extraction": { "source": "http_header", "field": "X-Agent-Stream-Key" },
+            "secret_id": "caller-keys"
+        }));
+
+        assert_eq!(
+            client_headers(&headers, Some(&reads_beta)),
+            vec![("anthropic-version".to_string(), "2023-06-01".to_string())]
+        );
+        assert_eq!(client_headers(&headers, Some(&reads_its_own)).len(), 2);
     }
 
     #[test]

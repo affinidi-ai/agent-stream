@@ -239,7 +239,7 @@ is sent to its member as the caller wrote it
 
 | Path on the IDE Surface | What happens |
 | --- | --- |
-| `{route}/v1/messages` | The body goes upstream unchanged, apart from `model`, which becomes the member's model, a body `api_key`, which is removed, and, on a platform key while a budget is in scope, a `service_tier` or `speed` that only raises the cost (see [PROVIDERS_AND_CREDENTIALS.md](PROVIDERS_AND_CREDENTIALS.md)). `anthropic-version` and `anthropic-beta` are sent as the caller sent them, in place of the provider's own. The answer, streamed or not, comes back unchanged, metered from Anthropic's own `usage`. |
+| `{route}/v1/messages` | The body goes upstream unchanged, apart from `model`, which becomes the member's model, a body `api_key`, which is removed, and, on a platform key while a budget is in scope, a `service_tier` or `speed` that only raises the cost (see [PROVIDERS_AND_CREDENTIALS.md](PROVIDERS_AND_CREDENTIALS.md)). `anthropic-version` and `anthropic-beta` are sent as the caller sent them, in place of the provider's own, unless the IDE Surface's source auth reads its credential from one: that header is never sent upstream. The answer, streamed or not, comes back unchanged, metered from Anthropic's own `usage`. |
 | `{route}/v1/messages/count_tokens` | Sent to the upstream's `count_tokens` endpoint and answered unchanged. A count costs nothing: whether it succeeds or fails, it is not metered or recorded, takes no rate-limit slot, needs no catalog price and leaves the circuit breaker as it was. An open breaker, a spent budget or a body the platform key cannot meter still refuses it, as they would the message it counts. |
 
 A query string such as `?beta=true` is ignored. Both paths are Anthropic Messages requests,

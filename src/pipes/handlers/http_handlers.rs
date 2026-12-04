@@ -3328,7 +3328,12 @@ async fn handle_chat_completions_inner(
         }
         let call = crate::pipes::anthropic_passthrough::PassthroughCall {
             endpoint,
-            client_headers: crate::pipes::anthropic_passthrough::client_headers(&headers),
+            client_headers: crate::pipes::anthropic_passthrough::client_headers(
+                &headers,
+                front_door_auth
+                    .as_ref()
+                    .and_then(|(auth, _)| auth.as_ref()),
+            ),
         };
         return Box::pin(stream_chat_completion(
             &state,
