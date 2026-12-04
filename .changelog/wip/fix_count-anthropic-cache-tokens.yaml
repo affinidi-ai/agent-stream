@@ -2,7 +2,15 @@ branch: fix/count-anthropic-cache-tokens
 changes:
   added: []
   changed: []
-  fixed: []
+  fixed:
+    - timestamp: '2026-12-04T15:00:00.000Z'
+      title: Price a cut-off Anthropic stream's cached prompt once
+      description: >-
+        A platform-key stream that ended without its final usage was billed an estimate
+        of the whole prompt at the input price, plus the prompt-cache writes and reads it
+        had already reported at their own prices, so the cached part of the prompt was
+        priced twice. The estimate now leaves out the reported cache tokens before it is
+        priced as input.
   removed: []
   security: []
   breaking:

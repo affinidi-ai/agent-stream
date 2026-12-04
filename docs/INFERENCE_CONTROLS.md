@@ -189,9 +189,11 @@ response.
 The input tokens Agent Stream records for a Surface's model call, and for each Comparer
 candidate, include its cached prompt tokens, on every provider. OpenAI's `prompt_tokens`
 already include its cached tokens. Anthropic reports cache writes and reads apart from
-`input_tokens`, so they are added to the call's input count (`CacheTokens::counted_input`);
-a streamed call whose usage is estimated takes the larger of the estimate, which already
-covers the whole prompt, and the reported input with its cache. The counts feed usage
+`input_tokens`, so they are added to the call's input count (`CacheTokens::counted_input`).
+A streamed call that ends without its final usage on a key that bills is estimated from
+the whole prompt, and the cache tokens it already reported are taken out of that
+estimate before it is priced as input, so the cached prompt is neither priced nor
+counted twice. The counts feed usage
 telemetry, Member and Team token caps and `tokens_per_minute`, Surface usage limits,
 Governance Records, `pipe.executed` and `x-agent-stream-input-tokens`. The `usage` a
 client receives is the provider's own, unchanged, including a response-cache hit's and

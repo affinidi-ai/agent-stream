@@ -4609,7 +4609,7 @@ impl PipeExecutor {
                             "{} ({}) · {} tok · ${:.4}",
                             outcome.name,
                             outcome.model,
-                            outcome.input_tokens + outcome.output_tokens,
+                            outcome.usage().total_tokens(),
                             outcome.cost
                         ),
                     }),

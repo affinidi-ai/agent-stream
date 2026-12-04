@@ -5597,7 +5597,7 @@ async fn stream_chat_completion(
             outcome.cache,
         );
         let stream_cache = outcome.cache;
-        let input_tokens = outcome.counted_input(billed_input_tokens);
+        let input_tokens = stream_cache.counted_input(billed_input_tokens);
         let cost = stream_llm_cost + judge_cost + decider_cost;
         let total_tokens = input_tokens + output_tokens + judge_tokens + decider_tokens;
         let latency_ms = start.elapsed().as_millis() as u64;
