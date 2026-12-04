@@ -314,24 +314,15 @@ async fn validate_ide_catalog(
         if config
             .project_attribution()
             .is_some()
-        {
-            let resolved = member_pipe
-                .resolve_variant(
-                    member
-                        .variant_alias
-                        .as_deref(),
-                )
-                .map_err(|e| AppError::InvalidInput(format!("IDE catalog member '{}': {}", member.pipe_id, e)))?;
-            if !resolved
+            && !member_pipe
                 .team_attribution
                 .as_ref()
                 .is_some_and(|attribution| attribution.enabled)
-            {
-                return Err(AppError::InvalidInput(format!(
-                    "IDE catalog member '{}' must attribute usage to Teams for project attribution",
-                    member.pipe_id
-                )));
-            }
+        {
+            return Err(AppError::InvalidInput(format!(
+                "IDE catalog member '{}' must attribute usage to Teams for project attribution: turn on \"Surface use contributes to team quotas\" on its LLM Surface",
+                member.pipe_id
+            )));
         }
     }
     Ok(())

@@ -2509,15 +2509,12 @@ async fn handle_chat_completions_inner(
                         .into_response();
                 }
                 Ok(None) => {}
-                Err(_) => {
+                Err(invalid) => {
                     return (
                         StatusCode::BAD_REQUEST,
                         Json(serde_json::json!({
                             "error": {
-                                "message": format!(
-                                    "The X-Agent-Stream-Project header must be text of at most {} characters",
-                                    crate::teams::project::MAX_PROJECT_LEN
-                                ),
+                                "message": invalid.message(),
                                 "type": "invalid_request_error",
                                 "code": "project_invalid"
                             }
@@ -3029,17 +3026,23 @@ async fn handle_chat_completions_inner(
     // not attribute usage to Teams would drop it, so the request is refused.
     if project.is_some() && team_ctx.is_none() {
         warn!(pipe_id = %pipe_id, "Project named but the member Surface attributes no usage to Teams — returning 400");
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "error": {
-                    "message": "This model's LLM Surface does not attribute usage to Teams, so the project cannot be recorded",
-                    "type": "invalid_request_error",
-                    "code": "project_attribution_unavailable"
-                }
-            })),
-        )
-            .into_response();
+        let body = serde_json::json!({
+            "error": {
+                "message": "This model's LLM Surface does not attribute usage to Teams, so the project cannot be recorded; ask your administrator to turn on team attribution for it",
+                "type": "invalid_request_error",
+                "code": "project_attribution_unavailable"
+            }
+        });
+        record_front_door_block(
+            &state,
+            &_pipe,
+            &resolved_pipe,
+            &payload,
+            "team_gate",
+            "project_attribution_unavailable",
+            &body,
+        );
+        return (StatusCode::BAD_REQUEST, Json(body)).into_response();
     }
     if let Some(team) = &team_ctx {
         crate::observability::request_context::update(|ctx| {
@@ -6061,7 +6064,6 @@ async fn proxy_api_get(
         headers,
         caller_identity.as_ref(),
         &serde_json::Value::Null,
-        None,
     )
     .await
     {
@@ -6238,7 +6240,6 @@ async fn proxy_file_upload(
         headers,
         caller_identity.as_ref(),
         &serde_json::Value::Null,
-        None,
     )
     .await
     {
@@ -6905,7 +6906,6 @@ async fn serve_ide_models(
             headers,
             caller_identity.as_ref(),
             &empty_body,
-            None,
         )
         .await
             && status == StatusCode::FORBIDDEN

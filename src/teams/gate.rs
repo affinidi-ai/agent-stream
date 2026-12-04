@@ -80,26 +80,27 @@ pub enum TeamGateDecision {
 /// it is otherwise only consulted for a
 /// [`crate::teams::caller_identity::CallerIdentitySource::BodyJsonPath`] source.
 ///
-/// `project`, when the request names one (see [`crate::teams::project`]),
-/// narrows the caller's Teams to the one it names: access, token caps, budgets
-/// and the usage recorded afterwards then count that Team only. A project that
-/// is not one of the caller's Teams is refused with 403.
 pub async fn team_pre_check(
     attribution: Option<&TeamAttributionConfig>,
     headers: &HeaderMap,
     identity: Option<&AuthenticatedIdentity>,
     body: &serde_json::Value,
-    project: Option<&str>,
 ) -> TeamGateDecision {
     let requested_model = body
         .get("model")
         .and_then(|m| m.as_str());
-    team_pre_check_for_model(attribution, headers, identity, body, requested_model, project).await
+    team_pre_check_for_model(attribution, headers, identity, body, requested_model, None).await
 }
 
 /// [`team_pre_check`] with the model the member's allow-list checks given
 /// apart from `body`, for a request whose body no longer names the model it
 /// runs: one an IDE Surface dispatched, whose member's provider supplies it.
+///
+/// `project`, when the request names one (see [`crate::teams::project`]),
+/// narrows the caller's Teams to the one it names (see [`narrow_to_project`]):
+/// access, token caps, budgets and the usage recorded afterwards then count
+/// that Team only. A project the caller may not name is refused with 403
+/// `project_not_permitted`.
 pub async fn team_pre_check_for_model(
     attribution: Option<&TeamAttributionConfig>,
     headers: &HeaderMap,
@@ -154,6 +155,7 @@ pub async fn team_pre_check_for_model(
     let mut teams = team_store
         .teams_for_member(&member.id)
         .await;
+    let in_a_team = !teams.is_empty();
     if teams.is_empty()
         && let Some(anon_team) = team_store
             .get(ANONYMOUS_TEAM_ID)
@@ -170,21 +172,16 @@ pub async fn team_pre_check_for_model(
         return TeamGateDecision::Block { status, code, reason };
     }
 
-    // A project narrows the caller's Teams to the one it names, which must
-    // itself be permitted on this surface.
     if let Some(project) = project {
-        match crate::teams::project::project_team(&teams, project) {
+        match narrow_to_project(attr, &member, &teams, in_a_team, project) {
             Ok(team) => teams = vec![team],
-            Err(refusal) => {
+            Err(reason) => {
                 return TeamGateDecision::Block {
                     status: StatusCode::FORBIDDEN,
                     code: crate::teams::project::PROJECT_NOT_PERMITTED,
-                    reason: refusal.reason(project),
+                    reason,
                 };
             }
-        }
-        if let Some((status, code, reason)) = evaluate_access(attr, &member, &teams) {
-            return TeamGateDecision::Block { status, code, reason };
         }
     }
 
@@ -419,6 +416,31 @@ fn evaluate_access(
     None
 }
 
+/// The Team of the caller's `teams` that `project` names, or the reason the
+/// project is refused. The caller must be a recognised Member in a Team of its
+/// own (`in_a_team`: the anonymous Team a caller in no Team falls back to is
+/// not one they can name), and the named Team must itself be permitted on this
+/// surface. Every reason names only the caller's own Teams.
+fn narrow_to_project(
+    attr: &TeamAttributionConfig,
+    member: &Member,
+    teams: &[Team],
+    in_a_team: bool,
+    project: &str,
+) -> Result<Team, String> {
+    if member.is_anonymous() {
+        return Err(format!("project '{project}' cannot be named: you are not recognised as a Member on this model"));
+    }
+    if !in_a_team {
+        return Err(format!("project '{project}' is not one of your Teams: you belong to no Team"));
+    }
+    let team = crate::teams::project::project_team(teams, project).map_err(|refusal| refusal.reason(project))?;
+    if evaluate_access(attr, member, std::slice::from_ref(&team)).is_some() {
+        return Err(format!("project '{project}' may not use this model; name another of your Teams"));
+    }
+    Ok(team)
+}
+
 /// Record one execution's spend and tokens against the caller's member and
 /// teams.
 pub async fn record_team_usage(
@@ -501,6 +523,45 @@ mod tests {
     }
 
     #[test]
+    fn a_project_narrows_to_the_team_it_names() {
+        let dana = member("dana", EntityStatus::Enabled);
+        let teams = [team("payments"), team("search")];
+
+        assert_eq!(
+            narrow_to_project(&attr(vec![]), &dana, &teams, true, "search").map(|t| t.id),
+            Ok("search".to_string())
+        );
+        assert_eq!(
+            narrow_to_project(&attr(vec![]), &dana, &teams, true, "team-payments").map(|t| t.id),
+            Ok("payments".to_string()),
+            "by name"
+        );
+    }
+
+    #[test]
+    fn a_project_the_caller_may_not_name_is_refused() {
+        let dana = member("dana", EntityStatus::Enabled);
+        let teams = [team("payments"), team("search")];
+        let refused =
+            |attr: &TeamAttributionConfig, member: &Member, teams: &[Team], in_a_team: bool, project: &str| {
+                narrow_to_project(attr, member, teams, in_a_team, project).expect_err("a refused project")
+            };
+
+        assert!(refused(&attr(vec![]), &dana, &teams, true, "billing").contains("not one of your Teams"));
+        assert!(
+            refused(&attr(vec!["payments"]), &dana, &teams, true, "search").contains("may not use this model"),
+            "a Team the surface does not permit, though the caller is in a permitted one"
+        );
+        let fallback = [team(ANONYMOUS_TEAM_ID)];
+        assert!(
+            refused(&attr(vec![]), &dana, &fallback, false, ANONYMOUS_TEAM_ID).contains("you belong to no Team"),
+            "the anonymous fallback is not a Team the caller is in"
+        );
+        let anonymous = member(ANONYMOUS_MEMBER_ID, EntityStatus::Enabled);
+        assert!(refused(&attr(vec![]), &anonymous, &teams, true, "payments").contains("not recognised as a Member"));
+    }
+
+    #[test]
     fn allows_enabled_member_with_team_and_no_restriction() {
         let decision = evaluate_access(&attr(vec![]), &member("m1", EntityStatus::Enabled), &[team("t1")]);
         assert!(decision.is_none());
@@ -547,13 +608,13 @@ mod tests {
         let headers = HeaderMap::new();
         let mut tracking = attr(vec![]);
         assert!(matches!(
-            team_pre_check(Some(&tracking), &headers, None, &serde_json::Value::Null, None).await,
+            team_pre_check(Some(&tracking), &headers, None, &serde_json::Value::Null).await,
             TeamGateDecision::Skip
         ));
 
         tracking.enforce = true;
         let TeamGateDecision::Block { status, code, reason } =
-            team_pre_check(Some(&tracking), &headers, None, &serde_json::Value::Null, None).await
+            team_pre_check(Some(&tracking), &headers, None, &serde_json::Value::Null).await
         else {
             panic!("an enforcing surface ran without its gate");
         };

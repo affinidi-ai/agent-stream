@@ -350,7 +350,6 @@ pub async fn handle_realtime_get(
         &headers,
         caller_identity.as_ref(),
         &Value::Null,
-        None,
     )
     .await
     {
