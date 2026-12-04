@@ -29,7 +29,7 @@ mod service;
 pub mod traits;
 
 // Re-exports for public API
-pub use errors::ApiKeyResult;
+pub use errors::{ApiKeyError, ApiKeyResult};
 pub use fs_store::FsApiKeyStore;
 pub(crate) use generator::{KEY_ID_PREFIX, LEGACY_KEY_ID_PREFIX};
 #[cfg(test)]

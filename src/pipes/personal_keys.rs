@@ -19,7 +19,7 @@ use serde::Serialize;
 use tracing::{error, info, warn};
 
 use crate::api_keys::traits::ApiKeyStore;
-use crate::api_keys::{ApiKeyCreated, ApiKeyMeta, ApiKeyResult, ApiKeyStatus};
+use crate::api_keys::{ApiKeyCreated, ApiKeyError, ApiKeyMeta, ApiKeyResult, ApiKeyStatus};
 use crate::members::types::normalize_identifier;
 use crate::pipes::catalog::{PERSONAL_KEY_PATH, PersonalKeysConfig};
 use crate::pipes::{PipeConfig, PipeType};
@@ -121,14 +121,17 @@ fn issuing_lock(
 }
 
 /// Issue `identity` a personal key under `agent_id` that stays valid for
-/// `lifetime_days`, first removing the keys it supersedes. Returns the key and
-/// how many keys it superseded.
+/// `lifetime_days`, first removing the keys it supersedes. `room_for_one`
+/// checks the API key limit; it runs after those keys are gone, so a key
+/// that expired never blocks its own replacement. Returns the key and how
+/// many keys it superseded.
 pub async fn issue(
     store: &dyn ApiKeyStore,
     agent_id: &str,
     identity: &str,
     lifetime_days: u32,
     now: DateTime<Utc>,
+    room_for_one: impl Future<Output = Result<(), String>>,
 ) -> ApiKeyResult<(ApiKeyCreated, usize)> {
     let lock = issuing_lock(agent_id, identity);
     let _issuing = lock.lock().await;
@@ -139,6 +142,9 @@ pub async fn issue(
             .delete(agent_id, key_id)
             .await?;
     }
+    room_for_one
+        .await
+        .map_err(ApiKeyError::validation)?;
     let created = store
         .create_personal_key(agent_id, identity, now + Duration::days(i64::from(lifetime_days)))
         .await?;
@@ -295,16 +301,18 @@ async fn issue_for(
         return Err(Refusal::SignInRefused("Your access to this surface is disabled"));
     }
 
-    if let Err(e) = crate::config::enforce_add("secrets.apikeys").await {
-        error!(pipe_id = %pipe.id, reason = %e.message(), "Personal key refused: the API key limit is reached");
-        return Err(Refusal::Unavailable);
-    }
-    let (created, superseded) = issue(store.as_ref(), front_door.agent_id, &identity, config.lifetime_days, Utc::now())
-        .await
-        .map_err(|e| {
-            error!(pipe_id = %pipe.id, error = %e, "Personal key could not be issued");
-            Refusal::Unavailable
-        })?;
+    let room_for_one = async {
+        crate::config::enforce_add("secrets.apikeys")
+            .await
+            .map_err(|e| e.message())
+    };
+    let (created, superseded) =
+        issue(store.as_ref(), front_door.agent_id, &identity, config.lifetime_days, Utc::now(), room_for_one)
+            .await
+            .map_err(|e| {
+                error!(pipe_id = %pipe.id, error = %e, "Personal key could not be issued");
+                Refusal::Unavailable
+            })?;
     info!(
         target: "security_audit",
         event = "personal_key_issued",
@@ -474,6 +482,81 @@ mod tests {
         assert!(key_front_door(&ide_pipe(None)).is_err());
     }
 
+    fn no_limit() -> std::future::Ready<Result<(), String>> {
+        std::future::ready(Ok(()))
+    }
+
+    /// The API key limit as `enforce_add` applies it: room for one more key
+    /// while the store holds fewer than `limit`.
+    async fn within(
+        store: &FsApiKeyStore,
+        limit: usize,
+    ) -> Result<(), String> {
+        let held = store
+            .list("claude-code")
+            .await
+            .unwrap()
+            .len();
+        if held < limit {
+            Ok(())
+        } else {
+            Err(format!("API key limit of {limit} reached"))
+        }
+    }
+
+    #[tokio::test]
+    async fn an_expired_key_does_not_hold_the_api_key_limit_against_its_replacement() {
+        let (_dir, store) = key_store().await;
+        let issued_at = Utc::now() - Duration::days(31);
+        let (expired, _) = issue(store.as_ref(), "claude-code", "dana@example.com", 30, issued_at, no_limit())
+            .await
+            .unwrap();
+
+        let (renewed, superseded) =
+            issue(store.as_ref(), "claude-code", "dana@example.com", 30, Utc::now(), within(store.as_ref(), 1))
+                .await
+                .expect("the expired key makes room for its replacement");
+
+        assert_eq!(superseded, 1);
+        let held: Vec<String> = store
+            .list("claude-code")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|key| key.key_id)
+            .collect();
+        assert_eq!(held, vec![renewed.key_id.clone()]);
+        assert_ne!(renewed.key_id, expired.key_id);
+    }
+
+    #[tokio::test]
+    async fn a_new_key_that_would_pass_the_api_key_limit_is_refused() {
+        let (_dir, store) = key_store().await;
+        let now = Utc::now();
+        let (erins, _) = issue(store.as_ref(), "claude-code", "erin@example.com", 30, now, no_limit())
+            .await
+            .unwrap();
+
+        let refused = issue(store.as_ref(), "claude-code", "dana@example.com", 30, now, within(store.as_ref(), 1))
+            .await
+            .unwrap_err();
+
+        assert!(
+            refused
+                .to_string()
+                .contains("limit"),
+            "{refused}"
+        );
+        let held: Vec<String> = store
+            .list("claude-code")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|key| key.key_id)
+            .collect();
+        assert_eq!(held, vec![erins.key_id], "another developer's key is never reclaimed");
+    }
+
     async fn key_store() -> (tempfile::TempDir, Arc<FsApiKeyStore>) {
         let dir = tempfile::tempdir().unwrap();
         let store = FsApiKeyStore::new(dir.path().to_str().unwrap())
@@ -486,7 +569,7 @@ mod tests {
     async fn an_issued_key_authenticates_as_its_developer_until_it_expires() {
         let (_dir, store) = key_store().await;
         let now = Utc::now();
-        let (created, superseded) = issue(store.as_ref(), "claude-code", "dana@example.com", 30, now)
+        let (created, superseded) = issue(store.as_ref(), "claude-code", "dana@example.com", 30, now, no_limit())
             .await
             .unwrap();
         assert_eq!(superseded, 0);
@@ -517,7 +600,7 @@ mod tests {
             .map(|_| {
                 let store = store.clone();
                 tokio::spawn(async move {
-                    issue(store.as_ref(), "claude-code", "dana@example.com", 30, now)
+                    issue(store.as_ref(), "claude-code", "dana@example.com", 30, now, no_limit())
                         .await
                         .unwrap()
                 })
@@ -544,13 +627,19 @@ mod tests {
         let now = Utc::now();
         let mut issued = Vec::new();
         for minutes in 0..3 {
-            let (created, _) =
-                issue(store.as_ref(), "claude-code", "dana@example.com", 30, now + Duration::minutes(minutes))
-                    .await
-                    .unwrap();
+            let (created, _) = issue(
+                store.as_ref(),
+                "claude-code",
+                "dana@example.com",
+                30,
+                now + Duration::minutes(minutes),
+                no_limit(),
+            )
+            .await
+            .unwrap();
             issued.push(created);
         }
-        let (other, _) = issue(store.as_ref(), "claude-code", "erin@example.com", 30, now)
+        let (other, _) = issue(store.as_ref(), "claude-code", "erin@example.com", 30, now, no_limit())
             .await
             .unwrap();
 
