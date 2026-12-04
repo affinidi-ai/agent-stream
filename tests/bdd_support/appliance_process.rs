@@ -5,8 +5,8 @@ use std::time::Duration;
 use tokio::process::{Child, Command};
 
 use crate::bdd_support::config::{
-    EncryptionSettings, ScenarioConfig, provider_endpoint_allowlist, write_model_list_source,
-    write_prompt_guard_definitions, write_scenario_config,
+    EncryptionSettings, ScenarioConfig, endpoint_allowlist, write_model_list_source, write_prompt_guard_definitions,
+    write_scenario_config,
 };
 use crate::bdd_support::ports::{ReservedPort, reserve_free_port};
 
@@ -27,6 +27,8 @@ pub struct ApplianceProcess {
 #[derive(Debug, Default)]
 pub struct LaunchOptions<'a> {
     pub provider_base_urls: &'a [String],
+    /// Integration destinations on loopback the appliance may deliver to.
+    pub integration_endpoints: &'a [String],
     pub terms_enabled: bool,
     pub affinidi_terms_url: Option<&'a str>,
     pub encryption: EncryptionSettings,
@@ -34,6 +36,8 @@ pub struct LaunchOptions<'a> {
     pub standby: bool,
     /// `prompt-guard.json` content in place of the shipped definitions.
     pub prompt_guard_definitions: Option<&'a str>,
+    /// The deployment operator's `AS_KAFKA_PRIVATE_BROKER_ALLOWLIST`.
+    pub kafka_private_brokers: Option<&'a str>,
     /// The model list manifest and catalogue the appliance checks and
     /// installs from; the first is `llm_catalog.refresh_url`.
     pub model_list_urls: &'a [String],
@@ -88,16 +92,8 @@ impl ApplianceProcess {
             write_model_list_source(&config.config_dir, refresh_url);
         }
         let base_url = format!("http://127.0.0.1:{port}");
-        let allowlist = std::iter::once(provider_endpoint_allowlist(options.provider_base_urls))
-            .chain(
-                options
-                    .model_list_urls
-                    .iter()
-                    .cloned(),
-            )
-            .filter(|entry| !entry.is_empty())
-            .collect::<Vec<_>>()
-            .join(",");
+        let loopback_endpoints = [options.integration_endpoints, options.model_list_urls].concat();
+        let allowlist = endpoint_allowlist(options.provider_base_urls, &loopback_endpoints);
         let log_path = root.join("agent-stream.log");
         let log_file = std::fs::File::create(&log_path).expect("agent-stream log should be created");
         let stderr_log = log_file
@@ -122,6 +118,11 @@ impl ApplianceProcess {
                     .env()
                     .iter()
                     .copied(),
+            )
+            .envs(
+                options
+                    .kafka_private_brokers
+                    .map(|brokers| ("AS_KAFKA_PRIVATE_BROKER_ALLOWLIST", brokers)),
             )
             .stdout(Stdio::from(log_file))
             .stderr(Stdio::from(stderr_log))

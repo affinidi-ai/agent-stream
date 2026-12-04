@@ -12,6 +12,18 @@ Feature: LLM Surface response caching
     And the response reports a cache hit
     And provider "bravo" received 1 chat completion request
 
+  Scenario: A cached response carries the trace id of the request it answers
+    Given provider "bravo" can return chat completions
+    And the operator can use the Admin API
+    And the operator has published LLM Surface "cached-chat" for route "/cached-chat" targeting provider "bravo"
+    And LLM Surface "cached-chat" uses an exact response cache for 60 seconds
+    And the caller has cached chat prompt "Say hello through Agent Stream" through LLM Surface "cached-chat"
+    When the caller sends a chat completion request to LLM Surface "cached-chat" with a hyphenated gateway trace id set
+    Then the caller receives a successful chat completion from provider "bravo"
+    And the response reports a cache hit
+    And the response reports the caller's trace id without hyphens
+    And provider "bravo" received 1 chat completion request
+
   Scenario: Different requests use separate cache entries
     Given provider "bravo" can return chat completions
     And the operator can use the Admin API

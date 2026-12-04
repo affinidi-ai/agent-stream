@@ -298,7 +298,8 @@ const AddIntegrationWizardPage: React.FC = () => {
   "platform": "kafka",
   "topic": "agent-stream-events",
   "brokers": "localhost:9092,localhost:9093",
-  "auth_type": "sasl_plain",
+  "security_protocol": "sasl_ssl",
+  "sasl_mechanism": "SCRAM-SHA-512",
   "sasl_username": "your-username",
   "sasl_password_secret_id": "kafka-password",
   "partition_key": "\${EVENT_TYPE}"
@@ -313,11 +314,11 @@ const AddIntegrationWizardPage: React.FC = () => {
       case 'email':
         return `{
   "subject": "Notification from \${CP_NAME}",
-  "body": "Message received at \${TIMESTAMP}\\n\\nMessage ID: \${MESSAGE_ID}"
+  "body": "Message received at \${OCCURRED_AT}\\n\\nMessage ID: \${MESSAGE_ID}"
 }`;
       case 'slack':
         return `{
-  "text": "🔔 Notification from *\${CP_NAME}*\\n\\nMessage ID: \`\${MESSAGE_ID}\`\\nTime: \${TIMESTAMP}",
+  "text": "🔔 Notification from *\${CP_NAME}*\\n\\nMessage ID: \`\${MESSAGE_ID}\`\\nTime: \${OCCURRED_AT}",
   "bot_name": "Agent Stream",
   "icon_emoji": ":robot_face:",
   "channel": "#notifications"
@@ -326,7 +327,6 @@ const AddIntegrationWizardPage: React.FC = () => {
         return `{
   "connection_point": "\${CP_NAME}",
   "message_id": "\${MESSAGE_ID}",
-  "timestamp": "\${TIMESTAMP}",
   "event": "notification"
 }`;
       case 'stream':
@@ -334,7 +334,6 @@ const AddIntegrationWizardPage: React.FC = () => {
   "event_type": "\${EVENT_TYPE}",
   "entity_id": "\${ENTITY_ID}",
   "entity_type": "\${ENTITY_TYPE}",
-  "timestamp": "\${TIMESTAMP}",
   "new_state": "\${NEW_STATE}",
   "old_state": "\${OLD_STATE}"
 }`;
@@ -392,8 +391,7 @@ const AddIntegrationWizardPage: React.FC = () => {
         return `{}`;
       case 'stream':
         return `{
-  "event_type": "\${EVENT_TYPE}",
-  "timestamp": "\${TIMESTAMP}"
+  "event_type": "\${EVENT_TYPE}"
 }`;
       default:
         return '{}';
@@ -854,7 +852,7 @@ const AddIntegrationWizardPage: React.FC = () => {
                         <small className="form-text text-muted">
                           <i className="fas fa-info-circle me-1"></i>
                           Message content template with optional variables like {`\${CP_NAME}`},{' '}
-                          {`\${MESSAGE_ID}`}, {`\${TIMESTAMP}`}
+                          {`\${MESSAGE_ID}`}, {`\${OCCURRED_AT}`}
                         </small>
                       </div>
                     </>

@@ -18,7 +18,7 @@ SHELL := /bin/bash
         config-certs config-debug config-debug-dev config-debug-x config-test config-release install-deps install-rust-deps install-python-deps verify-rust-deps verify-xml-libs fix-xml-libs install-git-hooks \
         docker-build-local docker-build-local-dev docker-rebuild-local docker-rebuild-local-dev docker-run docker-run-dev docker-shell docker-network \
         config-docker \
-	test test-unit test-bins test-integration test-policies test-coverage test-junit test-rust-ci test-bdd npm-test npm-test-ci npm-build npm-build-ci npm-install npm-install-ci clippy clippy-ci fmt fmt-www-all fmt-check lint lint-bdd-gherkin lint-changelog shellcheck npm-lint npm-lint-www-all npm-lint-ci check cargo-build-ci node-ci rust-ci ci-happy ci-happy-full ci-happy-quick ci-fmt ci-clippy ci-audit ci-deny ci-frontend ci-frontend-lint ci-local-tooling ci-docs ci-gherkin ci-changelog ci-toolchain ci-test ci-coverage ci-surface-bdd node-local rust-local local audit-www-all audit-fix-www-all license-check \
+	test test-unit test-bins test-module test-integration test-policies test-coverage test-junit test-rust-ci test-bdd npm-test npm-test-ci npm-build npm-build-ci npm-install npm-install-ci clippy clippy-ci fmt fmt-www-all fmt-check lint lint-bdd-gherkin lint-changelog shellcheck npm-lint npm-lint-www-all npm-lint-ci check cargo-build-ci node-ci rust-ci ci-happy ci-happy-full ci-happy-quick ci-fmt ci-clippy ci-audit ci-deny ci-frontend ci-frontend-lint ci-local-tooling ci-docs ci-gherkin ci-changelog ci-toolchain ci-test ci-coverage ci-surface-bdd node-local rust-local local audit-www-all audit-fix-www-all license-check \
         www www-dev \
         clean clean-all clean-stale clear-storage clear-storage-local \
         setup-dynamodb \
@@ -165,7 +165,7 @@ verify-rust-deps: ## Verify Rust build toolchain dependencies (sccache, lld, etc
 	@$(MAKE) --no-print-directory verify-xml-libs
 	@echo "$(GREEN)✅ Rust dependencies verified!$(NC)"
 
-verify-xml-libs: ## Verify libxml2/libxslt/libxmlsec1 resolve to a single Homebrew copy
+verify-xml-libs: ## Verify libxml2/libxslt/libxmlsec1/libsasl2 resolve to a single Homebrew copy
 	@echo "$(BLUE)🔍 Verifying XML library linkage...$(NC)"
 	@if [ "$$(uname -s)" != "Darwin" ]; then \
 		echo "$(GREEN)✅ Not macOS; system packages provide a single libxml2.$(NC)"; \
@@ -174,7 +174,7 @@ verify-xml-libs: ## Verify libxml2/libxslt/libxmlsec1 resolve to a single Homebr
 	@if [ -z "$(BREW_PREFIX)" ]; then \
 		echo "$(RED)❌ Homebrew not found; cannot verify XML library linkage.$(NC)"; exit 1; \
 	fi
-	@for pc in libxml-2.0 libxslt xmlsec1-openssl; do \
+	@for pc in libxml-2.0 libxslt xmlsec1-openssl libsasl2; do \
 		libdir=$$(PKG_CONFIG_PATH="$(XML_PKG_CONFIG_PATH)" pkg-config --variable=libdir $$pc 2>/dev/null); \
 		if [ -z "$$libdir" ]; then \
 			echo "$(RED)❌ pkg-config cannot find $$pc. Run 'make install-rust-deps'.$(NC)"; exit 1; \
@@ -589,6 +589,12 @@ test-bins: config-test ## Run binary tests only
 	@echo "$(BLUE)🧪 Running binary tests...$(NC)"
 	$(call rust_test,cargo test --bins)
 	@echo "$(GREEN)✅ Binary tests completed!$(NC)"
+
+test-module: config-test ## Run the unit and component tests whose name matches test=<name>, built as make test builds them
+	@if [ -z "$(test)" ]; then echo "$(RED)❌ Pass test=<name>, such as test=observability::trace_context::$(NC)"; exit 1; fi
+	@echo "$(BLUE)🧪 Running tests matching $(test)...$(NC)"
+	$(call rust_test,cargo test --no-fail-fast --all-features --bin agent-stream -- $(test))
+	@echo "$(GREEN)✅ Tests matching $(test) completed!$(NC)"
 
 test-integration: ## Run the end-to-end testkit (self-hosted appliance via docker-compose)
 	@echo "$(BLUE)🧪 Running integration tests...$(NC)"

@@ -90,8 +90,8 @@ The same redactor applies to:
 - both formatters, through `RedactingMakeWriter`;
 - exported spans, through `RedactingSpanExporter`, which rewrites string attributes;
 - exported OpenTelemetry log records: body and string attributes, except identifier
-  attributes (`trace_id`, any `*_trace_id`, any `*_hash`), which stay whole so a record still
-  joins its request.
+  attributes (`trace_id`, any `*_trace_id`, `span_id`, any `*_span_id`, any `*_hash`), which
+  stay whole so a record still joins its request.
 
 Redaction rules are read at startup. A later OpenTelemetry reload reuses the startup
 redactor.
@@ -112,7 +112,7 @@ metrics and logs over OTLP. The `opentelemetry` block of `metrics.json`
 | `environment` | none (required) | `deployment.environment` resource attribute |
 | `instance_id` | host name, else a UUID fixed for the process | `service.instance.id` resource attribute |
 | `traces.sample_rate` | none (required) | `1.0` or more always samples, `0.0` or less never, otherwise trace-id ratio |
-| `traces.target_crates` | `["agent-stream"]` | Span targets kept by the business-logic filter, matched exactly or as a `::` prefix. The default covers the HTTP request and task spans; add `agent_stream` to export module spans such as `fabric.forward_request`. `trust_gateway`, the target before the rename, is deprecated: it is read as `agent-stream` and logs a warning at startup |
+| `traces.target_crates` | `["agent-stream"]` | Span targets kept by the business-logic filter, matched exactly or as a `::` prefix. The default covers the HTTP request and task spans, and the `LLM Provider Request` span around each call a Surface request makes to a model or AI service, a child of the request's span, whose `llm.call` names the call (`chat`, `chat_stream` until the stream starts, `judge_jury`, `moderation`, `candidate`, `binary`, `upload`, `get`, `pii_detection`, `guardrail`, `embedding`, `copilot_conversation`, `realtime` until the voice session opens); add `agent_stream` to export module spans such as `fabric.forward_request`. `trust_gateway`, the target before the rename, is deprecated: it is read as `agent-stream` and logs a warning at startup |
 | `metrics.export_interval_seconds` | none (required) | Periodic metric export interval |
 | `logs.enabled` | none (required) | Export log records |
 | `logs.targets` | `["policy_audit", "governance_record", "credential_delegation"]` | Exported log targets: exact or module-path prefix; `"*"` exports everything |
@@ -250,6 +250,7 @@ Metric families ([`metric_names.rs`](../src/metrics/backends/metric_names.rs), `
 | Traffic | `agent_stream_active_connections`, `_bytes_sent_total`, `_bytes_received_total`, `_throughput_bytes_per_sec`, `_connections_per_minute`, `_avg_request_latency_ms`, `_avg_response_latency_ms`, `_unique_identities` |
 | Rules and routing | `agent_stream_rule_validations_accepted_total`, `_rule_validations_rejected_total`, `_variant_routing_decisions_total` |
 | Policy and audit | `agent_stream_policy_decisions_total`, `_policy_evaluation_failures_total`, `_audit_forward_total` |
+| Integrations | `agent_stream_integration_events_total`; `agent_stream_integration_deliveries_dropped_total`: Surface events and Governance Record exports not delivered because `max_in_flight_integration_deliveries` deliveries were already running (see [`INTEGRATIONS.md`](INTEGRATIONS.md#delivery-and-retries)) |
 | LLM | `gen_ai_client_token_usage_input`, `gen_ai_client_token_usage_output`, `gen_ai_server_request_duration_seconds`, `gen_ai_server_request_count_total`, `gen_ai_cost_usd_total`, `gen_ai_server_error_count_total` |
 | Failover and spend | `agent_stream_llm_failover_total`, `_llm_failover_backup_attempts_total`, `_llm_failover_suppressed_total`, `_llm_failover_duration_seconds`, `_budget_skipped_total`, `_stream_usage_estimated_total` |
 | Users | `agent_stream_user_events_total`, `_users_active`, `_user_logins_total`, `_auth_attempts_total`, `_auth_failures_total` |
@@ -258,6 +259,23 @@ Metric families ([`metric_names.rs`](../src/metrics/backends/metric_names.rs), `
 | Built-in LLM catalog update check | `agent_stream_llm_catalog_check_total` (label `result`), `_llm_catalog_available_sequence`; see [`PROVIDERS_AND_CREDENTIALS.md`](PROVIDERS_AND_CREDENTIALS.md#update-check) |
 | Storage | `agent_stream_storage_load_errors_total` (`entity`, `reason` = `missing`, `read_failed`, `decrypt_failed`, `parse_failed`, `migrate_failed`): stored records skipped because they could not be loaded |
 | Prompt Guard | `agent_stream_prompt_guard_pattern_errors_total` (`pattern`, `reason` = `compile_failed`, `definitions_missing`): built-in patterns that cannot be used, counted once at startup; `pattern` is empty when `prompt-guard.json` did not load. `agent_stream_prompt_guard_unusable_rules_total` (`side` = `request`, `response`; `reason` = `unknown`, `compile_failed`, `definitions_missing`, `custom_pattern_invalid`): rules of stored Surfaces and enabled Variants that cannot be evaluated, counted per rule at startup and each time a Surface changed on disk is checked (only when `cache_refresh_interval_secs` is above `0`); requests those rules guard are refused with `502`. It has no Surface label, to keep its cardinality fixed: the `ERROR` log line names the Surface |
+
+`agent_stream_integration_events_total` counts what became of each event for each
+integration, with exactly four labels:
+
+| Label | Values |
+| --- | --- |
+| `event_type` | `pipe.executed`, `pipe.error`, `governance.record`, `pipe.budget.threshold_reached`, `pipe.budget.exceeded`, `pipe.usage_alert`, `pipe.cost_spike`, `drift.detected`, `drift.resolved`, `member.auto_provisioned`, `pipe.created`, `pipe.updated`, `pipe.deleted`, the names selected in a Surface integration mapping; any other event, audit records and gateway events among them, is `other` |
+| `integration_id` | The integration's id |
+| `result` | `delivered`, `failed`, `skipped` |
+| `reason` | Empty for `delivered`; `retries_exhausted`, `deadline_exceeded` or `not_retryable` for `failed`; `inactive`, `integration_not_found`, `storage_unavailable` or `unknown_type` for `skipped` |
+
+Every delivery is counted once, when it ends. `skipped` counts an event that an integration
+did not receive because no delivery started: a Surface event for a mapped integration, a
+Governance Record export, a manual trigger or any other event trigger. An audit record
+forward is not counted here. No label carries the Surface,
+caller, member, team, tenant, trace id or error text. See
+[`INTEGRATIONS.md`](INTEGRATIONS.md#delivery-and-retries).
 
 ### CloudWatch
 
@@ -358,13 +376,59 @@ the `tasks` section of the delta.
 ## Request correlation
 
 Each surface request runs inside a request context
-([`src/observability/request_context.rs`](../src/observability/request_context.rs)). Its
-trace id continues an incoming `X-Gateway-Trace-Id` header (the trace id an Agent Gateway in
-front of Agent Stream sets) when the value is a UUID, and is a new UUID otherwise, so a caller
-cannot inject arbitrary text into records. The same id is written to the
+([`src/observability/request_context.rs`](../src/observability/request_context.rs)). The
+context reads two request headers, before the caller is authenticated
+([`src/observability/trace_context.rs`](../src/observability/trace_context.rs)):
+
+| Header | Valid when |
+| --- | --- |
+| `traceparent` | It follows W3C Trace Context: `<version>-<trace id>-<parent span id>-<flags>`, as 2, 32, 16 and 2 lowercase hexadecimal digits. Version `00` is exactly 55 characters. Versions `01` to `fe` may carry more after the flags, which is not read. Version `ff`, an upper-case digit, and an all-zero trace id or span id are invalid |
+| `X-Gateway-Trace-Id` | It is 32 hexadecimal digits, or the hyphenated 8-4-4-4-12 form, in any case, and not all zeros. A braced or `urn:uuid:` id is invalid |
+
+An invalid header is treated as absent, and no part of it is written to a record or a log
+line, so a caller cannot inject arbitrary text into records. A header that arrives more than
+once is treated as absent too, whatever its values: none of them is used or written, so a
+repeated `traceparent` with no usable `X-Gateway-Trace-Id` starts a new trace. The request
+continues the trace a valid header names:
+
+| Received | Trace id | Parent span |
+| --- | --- | --- |
+| `traceparent` only | Its trace id | Its span |
+| `X-Gateway-Trace-Id` only | Its id | None |
+| Both, naming the same trace | That trace id | `traceparent`'s span |
+| Both, naming different traces | `X-Gateway-Trace-Id`'s | None |
+| Neither | A new trace id | None |
+
+When both headers are valid and name different traces, Agent Stream logs one warning that
+carries the two validated trace ids and nothing else from the request. Any caller can send such
+headers, so the warning is logged at most once every 10 seconds; its `requests` field counts
+the disagreeing requests it stands for, those held back since the last warning included.
+
+The exported `http.request` span of a traced Surface request reads the headers once, and the
+request context takes that reading, so both name one trace: the span is a child of the
+`traceparent`'s span when the request continues it, and otherwise a root span carrying the
+request's trace id. With OpenTelemetry tracing on, the request's span id is the exported
+`http.request` span's, so a record's `span_id` names a span the collector received; with
+tracing off, Agent Stream mints one span id for each request. Either way it is 16 lowercase
+hexadecimal digits, never all zero, kept on the request context beside the parent span. The
+`tracestate` header is not carried into the exported span.
+
+A trace id is always written as 32 lowercase hexadecimal digits without hyphens, the form
+Agent Gateway and Agent Watch use. The same id is written to the
 `x-agent-stream-trace-id` response header, the policy audit, Governance Records,
-`pipe.executed` and `pipe.error` events, and usage telemetry. The context also carries the
-caller, the resolved Member and Teams, and the owning tenant.
+`pipe.executed` and `pipe.error` events, and usage telemetry. An execution given no trace id
+takes the current request's, or mints one in the same form outside a request, once: its retries,
+failover attempts and provider calls log and record that one id. The context also carries the caller, the resolved
+Member and Teams, and the owning tenant.
+
+A model provider or AI service is a third party: Agent Stream sends it no `traceparent`,
+`tracestate` or `X-Gateway-Trace-Id`, and a pipe's upstream headers are valued from the secrets
+store only, so they cannot carry the caller's. Each call is recorded instead as an exported
+`LLM Provider Request` span, a child of the request's span, with the trace id as its `trace_id`
+attribute (see `traces.target_crates`).
+
+A trace id or parent span taken from a header is the caller's claim: nothing signs these
+headers, so they link records without proving where a request came from.
 
 ## Response headers
 
@@ -375,7 +439,7 @@ without parsing the body ([`src/pipes/handlers/http_handlers.rs`](../src/pipes/h
 
 | Header | Value |
 | --- | --- |
-| `x-agent-stream-trace-id` | The request's trace id; a fresh UUID on a cache hit |
+| `x-agent-stream-trace-id` | The request's trace id, 32 lowercase hexadecimal digits, also on a cache hit |
 | `x-agent-stream-provider`, `x-agent-stream-model` | The resolved provider and model |
 | `x-agent-stream-input-tokens`, `-output-tokens`, `-total-tokens` | Token usage (the saved tokens on a cache hit) |
 | `x-agent-stream-cached-tokens`, `-cache-write-tokens`, `-reasoning-tokens` | Provider-side cache reads and writes, reasoning tokens |
@@ -435,8 +499,12 @@ scope (`pipe`, `ide`, `gateway`, `surface`), the flow (`access_point`, `transit_
 `fabric`), the outcome (`allow`, `deny`, `error`, `missing_engine`), the policy id, name,
 definition id, version and content hash, the surface id and compiled `policy_key`, the trace
 id, the HTTP method and path, and a redacted caller summary (auth method, principal, DID,
-whether a workload binding was present). It never records bodies, headers, credentials or VP
-material. Three sinks are driven from it:
+whether a workload binding was present). A decision under the current request's trace id also
+carries the request's `span_id`, `parent_span_id` and `trace_source` (empty in the log event
+and omitted from the JSONL record otherwise); a decision under another trace id, such as a
+Fabric message's, carries none. The OpenTelemetry log export keeps trace and span ids whole
+rather than passing them through log redaction. It never records bodies, headers, credentials
+or VP material. Three sinks are driven from it:
 
 | Sink | When |
 | --- | --- |
@@ -449,9 +517,23 @@ The audit log is `{log_directory}/delegation-audit.jsonl`, or
 ([`src/delegation_vault/audit.rs`](../src/delegation_vault/audit.rs)). It also holds
 credential-delegation events, audit-configuration changes, and, when
 `logging.audit_identity_binding_vp` is `true`, a `vp_injected` row for each identity-binding
-VP injection. `GET /api/v1/audit` reads every category with `category`, `flow`, `scope` and
-`decision` filters; `GET /api/v1/delegation-audit` reads only credential-delegation records.
-Both require `audit.view`. Each record written is also forwarded to Governance Audit
+VP injection. Each row carries `event_id`, a random UUID minted when the row is created, and
+`occurred_at`, the time it was created, in RFC 3339. A policy decision keeps at most 16
+characters of the request's `http_method` and 2048 of its `http_path`, `caller_principal`
+and `deny_reason`; a longer value is cut on a character boundary and ends with `…`. Rows are
+never rewritten: a row written
+by an earlier release keeps its time as `timestamp` and has no `event_id`, and is read with
+that time as `occurred_at`. `GET /api/v1/audit` reads every category with `category`, `flow`,
+`scope` and `decision` filters; `GET /api/v1/delegation-audit` reads only credential-delegation
+records. Both answer every row with `occurred_at` and never `timestamp`, and both require
+`audit.view`. A row they read that does not parse, such as one with neither `occurred_at` nor
+`timestamp`, is left out of the page, its total and its category counts; the page then
+carries `unreadable_rows`, the number of such rows (absent when there are none), the read
+logs one warning with that count and never the row, and the dashboard's audit views show it.
+A row a text `filter` skips is never parsed, so it is not counted. An event raised while the
+audit logger is not running, such as before startup has created it, is not written: the first
+such event logs one warning, and every event dropped because the writer stopped logs one.
+Each record written is also forwarded to Governance Audit
 integrations (see [`INTEGRATIONS.md`](INTEGRATIONS.md#governance-audit-forwarding)).
 
 ## Usage telemetry

@@ -411,6 +411,7 @@ impl BootstrapConfig {
             .map_err(|e| anyhow::anyhow!("Invalid [reconnect_policy] config: {e}"))?;
 
         validate_session_max_lifetime(self.session_max_lifetime_minutes)?;
+        validate_in_flight_deliveries(self.max_in_flight_integration_deliveries)?;
 
         // Validate TLS certificate paths
         if !self.tls.cert_path.exists() {
@@ -433,9 +434,32 @@ fn validate_session_max_lifetime(minutes: u64) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn validate_in_flight_deliveries(deliveries: usize) -> anyhow::Result<()> {
+    if deliveries == 0 {
+        anyhow::bail!("max_in_flight_integration_deliveries must be at least 1");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn in_flight_deliveries_refuse_zero() {
+        assert!(validate_in_flight_deliveries(1).is_ok());
+        let refused = validate_in_flight_deliveries(0).map_err(|error| error.to_string());
+        assert_eq!(refused, Err("max_in_flight_integration_deliveries must be at least 1".to_string()));
+    }
+
+    #[test]
+    fn in_flight_deliveries_default_to_1024() {
+        let (_dir, root) = temp_root();
+
+        let config = load(root.as_path(), MINIMAL_CONFIG);
+
+        assert_eq!(config.max_in_flight_integration_deliveries, 1024);
+    }
 
     #[test]
     fn session_max_lifetime_accepts_one_minute_up_to_a_day() {

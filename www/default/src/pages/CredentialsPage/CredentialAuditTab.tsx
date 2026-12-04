@@ -6,6 +6,7 @@ import { formatDateTime, timeAgo } from '../../utils/stringUtils';
 import SearchInput from '../../components/shared/SearchInput';
 import { Badge } from '../../components/shared/Badge';
 import { EmptyState } from '../../components/shared/EmptyState';
+import { UnreadableAuditRowsNotice } from '../../components/shared/UnreadableAuditRowsNotice';
 
 interface AuditCallerContext {
   auth_method: string;
@@ -17,7 +18,8 @@ interface AuditCallerContext {
 }
 
 interface AuditEvent {
-  timestamp: string;
+  event_id?: string;
+  occurred_at: string;
   event: string;
   agent_did?: string;
   agent_identity_did?: string;
@@ -44,6 +46,7 @@ interface AuditLogPage {
   page: number;
   page_size: number;
   total_pages: number;
+  unreadable_rows?: number;
 }
 
 interface CredentialAuditTabProps {
@@ -359,10 +362,10 @@ const CredentialAuditTab: React.FC<CredentialAuditTabProps> = ({
                 <tbody>
                   <tr>
                     <td className="text-muted fw-semibold" style={{ width: '140px' }}>
-                      Timestamp
+                      Occurred at
                     </td>
                     <td>
-                      <code>{formatDateTime(evt.timestamp, true)}</code>
+                      <code>{formatDateTime(evt.occurred_at, true)}</code>
                     </td>
                   </tr>
                   {evt.caller && (
@@ -678,6 +681,10 @@ const CredentialAuditTab: React.FC<CredentialAuditTabProps> = ({
             pipeline, such as when a token is injected or refreshed.
           </div>
         </div>
+        <UnreadableAuditRowsNotice
+          count={data?.unreadable_rows}
+          data-testid="credential-audit-unreadable-rows"
+        />
         {loading && !data ? (
           <div
             style={{
@@ -724,14 +731,14 @@ const CredentialAuditTab: React.FC<CredentialAuditTabProps> = ({
                 </thead>
                 <tbody>
                   {filteredEvents.map((evt, idx) => (
-                    <React.Fragment key={`${evt.timestamp}-${idx}`}>
+                    <React.Fragment key={`${evt.occurred_at}-${idx}`}>
                       <tr
                         onClick={() => setExpandedIdx(expandedIdx === idx ? null : idx)}
                         style={{ cursor: 'pointer' }}
                         className={expandedIdx === idx ? 'table-active' : ''}
                       >
-                        <td title={formatDateTime(evt.timestamp, true)}>
-                          <small>{timeAgo(evt.timestamp)}</small>
+                        <td title={formatDateTime(evt.occurred_at, true)}>
+                          <small>{timeAgo(evt.occurred_at)}</small>
                         </td>
                         <td>{renderBadge(evt.event)}</td>
                         <td>{renderIntent(evt)}</td>

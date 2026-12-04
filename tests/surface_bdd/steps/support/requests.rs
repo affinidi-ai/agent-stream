@@ -215,6 +215,44 @@ async fn post_anthropic(
     }
 }
 
+/// The caller's own Anthropic key in scenarios that forward it.
+pub(crate) const OWN_ANTHROPIC_KEY: &str = "sk-ant-developer-own-key";
+
+/// The caller's own Anthropic sign-in in scenarios that forward it.
+pub(crate) const OWN_ANTHROPIC_SIGN_IN: &str = "Bearer developer-sign-in-token";
+
+/// Send an Anthropic Messages request for `model` to the IDE Surface,
+/// authenticated by header `name` with `value`, carrying the caller's own
+/// Anthropic credential header `own_credential`, if any.
+pub(crate) async fn send_anthropic_message_with_front_door_header(
+    world: &mut SurfaceWorld,
+    surface_name: &str,
+    model: &str,
+    name: &str,
+    value: &str,
+    own_credential: Option<(&str, &str)>,
+) {
+    let route = route_for_surface(world, surface_name);
+    let path = format!("{}/v1/messages", route.trim_end_matches('/'));
+    let body = anthropic_message_body(model, false);
+    let headers = [("anthropic-version", "2023-06-01"), ("anthropic-beta", ANTHROPIC_BETA), (name, value)];
+    let client = world.admin_client();
+    let response = match own_credential {
+        Some(credential) => {
+            client
+                .post_caller_json_with_headers(&path, body, [headers[0], headers[1], headers[2], credential])
+                .await
+        }
+        None => {
+            client
+                .post_caller_json_with_headers(&path, body, headers)
+                .await
+        }
+    };
+    world.caller_response = Some(response);
+    world.last_caller_prompt = Some(DEFAULT_CALLER_PROMPT.to_string());
+}
+
 pub(crate) fn route_for_surface(
     world: &SurfaceWorld,
     surface_name: &str,
@@ -231,12 +269,21 @@ pub(crate) async fn send_streaming_chat_prompt(
     route: &str,
     prompt: &str,
 ) {
+    send_streaming_chat_prompt_with_headers(world, route, prompt, []).await;
+}
+
+pub(crate) async fn send_streaming_chat_prompt_with_headers<const N: usize>(
+    world: &mut SurfaceWorld,
+    route: &str,
+    prompt: &str,
+    headers: [(&str, &str); N],
+) {
     let path = format!("{}/v1/chat/completions", route.trim_end_matches('/'));
     let mut body = chat_completion_body(prompt);
     body["stream"] = json!(true);
     let response = world
         .admin_client()
-        .post_caller_json(&path, body)
+        .post_caller_json_with_headers(&path, body, headers)
         .await;
     world.last_caller_prompt = Some(prompt.to_string());
     world.caller_response = Some(response);
@@ -330,12 +377,21 @@ pub(crate) async fn send_chat_prompt(
     route: &str,
     prompt: &str,
 ) {
+    send_chat_prompt_with_headers(world, route, prompt, []).await;
+}
+
+pub(crate) async fn send_chat_prompt_with_headers<const N: usize>(
+    world: &mut SurfaceWorld,
+    route: &str,
+    prompt: &str,
+    headers: [(&str, &str); N],
+) {
     let path = format!("{}/v1/chat/completions", route.trim_end_matches('/'));
     let body = chat_completion_body(prompt);
 
     let response = world
         .admin_client()
-        .post_caller_json(&path, body)
+        .post_caller_json_with_headers(&path, body, headers)
         .await;
     world.last_caller_prompt = Some(prompt.to_string());
     world.caller_response = Some(response);

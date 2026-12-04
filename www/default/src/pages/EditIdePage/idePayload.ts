@@ -97,7 +97,12 @@ export function composeIdePayload(args: ComposeIdePayloadArgs): Record<string, u
               oauth_identifier_id: clientAuth.oauth_identifier_id || undefined,
             }
           : undefined,
-        anthropic_passthrough: dispatch.anthropic_passthrough ? { enabled: true } : undefined,
+        anthropic_passthrough: dispatch.anthropic_passthrough
+          ? {
+              enabled: true,
+              forward_caller_credential: dispatch.forward_caller_credential || undefined,
+            }
+          : undefined,
       },
     },
     opa_policy: opa.present

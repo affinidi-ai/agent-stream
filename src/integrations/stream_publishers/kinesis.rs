@@ -48,7 +48,20 @@ impl StreamPublisher for KinesisPublisher {
             .data(Blob::new(event_json.as_bytes()))
             .send()
             .await
-            .context("Failed to send event to Kinesis")?;
+            .map_err(|e| {
+                use aws_sdk_kinesis::error::SdkError;
+                let transient = match &e {
+                    SdkError::TimeoutError(_) => true,
+                    SdkError::DispatchFailure(failure) => failure.is_io() || failure.is_timeout(),
+                    _ => false,
+                };
+                let error = anyhow::Error::new(e).context("Failed to send event to Kinesis");
+                if transient {
+                    crate::integrations::delivery::transient(error)
+                } else {
+                    error
+                }
+            })?;
 
         info!("Successfully published event to Kinesis stream '{}'", topic);
         Ok(())

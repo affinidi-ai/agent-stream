@@ -114,7 +114,9 @@ at the IDE Surface carried in.
 - With **Anthropic pass-through** on, Anthropic-native clients such as Claude Code call
   `POST /v1/messages` on the same Access Point. The request reaches an Anthropic
   Catalogue entry as the client wrote it, and its answer comes back unchanged, still
-  behind the IDE Surface's and the LLM Surface's gates and metering. See
+  behind the IDE Surface's and the LLM Surface's gates and metering. An IDE Surface can
+  instead send each caller's own Anthropic key or sign-in upstream, so Anthropic bills each
+  developer while Agent Stream still governs and records the call. See
   [`IDE_SURFACES.md`](IDE_SURFACES.md#anthropic-pass-through).
 - A public `GET {route}/.well-known/agent-stream` document carries the OAuth sign-in
   identifiers and the discovery and dispatch paths, so a client can configure its sign-in

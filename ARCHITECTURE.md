@@ -147,7 +147,7 @@ unless the table says otherwise.
 | Inbound policy | VP evidence, then the appliance-wide policy for the Surface type, then the Surface policy; deny-overrides, fail-closed (`enforce_inbound_policy`; engines in [`src/pipes/policy_manager.rs`](src/pipes/policy_manager.rs)) | 403 |
 | Team gate | Member and Team resolution, access, model allow-list, per-Member rate and token caps; sets the call budget but does not check it ([`src/teams/gate.rs`](src/teams/gate.rs)) | 403, 429, 503 |
 | Usage limits | Surface-level monthly spend (catalog cost) and token caps | 429 |
-| Anthropic pass-through | IDE Surfaces with pass-through on: an Anthropic Messages request leaves here, after the model allow-list, for `execute_anthropic_passthrough` ([`src/pipes/anthropic_passthrough.rs`](src/pipes/anthropic_passthrough.rs)) | 400 |
+| Anthropic pass-through | IDE Surfaces with pass-through on: an Anthropic Messages request leaves here, after the model allow-list, for `execute_anthropic_passthrough` ([`src/pipes/anthropic_passthrough.rs`](src/pipes/anthropic_passthrough.rs)) | 400, 401 |
 | Prompt reference | Expands a stored Prompt ([`src/prompts/`](src/prompts/)) | 400 |
 | Document ingestion, audio and image gates | Allow-lists, capability, format, and size | 400 |
 | Context-window guard | Middle-out compression to fit the model | — |
@@ -432,6 +432,7 @@ Cost, key sources, and metering live in `pipes/`; see
 | [`backup_restore/`](src/backup_restore/) | Storage backup and restore | [`ENCRYPTION_AT_REST.md`](docs/ENCRYPTION_AT_REST.md) |
 | [`export/`](src/export/) | Redacted, encrypted storage export | [`DEVELOPMENT.md`](docs/development/DEVELOPMENT.md#storage-export-and-backup) |
 | [`component_tests/`](src/component_tests/) | Cross-module tests that need no Docker | [`TESTING.md`](docs/development/TESTING.md) |
+| [`gate.rs`](src/gate.rs) | `Gate`, a request gate's decision: continue, or deny for a reason the handler renders as its response | Source only |
 | [`main.rs`](src/main.rs) | Entry point and module declarations | [Startup](#startup) |
 
 `src/apikeys/` and `src/notifications/` are not declared in `main.rs` and are not

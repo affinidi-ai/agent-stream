@@ -15,6 +15,7 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::{debug, error, info, warn};
 
+use crate::gate::Gate;
 use crate::observability::TaskMonitor;
 use crate::pipes::budget_tracker::record_surface_llm_usage;
 use crate::pipes::route_manager::{PipeRouteMap, route_key_matches_listener};
@@ -457,14 +458,7 @@ async fn caller_credentials(
         .filter(|_| !dispatched && !front_door_reads(axum::http::header::AUTHORIZATION.as_str()));
     let provider_key = match (from_authorization.or(from_upstream_header), front_door) {
         (Some(key), Some((auth, tenant))) => {
-            let front_door_credential = match middleware {
-                Some(middleware) => {
-                    middleware
-                        .is_front_door_credential(auth, headers, tenant, key)
-                        .await
-                }
-                None => auth.presents_credential(headers, key),
-            };
+            let front_door_credential = is_front_door_credential(middleware, auth, tenant, headers, key).await;
             if front_door_credential {
                 debug!("caller provider key withheld: it is a front-door credential");
             }
@@ -476,7 +470,53 @@ async fn caller_credentials(
         authorization,
         upstream_authorization,
         provider_key,
+        passthrough_credential: None,
     }
+}
+
+/// Whether `candidate` is a credential the front door `auth` accepts (see
+/// [`crate::source_auth::SourceAuthMiddleware::is_front_door_credential`]);
+/// without `middleware`, whether it is the one the request presented.
+async fn is_front_door_credential(
+    middleware: Option<&crate::source_auth::SourceAuthMiddleware>,
+    auth: &crate::source_auth::SourceAuthConfig,
+    tenant: Option<&str>,
+    headers: &axum::http::HeaderMap,
+    candidate: &str,
+) -> bool {
+    match middleware {
+        Some(middleware) => {
+            middleware
+                .is_front_door_credential(auth, headers, tenant, candidate)
+                .await
+        }
+        None => auth.presents_credential(headers, candidate),
+    }
+}
+
+/// The caller's own Anthropic credential an IDE Surface forwards (see
+/// [`crate::pipes::anthropic_passthrough::caller_credential`]), or `None` when
+/// the caller sent none or sent a front-door credential, with or without its
+/// scheme: a client given the IDE Surface's key as its Anthropic key sends it
+/// in `x-api-key` too.
+async fn forwarded_credential(
+    middleware: Option<&crate::source_auth::SourceAuthMiddleware>,
+    headers: &axum::http::HeaderMap,
+    front_door: Option<(&crate::source_auth::SourceAuthConfig, Option<&str>)>,
+) -> Option<(String, String)> {
+    let (name, value) = crate::pipes::anthropic_passthrough::caller_credential(headers)?;
+    if let Some((auth, tenant)) = front_door {
+        let without_scheme = value
+            .split_once(' ')
+            .map(|(_, token)| token.trim());
+        for candidate in std::iter::once(value.as_str()).chain(without_scheme) {
+            if is_front_door_credential(middleware, auth, tenant, headers, candidate).await {
+                debug!("caller's Anthropic credential withheld: it is a front-door credential");
+                return None;
+            }
+        }
+    }
+    Some((name, value))
 }
 
 /// The response-cache scope of a request, or `None` when it must not use the
@@ -1024,16 +1064,13 @@ fn trigger_block_event(
         .notification_store
         .clone()
     {
-        let integrations = pipe.integrations.clone();
         let mut event = crate::integrations::pipe_integration_triggers::PipeErrorEvent::new(pipe, error.to_string())
             .at_stage(stage)
             .with_code(code);
         if !categories.is_empty() {
             event = event.with_categories(categories);
         }
-        tokio::spawn(async move {
-            crate::integrations::trigger_pipe_error(&store, &integrations, &event).await;
-        });
+        crate::integrations::spawn_pipe_error(store, pipe.integrations.clone(), event);
     }
 }
 
@@ -1371,6 +1408,46 @@ struct InboundPolicyRequest<'a> {
     resource: crate::surface_context::ResourceContext,
     /// The IDE Surface a dispatched request came through.
     front_door_id: Option<&'a str>,
+    /// That IDE Surface's source auth, whose credential header policies never see.
+    front_door_auth: Option<&'a crate::source_auth::SourceAuthConfig>,
+}
+
+/// Why the inbound policy gate refused a request. Each answers `403`.
+enum PolicyDenial {
+    /// A required verifiable presentation was missing or invalid.
+    VpRequired,
+    /// The appliance-wide policy denied the request, or failed to evaluate.
+    GlobalPolicy { errored: bool },
+    /// The surface's own policy denied the request, or failed to evaluate.
+    SurfacePolicy { errored: bool },
+}
+
+impl IntoResponse for PolicyDenial {
+    fn into_response(self) -> Response {
+        let policy_code = |errored: bool| {
+            if errored {
+                "policy_error"
+            } else {
+                "policy_denied"
+            }
+        };
+        let (message, code) = match self {
+            Self::VpRequired => ("Required verifiable presentation missing or invalid", "vp_required"),
+            Self::GlobalPolicy { errored } => ("Request denied by appliance-wide policy", policy_code(errored)),
+            Self::SurfacePolicy { errored } => ("Request denied by pipe policy", policy_code(errored)),
+        };
+        (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error": {
+                    "message": message,
+                    "type": "permission_error",
+                    "code": code
+                }
+            })),
+        )
+            .into_response()
+    }
 }
 
 /// The inbound policy gate every route of a surface that reaches its provider
@@ -1380,11 +1457,11 @@ struct InboundPolicyRequest<'a> {
 /// is missing. Then two layers apply, both deny-overrides and fail-closed: the
 /// appliance-wide (global) policy set for this surface type, enforced
 /// regardless of the surface's own config, and the surface's own policy.
-/// Either alone gates the request. `Err` carries the 403 to return.
+/// Either alone gates the request.
 async fn enforce_inbound_policy(
     policy_mgr: &crate::pipes::PipePolicyManager,
     request: InboundPolicyRequest<'_>,
-) -> Result<(), Response> {
+) -> Gate<PolicyDenial> {
     let InboundPolicyRequest {
         resolved_pipe,
         pipe_id,
@@ -1396,9 +1473,10 @@ async fn enforce_inbound_policy(
         caller_identity,
         resource,
         front_door_id,
+        front_door_auth,
     } = request;
     if !inbound_policy_applies(policy_mgr, resolved_pipe) {
-        return Ok(());
+        return Gate::Continue;
     }
     let surface_type = crate::pipes::pipe_policy_type(&resolved_pipe.pipe_type);
     let enforce_global = policy_mgr.has_global(surface_type);
@@ -1407,7 +1485,15 @@ async fn enforce_inbound_policy(
     let mut policy_input = crate::surface_context::PolicyInput::new(
         method,
         path,
-        crate::surface_context::filter_sensitive_headers(headers),
+        crate::surface_context::filter_sensitive_headers(
+            headers,
+            &[
+                resolved_pipe
+                    .source_auth
+                    .as_ref(),
+                front_door_auth,
+            ],
+        ),
         "inbound",
         None,
         None,
@@ -1438,17 +1524,7 @@ async fn enforce_inbound_policy(
                 Some("Required verifiable presentation missing or invalid".to_string()),
                 false,
             );
-            return Err((
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({
-                    "error": {
-                        "message": "Required verifiable presentation missing or invalid",
-                        "type": "permission_error",
-                        "code": "vp_required"
-                    }
-                })),
-            )
-                .into_response());
+            return Gate::Deny(PolicyDenial::VpRequired);
         }
     }
     let input_value = serde_json::to_value(&policy_input).unwrap_or_default();
@@ -1469,17 +1545,7 @@ async fn enforce_inbound_policy(
                     Some("Request denied by appliance-wide policy".to_string()),
                     false,
                 );
-                return Err((
-                    StatusCode::FORBIDDEN,
-                    Json(serde_json::json!({
-                        "error": {
-                            "message": "Request denied by appliance-wide policy",
-                            "type": "permission_error",
-                            "code": "policy_denied"
-                        }
-                    })),
-                )
-                    .into_response());
+                return Gate::Deny(PolicyDenial::GlobalPolicy { errored: false });
             }
             Err(e) => {
                 error!(pipe_id = %pipe_id, surface_type, reason = %e, "Appliance-wide policy evaluation errored - denying (fail-closed)");
@@ -1492,17 +1558,7 @@ async fn enforce_inbound_policy(
                     Some(e),
                     true,
                 );
-                return Err((
-                    StatusCode::FORBIDDEN,
-                    Json(serde_json::json!({
-                        "error": {
-                            "message": "Request denied by appliance-wide policy",
-                            "type": "permission_error",
-                            "code": "policy_error"
-                        }
-                    })),
-                )
-                    .into_response());
+                return Gate::Deny(PolicyDenial::GlobalPolicy { errored: true });
             }
         }
     }
@@ -1523,36 +1579,16 @@ async fn enforce_inbound_policy(
                     Some("Request denied by pipe policy".to_string()),
                     false,
                 );
-                return Err((
-                    StatusCode::FORBIDDEN,
-                    Json(serde_json::json!({
-                        "error": {
-                            "message": "Request denied by pipe policy",
-                            "type": "permission_error",
-                            "code": "policy_denied"
-                        }
-                    })),
-                )
-                    .into_response());
+                return Gate::Deny(PolicyDenial::SurfacePolicy { errored: false });
             }
             Err(e) => {
                 error!(pipe_id = %pipe_id, reason = %e, "Pipe OPA evaluation errored - denying (fail-closed)");
                 capture_pipe_policy_denial(resolved_pipe, payload, caller_identity, evidence, "policy", Some(e), true);
-                return Err((
-                    StatusCode::FORBIDDEN,
-                    Json(serde_json::json!({
-                        "error": {
-                            "message": "Request denied by pipe policy",
-                            "type": "permission_error",
-                            "code": "policy_error"
-                        }
-                    })),
-                )
-                    .into_response());
+                return Gate::Deny(PolicyDenial::SurfacePolicy { errored: true });
             }
         }
     }
-    Ok(())
+    Gate::Continue
 }
 
 /// The inbound gates a passthrough route (file upload, speech to text, the file
@@ -1568,7 +1604,7 @@ async fn enforce_passthrough_policy(
     path: &str,
     headers: &axum::http::HeaderMap,
     caller_identity: Option<&crate::source_auth::AuthenticatedIdentity>,
-) -> Result<(), Response> {
+) -> Gate<PolicyDenial> {
     crate::observability::request_context::update(|ctx| {
         ctx.usage.tenant_id = resolved_pipe
             .tenant_id
@@ -1576,7 +1612,7 @@ async fn enforce_passthrough_policy(
         ctx.set_identity(caller_identity);
     });
     let Some(policy_mgr) = &state.pipe_policy_manager else {
-        return Ok(());
+        return Gate::Continue;
     };
     let resource = crate::surface_context::ResourceContext {
         surface_type: Some(crate::pipes::pipe_policy_type(&resolved_pipe.pipe_type).to_string()),
@@ -1595,6 +1631,7 @@ async fn enforce_passthrough_policy(
             caller_identity,
             resource,
             front_door_id: None,
+            front_door_auth: None,
         },
     )
     .await
@@ -1916,8 +1953,8 @@ fn stage_stream_response(
 }
 
 /// Run one chat request inside its request context, so every record it
-/// produces carries the same trace id (continuing `X-Gateway-Trace-Id` when
-/// Agent Gateway forwarded the request) and the same caller attribution.
+/// produces carries the same trace id (continuing the trace its `traceparent`
+/// or `X-Gateway-Trace-Id` names) and the same caller attribution.
 async fn run_in_request_context(
     state: State<PipeHandlerState>,
     headers: axum::http::HeaderMap,
@@ -2119,6 +2156,13 @@ async fn handle_chat_completions_inner(
     // `crate::pipes::anthropic_passthrough`). A token count is such a request
     // too, so the Surface's accepted formats admit it as Anthropic Messages.
     let passthrough_endpoint = crate::pipes::anthropic_passthrough::endpoint_for(&_pipe, &path_suffix);
+    let forward_credential = matches!(
+        &_pipe.pipe_type,
+        crate::pipes::PipeType::IDECatalog { config } if config.forwards_caller_credential()
+    );
+    let forwarding_front_door_refusal = forward_credential
+        .then(|| crate::pipes::anthropic_passthrough::forwarding_front_door_reason(&_pipe))
+        .flatten();
     let ingress_skin = if passthrough_endpoint.is_some() {
         crate::pipes::ingress::IngressSchema::AnthropicMessages
     } else {
@@ -2128,8 +2172,12 @@ async fn handle_chat_completions_inner(
     // The client's dialect was negotiated from the path. Reject it (as if the
     // route did not exist for that format) unless the surface accepts it, then
     // normalize the body to the OpenAI-canonical form the rest of the pipeline
-    // expects. OpenAI Chat is the identity transform.
-    if !crate::pipes::ingress::is_ingress_accepted(&_pipe.accepted_ingress_schemas, ingress_skin) {
+    // expects. OpenAI Chat is the identity transform. An IDE Surface that
+    // forwards its callers' own Anthropic credential takes pass-through
+    // requests only: any other would be sent the member's stored key.
+    if !crate::pipes::ingress::is_ingress_accepted(&_pipe.accepted_ingress_schemas, ingress_skin)
+        || (forward_credential && passthrough_endpoint.is_none())
+    {
         warn!(
             pipe_id = %pipe_id,
             skin = ingress_skin.as_str(),
@@ -2253,7 +2301,7 @@ async fn handle_chat_completions_inner(
                 let mut policy_input = crate::surface_context::PolicyInput::new(
                     "POST",
                     path,
-                    crate::surface_context::filter_sensitive_headers(&headers),
+                    crate::surface_context::filter_sensitive_headers(&headers, &[_pipe.source_auth.as_ref()]),
                     "inbound",
                     None,
                     None,
@@ -2499,7 +2547,15 @@ async fn handle_chat_completions_inner(
             let mut policy_input = crate::surface_context::PolicyInput::new(
                 "POST",
                 path,
-                crate::surface_context::filter_sensitive_headers(&headers),
+                crate::surface_context::filter_sensitive_headers(
+                    &headers,
+                    &[
+                        _pipe.source_auth.as_ref(),
+                        member_pipe
+                            .source_auth
+                            .as_ref(),
+                    ],
+                ),
                 "inbound",
                 None,
                 None,
@@ -2774,18 +2830,22 @@ async fn handle_chat_completions_inner(
             .tenant_id
             .clone();
         ctx.set_identity(caller_identity.as_ref());
-        ctx.member_identifier = resolved_pipe
+        let member_caller = resolved_pipe
             .team_attribution
             .as_ref()
             .filter(|attr| attr.enabled)
             .and_then(|attr| {
-                crate::teams::caller_identity::extract_first_caller_identity(
+                crate::teams::caller_identity::extract_first_caller(
                     &attr.caller_identity_sources,
                     &headers,
                     caller_identity.as_ref(),
                     &payload,
                 )
             });
+        ctx.member_verified = member_caller
+            .as_ref()
+            .map(|caller| caller.verified);
+        ctx.member_identifier = member_caller.map(|caller| caller.identifier);
     });
 
     // ── Inbound OPA policy enforcement ───────────────────────────────────────
@@ -2833,7 +2893,7 @@ async fn handle_chat_completions_inner(
             image_formats: crate::pipes::image_input::image_formats_present(&payload),
             ..Default::default()
         };
-        if let Err(denied) = Box::pin(enforce_inbound_policy(
+        if let Gate::Deny(denial) = Box::pin(enforce_inbound_policy(
             policy_mgr,
             InboundPolicyRequest {
                 resolved_pipe: &resolved_pipe,
@@ -2848,11 +2908,14 @@ async fn handle_chat_completions_inner(
                 front_door_id: front_door_attribution
                     .as_ref()
                     .map(|(id, _)| id.as_str()),
+                front_door_auth: front_door_auth
+                    .as_ref()
+                    .and_then(|(auth, _)| auth.as_ref()),
             },
         ))
         .await
         {
-            return denied;
+            return denial.into_response();
         }
     }
 
@@ -2911,7 +2974,8 @@ async fn handle_chat_completions_inner(
     if let Some(team) = &team_ctx {
         crate::observability::request_context::update(|ctx| {
             ctx.usage
-                .set_team_context(team)
+                .set_team_context(team);
+            ctx.member_verified = Some(team.member_verified);
         });
         // From here every platform-key model call this request makes is
         // checked against the caller's budgets; owned-key calls always run.
@@ -3198,9 +3262,71 @@ async fn handle_chat_completions_inner(
             )
                 .into_response();
         }
+        let mut caller = caller;
+        // The caller's own Anthropic credential goes upstream in place of the
+        // stored key: only behind a front door that authenticates the caller
+        // on another header, only to the member's own upstream, which is the
+        // one offered a caller's credential (see `primary_upstream`), and only
+        // to an upstream that checks it. A front-door credential is never sent.
+        if forward_credential {
+            let front_door = front_door_auth
+                .as_ref()
+                .and_then(|(auth, tenant)| {
+                    auth.as_ref()
+                        .map(|auth| (auth, tenant.as_deref()))
+                });
+            let unsupported = forwarding_front_door_refusal
+                .or_else(|| {
+                    (!primary_upstream)
+                        .then_some("this request is routed to an upstream other than its LLM Surface's own")
+                })
+                .or_else(|| crate::pipes::anthropic_passthrough::forwarding_unsupported_reason(&resolved_pipe));
+            if let Some(reason) = unsupported {
+                warn!(pipe_id = %pipe_id, reason, "Anthropic pass-through cannot forward the caller's credential — returning 400");
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({
+                        "error": {
+                            "message": "This model cannot be served with your own credential",
+                            "type": "invalid_request_error",
+                            "code": "passthrough_not_supported"
+                        }
+                    })),
+                )
+                    .into_response();
+            }
+            let forwarded = forwarded_credential(
+                state
+                    .source_auth_middleware
+                    .as_deref(),
+                &headers,
+                front_door,
+            )
+            .await;
+            let Some(credential) = forwarded else {
+                debug!(pipe_id = %pipe_id, "Anthropic pass-through request carried no credential of the caller's own — returning 401");
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(serde_json::json!({
+                        "error": {
+                            "message": "This model is served with your own Anthropic credential: send it in x-api-key or Authorization",
+                            "type": "authentication_error",
+                            "code": "caller_credential_required"
+                        }
+                    })),
+                )
+                    .into_response();
+            };
+            caller.passthrough_credential = Some(credential);
+        }
         let call = crate::pipes::anthropic_passthrough::PassthroughCall {
             endpoint,
-            client_headers: crate::pipes::anthropic_passthrough::client_headers(&headers),
+            client_headers: crate::pipes::anthropic_passthrough::client_headers(
+                &headers,
+                front_door_auth
+                    .as_ref()
+                    .and_then(|(auth, _)| auth.as_ref()),
+            ),
         };
         return Box::pin(stream_chat_completion(
             &state,
@@ -3356,7 +3482,7 @@ async fn handle_chat_completions_inner(
                 .provider
                 .clone();
             let hit_model = hit.provenance.model.clone();
-            let hit_trace = uuid::Uuid::new_v4().to_string();
+            let hit_trace = crate::observability::request_context::trace_id_or_mint();
             let cache_req_bytes = serde_json::to_vec(&payload)
                 .map(|v| v.len() as u64)
                 .unwrap_or(0);
@@ -4026,13 +4152,14 @@ async fn handle_chat_completions_inner(
                 });
             }
 
-            // Trigger pipe.executed integration
+            // Trigger pipe.executed integration, off the request path.
             info!("[PIPE:{}] Checking if should trigger pipe.executed integration", pipe_id);
             if let Some(notification_store) = &state.notification_store {
                 info!("[PIPE:{}] notification_store is available", pipe_id);
                 info!("[PIPE:{}] pipe integrations count = {}", pipe_id, _pipe.integrations.len());
 
                 let execution = crate::integrations::pipe_integration_triggers::PipeExecution {
+                    stamp: crate::integrations::event_stamp::EventStamp::now(),
                     pipe_id: pipe_id.clone(),
                     pipe_name: _pipe.name.clone(),
                     input_tokens: metrics.input_tokens,
@@ -4043,6 +4170,7 @@ async fn handle_chat_completions_inner(
                     provider: metrics.provider.clone(),
                     model: metrics.model.clone(),
                     trace_id: metrics.trace_id.clone(),
+                    span: crate::observability::request_context::RequestSpan::current(),
                     success: true,
                     error_message: None,
                     currency: crate::integrations::pipe_integration_triggers::usd_currency(),
@@ -4056,9 +4184,11 @@ async fn handle_chat_completions_inner(
                         .then(|| serde_json::to_string(&response_value).unwrap_or_default()),
                 };
 
-                info!("[PIPE:{}] Calling trigger_pipe_executed", pipe_id);
-                crate::integrations::trigger_pipe_executed(notification_store, &_pipe.integrations, &execution).await;
-                info!("[PIPE:{}] trigger_pipe_executed returned", pipe_id);
+                crate::integrations::spawn_pipe_executed(
+                    notification_store.clone(),
+                    _pipe.integrations.clone(),
+                    execution,
+                );
             } else {
                 info!("[PIPE:{}] notification_store is None - integrations will not fire", pipe_id);
             }
@@ -4347,13 +4477,10 @@ async fn handle_chat_completions_inner(
                 .notification_store
                 .clone()
             {
-                let integrations = _pipe.integrations.clone();
                 let event = crate::integrations::PipeErrorEvent::new(&_pipe, body.clone())
                     .at_stage(gov_block_stage)
                     .with_categories(&block_categories);
-                tokio::spawn(async move {
-                    crate::integrations::trigger_pipe_error(&notification_store, &integrations, &event).await;
-                });
+                crate::integrations::spawn_pipe_error(notification_store, _pipe.integrations.clone(), event);
             }
 
             let code = StatusCode::from_u16(status_code).unwrap_or(StatusCode::FORBIDDEN);
@@ -4958,13 +5085,10 @@ async fn stream_chat_completion(
                 .notification_store
                 .clone()
             {
-                let integrations = pipe.integrations.clone();
                 let event = crate::integrations::PipeErrorEvent::new(pipe, body.clone())
                     .at_stage(gov_block_stage)
                     .with_categories(&block_categories);
-                tokio::spawn(async move {
-                    crate::integrations::trigger_pipe_error(&notification_store, &integrations, &event).await;
-                });
+                crate::integrations::spawn_pipe_error(notification_store, pipe.integrations.clone(), event);
             }
 
             // Record the streaming-path rejection into the usage time-series,
@@ -5231,8 +5355,7 @@ async fn stream_chat_completion(
         .clone();
     // Header values known at request time (token/cost totals aren't known until
     // the stream ends, so streaming responses omit those).
-    let stream_trace_id =
-        crate::observability::request_context::trace_id().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let stream_trace_id = crate::observability::request_context::trace_id_or_mint();
     let header_provider = upstream.provider.clone();
     let header_model = upstream.model.clone();
     let global_metrics = state
@@ -5469,6 +5592,7 @@ async fn stream_chat_completion(
         let stream_success = outcome.completed || outcome.answer_complete;
         if let Some(store) = stream_notification_store.clone() {
             let execution = crate::integrations::pipe_integration_triggers::PipeExecution {
+                stamp: crate::integrations::event_stamp::EventStamp::now(),
                 pipe_id: pipe_id_owned.clone(),
                 pipe_name: pipe_name_owned.clone(),
                 input_tokens,
@@ -5479,6 +5603,7 @@ async fn stream_chat_completion(
                 provider: provider.clone(),
                 model: model.clone(),
                 trace_id: exec_trace_id.clone(),
+                span: crate::observability::request_context::RequestSpan::current(),
                 success: stream_success,
                 error_message: (!stream_success).then(|| "stream aborted before completion".to_string()),
                 currency: crate::integrations::pipe_integration_triggers::usd_currency(),
@@ -5489,10 +5614,7 @@ async fn stream_chat_completion(
                 request_content: None,
                 response_content: None,
             };
-            let integrations = stream_integrations.clone();
-            tokio::spawn(async move {
-                crate::integrations::trigger_pipe_executed(&store, &integrations, &execution).await;
-            });
+            crate::integrations::spawn_pipe_executed(store, stream_integrations.clone(), execution);
         }
 
         // Usage alerts (cost / token thresholds, error rate, cost spike) on the
@@ -5849,10 +5971,10 @@ async fn proxy_api_get(
         }
     }
 
-    if let Err(denied) =
+    if let Gate::Deny(denial) =
         enforce_passthrough_policy(state, &resolved, &pipe_id, "GET", path, headers, caller_identity.as_ref()).await
     {
-        return denied;
+        return denial.into_response();
     }
 
     // ── Team access gate ──
@@ -6027,10 +6149,10 @@ async fn proxy_file_upload(
         }
     }
 
-    if let Err(denied) =
+    if let Gate::Deny(denial) =
         enforce_passthrough_policy(state, &resolved, &pipe_id, "POST", path, headers, caller_identity.as_ref()).await
     {
-        return denied;
+        return denial.into_response();
     }
 
     // ── Team access gate ──
@@ -6607,7 +6729,7 @@ async fn serve_ide_models(
         let mut policy_input = crate::surface_context::PolicyInput::new(
             "GET",
             "/v1/models",
-            crate::surface_context::filter_sensitive_headers(headers),
+            crate::surface_context::filter_sensitive_headers(headers, &[ide_pipe.source_auth.as_ref()]),
             "inbound",
             None,
             None,
@@ -6671,7 +6793,10 @@ async fn serve_ide_models(
             let mut policy_input = crate::surface_context::PolicyInput::new(
                 "GET",
                 "/v1/models",
-                crate::surface_context::filter_sensitive_headers(headers),
+                crate::surface_context::filter_sensitive_headers(
+                    headers,
+                    &[ide_pipe.source_auth.as_ref(), resolved.source_auth.as_ref()],
+                ),
                 "inbound",
                 None,
                 None,
@@ -7454,6 +7579,7 @@ mod response_cache_scope_tests {
             authorization: authorization.map(str::to_string),
             upstream_authorization: upstream_authorization.map(str::to_string),
             provider_key: None,
+            passthrough_credential: None,
         }
     }
 
@@ -7848,6 +7974,7 @@ mod billing_header_tests {
                 authorization: Some("Bearer eyJ.secret".to_string()),
                 upstream_authorization: None,
                 provider_key: Some("sk-secret".to_string()),
+                passthrough_credential: Some(("x-api-key".to_string(), "sk-ant-secret".to_string())),
             };
             let printed = format!("{credentials:?}");
             assert!(!printed.contains("secret"), "{printed}");
@@ -8133,5 +8260,54 @@ mod passthrough_relay_tests {
         assert_eq!(body["type"], "error");
         assert_eq!(body["error"]["type"], "api_error");
         assert!(verbatim);
+    }
+}
+
+#[cfg(test)]
+mod forwarded_credential_tests {
+    use axum::http::{HeaderMap, HeaderValue};
+
+    use super::forwarded_credential;
+
+    fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in pairs {
+            headers.insert(*name, HeaderValue::from_static(value));
+        }
+        headers
+    }
+
+    #[tokio::test]
+    async fn the_callers_own_credential_is_forwarded_but_never_a_front_door_credential() {
+        let front_door: crate::source_auth::SourceAuthConfig = serde_json::from_value(serde_json::json!({
+            "type": "api_key",
+            "extraction": { "source": "http_header", "field": "X-Agent-Stream-Key" },
+            "secret_id": "caller-keys"
+        }))
+        .expect("a source auth config");
+        let front_door = Some((&front_door, None));
+
+        let own = headers(&[("x-agent-stream-key", "developer-key"), ("x-api-key", "sk-ant-own")]);
+        assert_eq!(
+            forwarded_credential(None, &own, front_door).await,
+            Some(("x-api-key".to_string(), "sk-ant-own".to_string()))
+        );
+        let sign_in = headers(&[("x-agent-stream-key", "developer-key"), ("authorization", "Bearer sign-in")]);
+        assert_eq!(
+            forwarded_credential(None, &sign_in, front_door).await,
+            Some(("authorization".to_string(), "Bearer sign-in".to_string()))
+        );
+
+        for reused in [
+            headers(&[("x-agent-stream-key", "developer-key"), ("x-api-key", "developer-key")]),
+            headers(&[("x-agent-stream-key", "developer-key"), ("authorization", "Bearer developer-key")]),
+        ] {
+            assert_eq!(forwarded_credential(None, &reused, front_door).await, None, "{reused:?}");
+        }
+        assert_eq!(
+            forwarded_credential(None, &headers(&[("x-agent-stream-key", "developer-key")]), front_door).await,
+            None,
+            "no credential of the caller's own"
+        );
     }
 }

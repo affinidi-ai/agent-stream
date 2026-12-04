@@ -21,6 +21,19 @@ pub enum CallerIdentityKind {
     Mtls,
 }
 
+impl CallerIdentityKind {
+    /// The authentication method an authenticated principal of this kind
+    /// used; `None` for a member.
+    pub fn auth_method(self) -> Option<&'static str> {
+        match self {
+            Self::Subject => Some("jwt_bearer"),
+            Self::ApiKey => Some("api_key"),
+            Self::Mtls => Some("mtls"),
+            Self::Member => None,
+        }
+    }
+}
+
 /// A caller's canonical key: the value its record hash is computed over, and
 /// what kind of identifier that value is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +71,19 @@ impl CallerKey {
             .map(Self::member)
             .or_else(|| identity.cloned())
     }
+}
+
+/// The caller a record or event names: the peppered hash of its canonical
+/// key, what kind of key that is, and whether a verified source named it.
+/// Never the raw identifier. Every field is absent when no caller is known.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallerIdentity {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_identity_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_identity_kind: Option<CallerIdentityKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_identity_verified: Option<bool>,
 }
 
 /// The member, teams and tenant a usage record is attributed to.

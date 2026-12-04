@@ -132,19 +132,13 @@ impl IntegrationPublisher for SlackPublisher {
             .json(&payload)
             .send()
             .await
-            .map_err(reqwest::Error::without_url)
-            .context("Failed to send Slack webhook")?;
+            .map_err(|e| super::unanswered(e, "Failed to send Slack webhook"))?;
 
         if response.status().is_success() {
             info!("Slack notification sent successfully via integration: {}", integration.name);
             Ok(())
         } else {
-            let status = response.status();
-            let body = response
-                .text()
-                .await
-                .unwrap_or_default();
-            Err(super::refused_by_destination("Slack webhook", status, &body))
+            Err(super::refusal("Slack webhook", response).await)
         }
     }
 
@@ -218,12 +212,7 @@ impl IntegrationPublisher for SlackPublisher {
         if response.status().is_success() {
             Ok("Test Slack message sent successfully".to_string())
         } else {
-            let status = response.status();
-            let body = response
-                .text()
-                .await
-                .unwrap_or_default();
-            Err(super::refused_by_destination("Slack webhook test", status, &body))
+            Err(super::refusal("Slack webhook test", response).await)
         }
     }
 }

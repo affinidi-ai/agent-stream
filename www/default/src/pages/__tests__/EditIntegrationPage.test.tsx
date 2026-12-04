@@ -156,7 +156,6 @@ describe('EditIntegrationPage governance audit', () => {
   it('moves a webhook stored with the untouched sample into the audit template', async () => {
     /* eslint-disable no-template-curly-in-string */
     const storedSample = {
-      timestamp: '${TIMESTAMP}',
       event_type: '${EVENT_TYPE}',
       appliance_id: '${APPLIANCE_ID}',
     };
@@ -311,6 +310,44 @@ describe('EditIntegrationPage saved credentials', () => {
     });
 
     expect(screen.getByTestId('webhook-url-legacy-hint')).not.toBe(hint);
+  });
+
+  describe('Kafka security settings', () => {
+    const KAFKA_SCRAM = {
+      ...STREAM_INTEGRATION,
+      configuration: {
+        ...STREAM_INTEGRATION.configuration,
+        security_protocol: 'sasl_ssl',
+        sasl_mechanism: 'SCRAM-SHA-512',
+        sasl_username: 'svc',
+        sasl_password_secret_id: 'api-token',
+      },
+    };
+
+    it('keeps the saved protocol and mechanism and sends the password only by reference', async () => {
+      renderWithSecrets(KAFKA_SCRAM);
+
+      expect(await screen.findByTestId('stream-kafka-security-protocol')).toHaveValue('sasl_ssl');
+      expect(screen.getByTestId('stream-kafka-sasl-mechanism')).toHaveValue('SCRAM-SHA-512');
+      const configuration = await savedConfiguration();
+      expect(configuration).toMatchObject(KAFKA_SCRAM.configuration);
+      expectNoCredentialAndReference(configuration);
+    });
+
+    it('refuses to drop a SASL password loaded as a reference', async () => {
+      renderWithSecrets(KAFKA_SCRAM);
+
+      await waitFor(() =>
+        expect(screen.getByTestId('stream-sasl-password-secret')).toHaveValue('api-token')
+      );
+      fireEvent.change(screen.getByTestId('stream-sasl-password-secret'), {
+        target: { value: '' },
+      });
+      fireEvent.submit(screen.getByTestId('integration-form'));
+
+      expect(await screen.findByText('Choose a secret for the SASL password')).toBeInTheDocument();
+      expect(mockPut).not.toHaveBeenCalled();
+    });
   });
 
   describe('required URL secrets and loaded references', () => {

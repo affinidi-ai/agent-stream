@@ -2,14 +2,19 @@
 //! integration and the Redis, Kafka or Pulsar host of a stream. A destination
 //! is checked against the strict outbound policy ([`resolve_public_host`])
 //! when an integration is saved with a new or changed destination ([`check`]),
-//! and again by the sender on every test and delivery, which dials only what
-//! was checked. Loopback, private, link-local and cloud metadata addresses are
+//! and again by the sender on every test and delivery. SMTP, Redis and Pulsar
+//! dial only what was checked. Kafka is handed the checked `brokers` list, but
+//! librdkafka resolves each name again when it connects and also connects to
+//! the brokers the cluster advertises, and neither connection is checked (an
+//! accepted risk). Loopback, private, link-local and cloud metadata addresses are
 //! refused, and so is anything that is not a TCP host and port. A saved
 //! destination that no longer passes, because its name now resolves elsewhere,
 //! its secret changed or it was saved before these checks, is refused when it
-//! delivers.
+//! delivers. A Kafka broker the deployment operator lists by its exact host and
+//! port may be on a private or loopback address, never a cloud metadata one.
 
 use std::net::SocketAddr;
+use std::sync::LazyLock;
 
 use serde_json::Value;
 
@@ -17,7 +22,7 @@ use redis::{ConnectionAddr, ConnectionInfo, IntoConnectionInfo};
 use tracing::warn;
 use url::{Host, Url};
 
-use crate::url_validation::{parse_host, resolve_public_host};
+use crate::url_validation::{parse_host, resolve_host_except_cloud_metadata, resolve_public_host};
 
 const KAFKA_DEFAULT_PORT: u16 = 9092;
 /// The most brokers a `brokers` list may name; each one is resolved in turn.
@@ -70,8 +75,49 @@ pub async fn redis(redis_url: &str) -> Result<ConnectionInfo, DestinationError> 
 /// Check every broker of a Kafka `bootstrap.servers` list
 /// (`[PROTOCOL://]host[:port]`, comma separated, IPv6 in brackets, port 9092 by
 /// default) and return the list rebuilt from the checked hosts, so the client
-/// resolves exactly the names that were checked.
+/// resolves exactly the names that were checked. A broker the deployment
+/// operator lists in [`KAFKA_PRIVATE_BROKER_ALLOWLIST`] by its exact host and
+/// port may be on a private or loopback address; cloud metadata is refused
+/// for every broker.
 pub async fn kafka_brokers(brokers: &str) -> Result<String, DestinationError> {
+    kafka_brokers_allowing(brokers, &LISTED_PRIVATE_BROKERS).await
+}
+
+/// The environment variable naming the Kafka brokers, as exact `host:port`
+/// entries separated by commas, that may be on a private address.
+pub const KAFKA_PRIVATE_BROKER_ALLOWLIST: &str = "AS_KAFKA_PRIVATE_BROKER_ALLOWLIST";
+
+static LISTED_PRIVATE_BROKERS: LazyLock<Vec<(Host<String>, u16)>> = LazyLock::new(|| {
+    listed_private_brokers(&crate::env_compat::var(KAFKA_PRIVATE_BROKER_ALLOWLIST).unwrap_or_default())
+});
+
+/// The exact `host:port` entries of `raw`. An entry without a port, with a
+/// scheme or that does not parse is ignored with a warning, so it allows
+/// nothing.
+fn listed_private_brokers(raw: &str) -> Vec<(Host<String>, u16)> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .filter_map(|entry| {
+            let listed = split_host_port(entry, 0)
+                .filter(|(_, port)| *port != 0)
+                .and_then(|(host, port)| {
+                    parse_host(host)
+                        .ok()
+                        .map(|host| (host, port))
+                });
+            if listed.is_none() {
+                warn!(entry, "Ignored a {KAFKA_PRIVATE_BROKER_ALLOWLIST} entry that is not an exact host:port");
+            }
+            listed
+        })
+        .collect()
+}
+
+async fn kafka_brokers_allowing(
+    brokers: &str,
+    listed: &[(Host<String>, u16)],
+) -> Result<String, DestinationError> {
     let invalid = || {
         DestinationError::Invalid(format!(
             "brokers must be a comma-separated list of at most {KAFKA_MAX_BROKERS} host:port entries"
@@ -101,7 +147,11 @@ pub async fn kafka_brokers(brokers: &str) -> Result<String, DestinationError> {
         };
         let (host, port) = split_host_port(address, KAFKA_DEFAULT_PORT).ok_or_else(invalid)?;
         let parsed = host_of("brokers", host)?;
-        first_public_address("brokers", &parsed, port).await?;
+        if listed.contains(&(parsed.clone(), port)) {
+            listed_address("brokers", &parsed, port).await?;
+        } else {
+            first_public_address("brokers", &parsed, port).await?;
+        }
         checked.push(match protocol {
             Some(protocol) => format!("{protocol}://{parsed}:{port}"),
             None => format!("{parsed}:{port}"),
@@ -239,6 +289,22 @@ async fn first_public_address(
         .first()
         .copied()
         .ok_or(DestinationError::NotPublic)
+}
+
+/// The addresses of a destination the deployment operator listed: any but cloud
+/// metadata.
+async fn listed_address(
+    setting: &str,
+    host: &Host<String>,
+    port: u16,
+) -> Result<(), DestinationError> {
+    resolve_host_except_cloud_metadata(host, port)
+        .await
+        .map(drop)
+        .map_err(|reason| {
+            warn!(setting, %host, port, %reason, "Refused a listed integration destination");
+            DestinationError::NotPublic
+        })
 }
 
 /// Split `host[:port]` or `[ipv6][:port]`, defaulting the port. A zero or
@@ -383,6 +449,75 @@ mod tests {
             "localhost",
         ] {
             assert_not_public(kafka_brokers(brokers).await, brokers);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_listed_kafka_broker_on_a_private_address_is_accepted() {
+        let allowlist = listed_private_brokers("10.0.0.5:9092,[::1]:9093,127.0.0.1:9094");
+        for (brokers, expected) in [
+            ("10.0.0.5:9092", "10.0.0.5:9092"),
+            ("10.0.0.5", "10.0.0.5:9092"),
+            ("SASL_SSL://[::1]:9093", "SASL_SSL://[::1]:9093"),
+            ("93.184.216.34,127.0.0.1:9094", "93.184.216.34:9092,127.0.0.1:9094"),
+        ] {
+            match kafka_brokers_allowing(brokers, &allowlist).await {
+                Ok(rebuilt) => assert_eq!(rebuilt, expected),
+                other => panic!("{brokers}: expected the list, got {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_listed_host_on_another_port_is_refused() {
+        let allowlist = listed_private_brokers("10.0.0.5:9092");
+        for brokers in ["10.0.0.5:9093", "10.0.0.6:9092", "10.0.0.5:9092,127.0.0.1:9092"] {
+            assert_not_public(kafka_brokers_allowing(brokers, &allowlist).await, brokers);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cloud_metadata_broker_is_refused_even_when_listed() {
+        let allowlist =
+            listed_private_brokers("169.254.169.254:9092,[fd00:ec2::254]:9092,metadata.google.internal:9092");
+        for brokers in ["169.254.169.254:9092", "[fd00:ec2::254]:9092", "metadata.google.internal:9092"] {
+            assert_not_public(kafka_brokers_allowing(brokers, &allowlist).await, brokers);
+        }
+    }
+
+    #[test]
+    fn the_private_broker_allowlist_keeps_exact_host_and_port_entries() {
+        assert_eq!(
+            listed_private_brokers(" 10.0.0.5:9092 , Kafka.Local:9093,[::1]:9094,,"),
+            vec![
+                (Host::Ipv4([10, 0, 0, 5].into()), 9092),
+                (Host::Domain("kafka.local".to_string()), 9093),
+                (Host::Ipv6(std::net::Ipv6Addr::LOCALHOST), 9094),
+            ]
+        );
+        for ignored in ["", "10.0.0.5", "10.0.0.5:0", "10.0.0.5:kafka", "PLAINTEXT://10.0.0.5:9092", "ho%73t:9092"] {
+            assert_eq!(listed_private_brokers(ignored), vec![], "{ignored}");
+        }
+    }
+
+    #[test]
+    fn webhook_slack_and_langfuse_publishers_refuse_an_internal_address() {
+        use crate::integrations::publishers::INTEGRATION_REGISTRY;
+
+        for (integration_type, configuration) in [
+            ("webhook", json!({ "url": "http://10.0.0.1/hook" })),
+            ("slack", json!({ "webhook_url": "http://127.0.0.1/hook" })),
+            ("langfuse", json!({ "public_key": "pk", "secret_key": "sk", "host": "http://169.254.169.254" })),
+        ] {
+            let publisher = INTEGRATION_REGISTRY
+                .get(integration_type)
+                .unwrap_or_else(|| panic!("{integration_type} is not registered"));
+            assert!(
+                publisher
+                    .validate_config(&configuration)
+                    .is_err(),
+                "{integration_type} {configuration}"
+            );
         }
     }
 

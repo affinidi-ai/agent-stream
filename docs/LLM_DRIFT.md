@@ -281,8 +281,9 @@ flowchart LR
 A periodic evaluator ([`src/drift/evaluator.rs`](../src/drift/evaluator.rs)) re-judges
 every drift-monitored Surface every five minutes over the trailing hour.
 
-- On entering `drift`, `drift.detected` fires. Its `new_state` carries `surface_id`,
-  `surface_name`, `status`, `window_seconds`, the headline `dimension`, `baseline`,
+- On entering `drift`, `drift.detected` fires. Its `new_state` carries `event_id`,
+  `occurred_at` (see [`INTEGRATIONS.md`](INTEGRATIONS.md#event-id-and-occurrence-time)),
+  `surface_id`, `surface_name`, `status`, `window_seconds`, the headline `dimension`, `baseline`,
   `current`, and `delta`, and `dimensions`: every evaluated dimension with `id`,
   `label`, `unit`, `status`, `baseline`, `current`, and `delta` (an unmeasured value
   is `null`, never `0`).

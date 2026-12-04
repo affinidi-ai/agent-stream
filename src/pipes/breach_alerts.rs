@@ -311,6 +311,7 @@ pub fn spawn_breach_checks(
         };
         for breach in breaches {
             let event = UsageAlertEvent {
+                stamp: crate::integrations::event_stamp::EventStamp::now(),
                 currency: crate::integrations::pipe_integration_triggers::usd_currency(),
                 pipe_id: pipe_id.clone(),
                 pipe_name: pipe_name.clone(),
