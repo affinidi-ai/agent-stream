@@ -9,6 +9,7 @@ export interface UseAuditLog {
   filteredEntries: AuditEntry[];
   total: number;
   categoryCounts: Record<string, number>;
+  unreadableRows: number;
   page: number;
   totalPages: number;
   category: string;
@@ -46,6 +47,7 @@ export function useAuditLog(): UseAuditLog {
   const [entries, setEntries] = useState<AuditEntry[]>([]);
   const [total, setTotal] = useState(0);
   const [categoryCounts, setCategoryCounts] = useState<Record<string, number>>({});
+  const [unreadableRows, setUnreadableRows] = useState(0);
   const [page, setPage] = useState(1);
   const [category, setCategory] = useState('');
   const [search, setSearch] = useState('');
@@ -81,12 +83,14 @@ export function useAuditLog(): UseAuditLog {
         setEntries(data.events ?? []);
         setTotal(data.total ?? 0);
         setCategoryCounts(data.category_counts ?? {});
+        setUnreadableRows(data.unreadable_rows ?? 0);
       } catch (error) {
         const msg = error instanceof Error ? error.message : 'Failed to load audit entries';
         showToast('error', msg);
         setEntries([]);
         setTotal(0);
         setCategoryCounts({});
+        setUnreadableRows(0);
       } finally {
         setIsLoading(false);
       }
@@ -164,6 +168,7 @@ export function useAuditLog(): UseAuditLog {
     filteredEntries,
     total,
     categoryCounts,
+    unreadableRows,
     page,
     totalPages,
     category,

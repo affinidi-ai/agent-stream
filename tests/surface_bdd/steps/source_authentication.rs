@@ -19,6 +19,9 @@ async fn secret_contains_caller_api_key(
         "expected caller API key secret creation to succeed, got {}: {}",
         response.status, response.text
     );
+    world
+        .caller_api_keys
+        .insert(secret_id, api_key);
 }
 
 #[given(expr = "LLM Surface {string} requires {string} source authentication using secret {string}")]

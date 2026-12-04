@@ -293,12 +293,7 @@ impl reqwest::dns::Resolve for ServiceEndpointDnsResolver {
         &self,
         name: reqwest::dns::Name,
     ) -> reqwest::dns::Resolving {
-        let host = name.as_str().to_string();
-        Box::pin(async move {
-            let addresses = lookup_addresses(&host).await?;
-            validate_service_endpoint_addresses(&host, &addresses).map_err(resolve_error)?;
-            Ok(Box::new(addresses.into_iter()) as reqwest::dns::Addrs)
-        })
+        Box::pin(resolve_checked(name.as_str().to_string(), validate_service_endpoint_addresses))
     }
 }
 
@@ -331,13 +326,54 @@ impl reqwest::dns::Resolve for ForwardingDnsResolver {
         &self,
         name: reqwest::dns::Name,
     ) -> reqwest::dns::Resolving {
-        let host = name.as_str().to_string();
-        Box::pin(async move {
-            let addresses = lookup_addresses(&host).await?;
-            validate_forwarding_dns_addresses(&addresses).map_err(resolve_error)?;
-            Ok(Box::new(addresses.into_iter()) as reqwest::dns::Addrs)
-        })
+        Box::pin(resolve_checked(name.as_str().to_string(), |_, addresses| {
+            validate_forwarding_dns_addresses(addresses)
+        }))
     }
+}
+
+/// A resolver's refusal of the addresses a host resolved to. Nothing was
+/// dialled, and the same policy refuses the destination on every attempt.
+#[derive(Debug)]
+pub struct RefusedAddress(String);
+
+impl std::fmt::Display for RefusedAddress {
+    fn fmt(
+        &self,
+        f: &mut std::fmt::Formatter<'_>,
+    ) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for RefusedAddress {}
+
+/// Whether `error`'s chain holds a [`RefusedAddress`].
+pub fn is_refused_address(error: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(error), |cause| cause.source()).any(|cause| cause.is::<RefusedAddress>())
+}
+
+/// The addresses `host` resolves to when `check` accepts them. A lookup that
+/// fails or answers nothing is a resolution error; addresses `check` refuses
+/// are a [`RefusedAddress`]. The one body of every resolver here.
+async fn resolve_checked(
+    host: String,
+    check: impl FnOnce(&str, &[std::net::SocketAddr]) -> Result<(), String>,
+) -> Result<reqwest::dns::Addrs, Box<dyn std::error::Error + Send + Sync>> {
+    let addresses = lookup_addresses(&host).await?;
+    checked_addresses(&host, addresses, check)
+}
+
+fn checked_addresses(
+    host: &str,
+    addresses: Vec<std::net::SocketAddr>,
+    check: impl FnOnce(&str, &[std::net::SocketAddr]) -> Result<(), String>,
+) -> Result<reqwest::dns::Addrs, Box<dyn std::error::Error + Send + Sync>> {
+    if addresses.is_empty() {
+        return Err(resolve_error(format!("DNS resolution returned no addresses for {host}")));
+    }
+    check(host, &addresses).map_err(RefusedAddress)?;
+    Ok(Box::new(addresses.into_iter()))
 }
 
 fn resolve_error(message: String) -> Box<dyn std::error::Error + Send + Sync> {
@@ -381,23 +417,18 @@ impl reqwest::dns::Resolve for WebhookDnsResolver {
         &self,
         name: reqwest::dns::Name,
     ) -> reqwest::dns::Resolving {
-        let host = name.as_str().to_string();
-        Box::pin(async move {
-            let addresses = lookup_addresses(&host).await?;
-            if addresses.is_empty() {
-                return Err(resolve_error(format!("DNS resolution returned no addresses for {host}")));
-            }
-            if let Some(blocked) = addresses
+        Box::pin(resolve_checked(name.as_str().to_string(), |host, addresses| {
+            match addresses
                 .iter()
                 .find(|address| is_blocked_resolved_webhook_ip(address.ip()))
             {
-                return Err(resolve_error(format!(
+                Some(blocked) => Err(format!(
                     "DNS resolution for {host} returned blocked private, link-local, loopback, unspecified, or metadata address {}",
                     blocked.ip()
-                )));
+                )),
+                None => Ok(()),
             }
-            Ok(Box::new(addresses.into_iter()) as reqwest::dns::Addrs)
-        })
+        }))
     }
 }
 
@@ -640,6 +671,20 @@ fn allowlist_from_env(var: impl Fn(&str) -> Option<String>) -> Option<String> {
 #[cfg(not(debug_assertions))]
 fn allowlist_from_env(_var: impl Fn(&str) -> Option<String>) -> Option<String> {
     None
+}
+
+/// Whether BDD test mode lists `raw` exactly. Always `false` in release
+/// builds; a cloud metadata endpoint is never listed.
+pub(crate) fn bdd_allowlist_lists(raw: &str) -> bool {
+    let Some(allowlist) = bdd_service_endpoint_allowlist() else {
+        return false;
+    };
+    let (Ok(candidate), Ok(allowed)) =
+        (validate_resolved_cloud_metadata_url_blocking(raw), parse_service_endpoint_allowlist_blocking(&allowlist))
+    else {
+        return false;
+    };
+    allowed.contains(&candidate)
 }
 
 fn parse_service_endpoint_allowlist_blocking(raw: &str) -> Result<Vec<Url>, String> {
@@ -1001,6 +1046,31 @@ pub async fn resolve_public_host(
     host: &Host<String>,
     port: u16,
 ) -> Result<Vec<std::net::SocketAddr>, String> {
+    let addresses = resolve_host(host, port).await?;
+    if is_allowlisted_service_endpoint(host, port) {
+        refuse_blocked_address(host, addresses, is_cloud_metadata_ip)
+    } else {
+        refuse_blocked_address(host, addresses, is_blocked_resolved_webhook_ip)
+    }
+}
+
+/// Resolve `host` and return every address it resolved to, refusing only cloud
+/// metadata names and addresses: for a destination the deployment operator
+/// listed by its exact host and port, which may be loopback or private.
+pub async fn resolve_host_except_cloud_metadata(
+    host: &Host<String>,
+    port: u16,
+) -> Result<Vec<std::net::SocketAddr>, String> {
+    let addresses = resolve_host(host, port).await?;
+    refuse_blocked_address(host, addresses, is_cloud_metadata_ip)
+}
+
+/// Every address `host` resolves to; a cloud metadata name and a host that does
+/// not resolve are refused.
+async fn resolve_host(
+    host: &Host<String>,
+    port: u16,
+) -> Result<Vec<std::net::SocketAddr>, String> {
     let addresses: Vec<std::net::SocketAddr> = match host {
         Host::Ipv4(ip) => vec![std::net::SocketAddr::new((*ip).into(), port)],
         Host::Ipv6(ip) => vec![std::net::SocketAddr::new((*ip).into(), port)],
@@ -1017,20 +1087,21 @@ pub async fn resolve_public_host(
     if addresses.is_empty() {
         return Err(format!("DNS resolution for '{host}' returned no addresses"));
     }
-    let allowlisted = is_allowlisted_service_endpoint(host, port);
-    if let Some(blocked) = addresses
-        .iter()
-        .find(|address| {
-            if allowlisted {
-                is_cloud_metadata_ip(address.ip())
-            } else {
-                is_blocked_resolved_webhook_ip(address.ip())
-            }
-        })
-    {
-        return Err(format!("host '{host}' resolves to blocked address '{}'", blocked.ip()));
-    }
     Ok(addresses)
+}
+
+fn refuse_blocked_address(
+    host: &Host<String>,
+    addresses: Vec<std::net::SocketAddr>,
+    blocked: impl Fn(std::net::IpAddr) -> bool,
+) -> Result<Vec<std::net::SocketAddr>, String> {
+    match addresses
+        .iter()
+        .find(|address| blocked(address.ip()))
+    {
+        Some(refused) => Err(format!("host '{host}' resolves to blocked address '{}'", refused.ip())),
+        None => Ok(addresses),
+    }
 }
 
 /// Whether `host` and `port` match an entry of the test-mode service endpoint
@@ -1363,6 +1434,33 @@ mod tests {
             .is_err()
         );
         assert!(validate_forwarding_dns_addresses(&[]).is_err());
+    }
+
+    #[tokio::test]
+    async fn every_resolver_marks_a_refused_address_and_nothing_else() {
+        use reqwest::dns::Resolve;
+        use std::str::FromStr;
+
+        let _dns = test_dns::answer("refused.test", &[std::net::IpAddr::from([169, 254, 169, 254])]);
+        let resolvers: [(&str, &dyn Resolve); 3] = [
+            ("webhook", &WebhookDnsResolver),
+            ("service endpoint", &ServiceEndpointDnsResolver),
+            ("forwarding", &ForwardingDnsResolver),
+        ];
+        for (name, resolver) in resolvers {
+            let Err(refused) = resolver
+                .resolve(reqwest::dns::Name::from_str("refused.test").unwrap())
+                .await
+            else {
+                panic!("the {name} resolver accepted a metadata address");
+            };
+            assert!(is_refused_address(refused.as_ref()), "{name}: {refused}");
+        }
+
+        let Err(empty) = checked_addresses("empty.test", Vec::new(), |_, _| Ok(())) else {
+            panic!("an empty answer was accepted");
+        };
+        assert!(!is_refused_address(empty.as_ref()), "{empty}");
     }
 
     #[tokio::test]

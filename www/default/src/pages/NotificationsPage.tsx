@@ -1,9 +1,15 @@
 import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { apiClient } from '../api';
 import { formatDateTime } from '../utils/stringUtils';
 import { DeleteButton } from '../components/shared/DeleteButton';
 import { type DeleteOutcome, rejectSuccessMessage } from '../utils/userDelete';
 import { usePermissions } from '../context/PermissionsContext';
+import {
+  isDashboardPath,
+  isModelLifecycleNotification,
+  lifecycleNoticeLink,
+} from '../utils/modelLifecycle';
 
 interface Notification {
   id: string;
@@ -14,6 +20,13 @@ interface Notification {
     username?: string;
     user_id?: string;
     action?: string;
+    version?: string;
+    publication_sequence?: number;
+    published_at?: string;
+    pipe_id?: string;
+    model?: string;
+    config_url?: string;
+    link?: string;
   };
   status: 'new' | 'read' | 'deleted';
   created_at: string;
@@ -132,6 +145,16 @@ const NotificationsPage: React.FC = () => {
     } finally {
       setActionInProgress(false);
     }
+  };
+
+  const modelListLink = (notification: Notification): string | null => {
+    const link = notification.metadata?.link;
+    return notification.notification_type === 'system' &&
+      notification.metadata?.action === 'llm_catalog_update' &&
+      typeof link === 'string' &&
+      isDashboardPath(link)
+      ? link
+      : null;
   };
 
   const formatDate = (dateString: string) => {
@@ -286,7 +309,20 @@ const NotificationsPage: React.FC = () => {
                 <div className="modal-body">
                   <div className="mb-3">
                     <label className="form-label fw-bold">Message:</label>
-                    <p className="border rounded p-3 bg-light">{selectedNotification.message}</p>
+                    <p className="border rounded p-3 bg-light">
+                      {selectedNotification.message}
+                      {modelListLink(selectedNotification) && (
+                        <>
+                          {' '}
+                          <Link
+                            to={modelListLink(selectedNotification) ?? '/llm'}
+                            data-testid="notification-model-list-link"
+                          >
+                            Go to LLM Surfaces
+                          </Link>
+                        </>
+                      )}
+                    </p>
                   </div>
 
                   {/* Approve/reject actions from the modal for new user notifications */}
@@ -324,6 +360,22 @@ const NotificationsPage: React.FC = () => {
                             )}
                           </button>
                         </div>
+                      </div>
+                    )}
+
+                  {isModelLifecycleNotification(selectedNotification) &&
+                    lifecycleNoticeLink(selectedNotification.metadata) && (
+                      <div className="d-flex align-items-center justify-content-between border rounded p-3 mb-3 bg-light">
+                        <span className="text-muted">
+                          Open the configuration that uses {selectedNotification.metadata?.model} to
+                          switch it to another model.
+                        </span>
+                        <Link
+                          to={lifecycleNoticeLink(selectedNotification.metadata) ?? '/pipes'}
+                          data-testid="notification-model-lifecycle-link"
+                        >
+                          Open configuration
+                        </Link>
                       </div>
                     )}
 

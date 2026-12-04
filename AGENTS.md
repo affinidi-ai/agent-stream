@@ -87,7 +87,9 @@ scripts work is in [`docs/development/DEVELOPMENT.md`](docs/development/DEVELOPM
 
 - **Every user-visible change** needs a changelog fragment — see rule 3.
 - **Dashboard UI (`www/default/src/**`)** follows the existing dashboard design conventions: reuse the shared shell components, tokens, and dark theme already in the tree; keep page entry files orchestration-focused and extract sections, hooks, helpers, and local types as pages grow.
+- **Unreadable audit rows:** both dashboard audit views show `UnreadableAuditRowsNotice` when an audit page reports `unreadable_rows`, and nothing otherwise. Details are in [`www/default/AGENTS.md`](www/default/AGENTS.md).
 - **Delete confirmation:** `DeleteButton` can show a visible notice during its confirm step (`confirmNotice`, in a `role="status"` region that stays mounted). Wording that says what deleting a user does comes from `www/default/src/utils/userDelete.ts` and follows the user's sign-in method and the delete outcome; a deleted user's kept record shows a `DELETED` badge and has no delete button. Details are in [`www/default/AGENTS.md`](www/default/AGENTS.md).
+- **Budget bars** draw billed cost, which is what Member and Team budgets count; Usage tabs show catalog Spend with the billed part beside it. Details in [`www/default/AGENTS.md`](www/default/AGENTS.md).
 
 - **IDE Surface dispatch settings** (Anthropic pass-through, project attribution) live on the Catalogue panel,
   not the Access Point; details in [`www/default/AGENTS.md`](www/default/AGENTS.md).
@@ -164,6 +166,7 @@ Do not summarise these here. Update the owning document in the same change as th
 | Retries, failover, load balancing, circuit breaker, rate limit, response cache | [`docs/RESILIENCE_AND_CACHING.md`](docs/RESILIENCE_AND_CACHING.md) |
 | Images, audio, documents, realtime voice, multimedia store | [`docs/MODALITIES.md`](docs/MODALITIES.md) |
 | Upstream headers, secrets, key sources, shared credentials, pricing, billed cost, model catalog | [`docs/PROVIDERS_AND_CREDENTIALS.md`](docs/PROVIDERS_AND_CREDENTIALS.md) |
+| Model lifecycle policy: states, notice period, notices, retirement day | [`docs/MODEL_LIFECYCLE.md`](docs/MODEL_LIFECYCLE.md) |
 | IDE Surfaces, bootstrap contract, OAuth identifiers | [`docs/IDE_SURFACES.md`](docs/IDE_SURFACES.md) |
 | Microsoft 365 Copilot provider | [`docs/M365_COPILOT.md`](docs/M365_COPILOT.md) |
 | Prompts | [`docs/PROMPTS.md`](docs/PROMPTS.md) |
@@ -190,7 +193,7 @@ Do not summarise these here. Update the owning document in the same change as th
 ### Commands to run
 
 1. compile check: `cargo test --no-run 2>&1 | grep -E "^error\[E|^warning|^\s*-->|Finished"`
-2. module tests: `cargo test --bin agent-stream "<module name>"`
+2. module tests: `make test-module test="<module name>"`
 
 `make test` and the other test targets prepare the test environment they need through
 `make config-test`. Run `make config-test` once before invoking `cargo test` directly.
@@ -207,6 +210,8 @@ Do not summarise these here. Update the owning document in the same change as th
 | Frontend unit tests | `make npm-test` |
 | Playwright UI tests | `make ui-test` |
 | Lint with autofix (fmt check, Clippy `--fix`, ESLint `--fix`) | `make lint` |
+| CI's format, lint and dependency checks, no tests | `make ci-happy-quick` |
+| Blocking CI jobs as CI runs them, side by side | `make ci-happy-full` (alias `make ci-happy`) |
 | Format Rust and frontend | `make fmt` |
 | Local CI preflight | `make ci` |
 
@@ -218,3 +223,4 @@ Do not summarise these here. Update the owning document in the same change as th
 4. `make test`
 5. `make license-check` and `make audit` if dependencies changed
 6. `make lint-bdd-gherkin` if `.feature` files or step bindings changed
+7. `make lint-changelog`

@@ -21,7 +21,7 @@ use axum::{
     extract::{Query, State},
     http::StatusCode,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::identity::state::IdentityApiState;
 
@@ -50,23 +50,11 @@ fn default_page() -> usize {
     1
 }
 
-#[derive(Debug, Serialize)]
-pub struct AuditLogResponse {
-    pub events: Vec<crate::delegation_vault::audit::DelegationAuditEvent>,
-    pub total: usize,
-    pub page: usize,
-    pub page_size: usize,
-    pub total_pages: usize,
-    /// Per-category event counts across the text/refinement-filtered set (before
-    /// the category filter), so the UI can show each category's count.
-    pub category_counts: std::collections::BTreeMap<String, usize>,
-}
-
 /// GET /api/v1/audit — unified audit evidence view.
 pub async fn get_audit_log(
     State(_state): State<IdentityApiState>,
     Query(query): Query<AuditLogQuery>,
-) -> Result<Json<AuditLogResponse>, (StatusCode, String)> {
+) -> Result<Json<crate::delegation_vault::audit::AuditLogPage>, (StatusCode, String)> {
     let limit = query.limit.clamp(1, 500);
     let page = query.page.max(1);
 
@@ -97,12 +85,5 @@ pub async fn get_audit_log(
         }
     };
 
-    Ok(Json(AuditLogResponse {
-        events: log_page.events,
-        total: log_page.total,
-        page: log_page.page,
-        page_size: log_page.page_size,
-        total_pages: log_page.total_pages,
-        category_counts: log_page.category_counts,
-    }))
+    Ok(Json(log_page))
 }

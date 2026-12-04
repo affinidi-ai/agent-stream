@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { AppButton } from '../../components/shared/AppButton';
 import { Badge } from '../../components/shared/Badge';
+import { UnreadableAuditRowsNotice } from '../../components/shared/UnreadableAuditRowsNotice';
 import AuditDetailPanel from './AuditDetailPanel';
 import AuditFilters from './AuditFilters';
 import AuditInfoBanner from './AuditInfoBanner';
@@ -82,6 +83,10 @@ const AuditPage: React.FC = () => {
 
         <div className="card-body audit-card-body">
           <AuditInfoBanner open={infoOpen} onToggle={() => setInfoOpen(o => !o)} />
+          <UnreadableAuditRowsNotice
+            count={audit.unreadableRows}
+            data-testid="audit-unreadable-rows"
+          />
           <div className="audit-shell">
             <div className="audit-shell-list" ref={listRef}>
               <AuditList

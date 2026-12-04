@@ -16,6 +16,7 @@ import WebhookIntegrationForm, {
   WebhookContent,
 } from '../components/integration-forms/WebhookIntegrationForm';
 import StreamIntegrationForm, {
+  sendsSaslCredentials,
   StreamConfiguration,
   StreamContent,
 } from '../components/integration-forms/StreamIntegrationForm';
@@ -216,7 +217,8 @@ const EditIntegrationPage: React.FC = () => {
   "platform": "kafka",
   "topic": "agent-stream-events",
   "brokers": "localhost:9092,localhost:9093",
-  "auth_type": "sasl_plain",
+  "security_protocol": "sasl_ssl",
+  "sasl_mechanism": "SCRAM-SHA-512",
   "sasl_username": "your-username",
   "sasl_password_secret_id": "kafka-password",
   "partition_key": "\${EVENT_TYPE}"
@@ -231,11 +233,11 @@ const EditIntegrationPage: React.FC = () => {
       case 'email':
         return `{
   "subject": "Notification from \${CP_NAME}",
-  "body": "Message received at \${TIMESTAMP}\\n\\nMessage ID: \${MESSAGE_ID}"
+  "body": "Message received at \${OCCURRED_AT}\\n\\nMessage ID: \${MESSAGE_ID}"
 }`;
       case 'slack':
         return `{
-  "text": "🔔 Notification from *\${CP_NAME}*\\n\\nMessage ID: \`\${MESSAGE_ID}\`\\nTime: \${TIMESTAMP}",
+  "text": "🔔 Notification from *\${CP_NAME}*\\n\\nMessage ID: \`\${MESSAGE_ID}\`\\nTime: \${OCCURRED_AT}",
   "bot_name": "Agent Stream",
   "icon_emoji": ":robot_face:",
   "channel": "#notifications"
@@ -244,7 +246,6 @@ const EditIntegrationPage: React.FC = () => {
         return `{
   "connection_point": "\${CP_NAME}",
   "message_id": "\${MESSAGE_ID}",
-  "timestamp": "\${TIMESTAMP}",
   "event": "notification"
 }`;
       case 'stream':
@@ -252,7 +253,6 @@ const EditIntegrationPage: React.FC = () => {
   "event_type": "\${EVENT_TYPE}",
   "entity_id": "\${ENTITY_ID}",
   "entity_type": "\${ENTITY_TYPE}",
-  "timestamp": "\${TIMESTAMP}",
   "new_state": "\${NEW_STATE}",
   "old_state": "\${OLD_STATE}"
 }`;
@@ -424,6 +424,8 @@ const EditIntegrationPage: React.FC = () => {
           region: config.region || '',
           redis_url_secret_id: config.redis_url_secret_id || '',
           auth_type: config.auth_type || 'none',
+          security_protocol: config.security_protocol,
+          sasl_mechanism: config.sasl_mechanism,
           sasl_username: config.sasl_username || '',
           sasl_password_secret_id: config.sasl_password_secret_id || '',
         });
@@ -546,8 +548,7 @@ const EditIntegrationPage: React.FC = () => {
         return;
       }
       if (
-        (streamConfiguration.platform === 'kafka' || streamConfiguration.platform === 'pulsar') &&
-        streamConfiguration.auth_type === 'sasl' &&
+        sendsSaslCredentials(streamConfiguration) &&
         streamConfiguration.sasl_username &&
         !streamConfiguration.sasl_password_secret_id &&
         loadedReferences.has('sasl_password_secret_id')
@@ -1174,7 +1175,7 @@ const EditIntegrationPage: React.FC = () => {
                         <small className="form-text text-muted">
                           <i className="fas fa-info-circle me-1"></i>
                           Message content template with optional variables like {`\${CP_NAME}`},{' '}
-                          {`\${MESSAGE_ID}`}, {`\${TIMESTAMP}`}
+                          {`\${MESSAGE_ID}`}, {`\${OCCURRED_AT}`}
                         </small>
                       </div>
                     </>

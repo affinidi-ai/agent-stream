@@ -43,12 +43,13 @@ ignore = [
     "RUSTSEC-2026-0387",
 
     # curve25519-dalek 4.1.3 — Scalar multiplication arithmetic bug in the AVX-512
-    # backend. Fixed only in >=5.1.0; the 5.x instance is on 5.1.0.
-    # 4.1.3 transitive via: ed25519-dalek 2.2.0 → affinidi-crypto and the crates built
-    # on it, and a direct dependency of this crate. No build file in this repository sets
+    # backend. Fixed only in >=5.1.0; the 5.x instance is on 5.1.0, and so are this
+    # crate's direct curve25519-dalek, ed25519-dalek 3 and x25519-dalek 3.
+    # 4.1.3 transitive via: ed25519-dalek 2.2.0 and x25519-dalek 2.0.1 →
+    # affinidi-secrets-resolver and the ssi crates. No build file in this repository sets
     # RUSTFLAGS, target-cpu or curve25519_dalek_backend, so the AVX-512 backend is not
     # selected by our builds.
-    # Remove once ed25519-dalek 2.x and the direct dependency move to curve25519-dalek >=5.1.0.
+    # Remove once those crates move to curve25519-dalek >=5.1.0.
     # https://rustsec.org/advisories/RUSTSEC-2026-0620
     "RUSTSEC-2026-0620",
 

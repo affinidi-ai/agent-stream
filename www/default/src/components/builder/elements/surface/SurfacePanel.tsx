@@ -24,6 +24,7 @@ import CallerIdentitySourcesEditor from './CallerIdentitySourcesEditor';
 import EmbeddingsTargetEditor, { deriveEmbeddingsUrl } from './EmbeddingsTargetEditor';
 import { usePipePanelData } from '../pipe/pipePanelData';
 import type { LLMProvider } from '../../../../pages/EditPipePage/types';
+import { modelOptionLabel, selectableModels } from '../../../../utils/modelVisibility';
 
 export { deriveEmbeddingsUrl };
 
@@ -644,9 +645,9 @@ export const CacheControls: React.FC<{
                     onChange={e => updateEmbedder({ model: e.target.value })}
                   >
                     <option value="">Select an embedding model…</option>
-                    {selectedProvider.models.map(m => (
+                    {selectableModels(selectedProvider.models, embedder.model).map(m => (
                       <option key={m.value} value={m.value}>
-                        {m.name}
+                        {modelOptionLabel(m)}
                       </option>
                     ))}
                   </Form.Select>

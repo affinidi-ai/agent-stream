@@ -3,7 +3,6 @@
 //! This ensures HTTP request spans pass through our OpenTelemetry filter
 
 use axum::{extract::Request, middleware::Next, response::Response};
-use opentelemetry::global;
 use opentelemetry::trace::TraceContextExt;
 use tracing::{Instrument, Level, debug, info};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
@@ -252,38 +251,11 @@ pub async fn trace_http_request(
     // So the final span name will be like "POST [CHANNEL] GW1 A2A Direct"
     let span_name = format!("{} {}", method, entity_name);
 
-    // Extract trace context from HTTP headers if present
-    let parent_context = global::get_text_map_propagator(|propagator| {
-        use opentelemetry::propagation::Extractor;
-
-        struct HeaderExtractor<'a>(&'a axum::http::HeaderMap);
-
-        impl<'a> Extractor for HeaderExtractor<'a> {
-            fn get(
-                &self,
-                key: &str,
-            ) -> Option<&str> {
-                self.0
-                    .get(key)
-                    .and_then(|v| v.to_str().ok())
-            }
-
-            fn keys(&self) -> Vec<&str> {
-                self.0
-                    .keys()
-                    .map(|k| k.as_str())
-                    .collect()
-            }
-        }
-
-        propagator.extract(&HeaderExtractor(request.headers()))
-    });
-
-    // Check if we got a valid parent context
-    let has_parent = parent_context
-        .span()
-        .span_context()
-        .is_valid();
+    // The trace the request continues, read once: the exported span and the
+    // request's records both take it.
+    let inbound = super::trace_context::inbound_trace(request.headers());
+    let parent_context = remote_parent(&inbound);
+    let has_parent = parent_context.is_some();
 
     // Create a span with agent-stream as the target
     // If there's a valid parent context, use it; otherwise create a root span
@@ -312,13 +284,30 @@ pub async fn trace_http_request(
         )
     };
 
-    // Set the parent context if we extracted one
-    if has_parent {
+    // Set the parent context if the request continues a trace
+    if let Some(parent_context) = parent_context {
         let _ = span.set_parent(parent_context);
     }
 
+    // Start the span now, so a root span takes the request's trace id, and
+    // hand its id to the request's records.
+    let span_context = match opentelemetry::TraceId::from_hex(&inbound.trace_id) {
+        Ok(trace_id) => super::opentelemetry::with_root_trace_id(trace_id, || exported_span_context(&span)),
+        Err(_) => exported_span_context(&span),
+    };
+    let request_trace = super::request_context::RequestTrace {
+        inbound,
+        span_id: span_context
+            .is_valid()
+            .then(|| {
+                span_context
+                    .span_id()
+                    .to_string()
+            }),
+    };
+
     // Use .instrument() to properly scope the async operation within the span
-    async move {
+    super::request_context::with_request_trace(request_trace, async move {
         let response = next.run(request).await;
         let status = response.status();
 
@@ -326,9 +315,42 @@ pub async fn trace_http_request(
         tracing::Span::current().record("http.status_code", status.as_u16());
 
         response
-    }
+    })
     .instrument(span)
     .await
+}
+
+/// The remote span a request continuing a caller's trace names as its parent.
+fn remote_parent(inbound: &super::trace_context::InboundTrace) -> Option<opentelemetry::Context> {
+    use opentelemetry::trace::{SpanContext, SpanId, TraceFlags, TraceId, TraceState};
+    let span_id = SpanId::from_hex(
+        inbound
+            .parent_span_id
+            .as_deref()?,
+    )
+    .ok()?;
+    let trace_id = TraceId::from_hex(&inbound.trace_id).ok()?;
+    let flags = TraceFlags::new(
+        inbound
+            .continued_flags
+            .unwrap_or_default(),
+    );
+    Some(opentelemetry::Context::new().with_remote_span_context(SpanContext::new(
+        trace_id,
+        span_id,
+        flags,
+        true,
+        TraceState::default(),
+    )))
+}
+
+/// The span context of `span` as exported, starting it if it has not
+/// started; invalid when OpenTelemetry tracing is off.
+fn exported_span_context(span: &tracing::Span) -> opentelemetry::trace::SpanContext {
+    span.context()
+        .span()
+        .span_context()
+        .clone()
 }
 
 #[cfg(test)]
@@ -370,6 +392,125 @@ mod tests {
     fn loggable_uri_without_query_is_the_path() {
         let uri: axum::http::Uri = "/v1/chat".parse().unwrap();
         assert_eq!(loggable_uri(&uri), "/v1/chat");
+    }
+
+    /// What the records of a request to a traced route under `prefix`, sent
+    /// with `headers`, name as their trace (`trace_id`, `span_id`,
+    /// `parent_span_id`), and the `http.request` span the appliance exported
+    /// for that request.
+    async fn recorded_and_exported(
+        prefix: &str,
+        headers: &[(&str, &str)],
+    ) -> (serde_json::Value, opentelemetry_sdk::trace::SpanData) {
+        use tower::ServiceExt;
+
+        crate::observability::register_pipe_prefix(prefix, format!("[PIPE] {prefix}"));
+        let app = axum::Router::new()
+            .route(
+                &format!("{prefix}/chat"),
+                axum::routing::post(|headers: axum::http::HeaderMap| async move {
+                    let request = crate::observability::request_context::RequestContext::for_request(&headers);
+                    axum::Json(serde_json::json!({
+                        "trace_id": request.trace_id,
+                        "span_id": request.span_id,
+                        "parent_span_id": request.parent_span_id,
+                    }))
+                }),
+            )
+            .layer(axum::middleware::from_fn(trace_http_request));
+        let mut request = Request::builder()
+            .method("POST")
+            .uri(format!("{prefix}/chat"));
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let request = request
+            .body(axum::body::Body::empty())
+            .unwrap();
+
+        let (spans, response) = crate::observability::log_capture::capture_exported_spans(app.oneshot(request)).await;
+
+        let body = axum::body::to_bytes(response.unwrap().into_body(), 4096)
+            .await
+            .unwrap();
+        let recorded: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let span_name = format!("POST [PIPE] {prefix}");
+        let exported = spans
+            .into_iter()
+            .find(|span| span.name == span_name)
+            .unwrap_or_else(|| panic!("no {span_name:?} span was exported"));
+        (recorded, exported)
+    }
+
+    fn exported_trace_id(span: &opentelemetry_sdk::trace::SpanData) -> String {
+        span.span_context
+            .trace_id()
+            .to_string()
+    }
+
+    fn exported_span_id(span: &opentelemetry_sdk::trace::SpanData) -> String {
+        span.span_context
+            .span_id()
+            .to_string()
+    }
+
+    #[tokio::test]
+    async fn a_continued_trace_gives_the_records_the_exported_request_span() {
+        let (recorded, exported) = recorded_and_exported(
+            "/m7-continued",
+            &[("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")],
+        )
+        .await;
+
+        assert_eq!(recorded["trace_id"], "4bf92f3577b34da6a3ce929d0e0e4736");
+        assert_eq!(recorded["trace_id"], exported_trace_id(&exported), "the records and the export name other traces");
+        assert_eq!(recorded["span_id"], exported_span_id(&exported), "the records name a span that was not exported");
+        assert_eq!(recorded["parent_span_id"], "00f067aa0ba902b7");
+        assert_eq!(
+            exported
+                .parent_span_id
+                .to_string(),
+            "00f067aa0ba902b7"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_trace_named_only_by_the_gateway_is_the_exported_trace() {
+        let gateway_trace_id = "0af7651916cd43dd8448eb211c80319c";
+        for (prefix, headers) in [
+            ("/m7-gateway", vec![("x-gateway-trace-id", gateway_trace_id)]),
+            (
+                "/m7-disagreeing",
+                vec![
+                    ("x-gateway-trace-id", gateway_trace_id),
+                    ("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
+                ],
+            ),
+        ] {
+            let (recorded, exported) = recorded_and_exported(prefix, &headers).await;
+
+            assert_eq!(recorded["trace_id"], gateway_trace_id, "{prefix}");
+            assert_eq!(exported_trace_id(&exported), gateway_trace_id, "{prefix}: the export continues another trace");
+            assert_eq!(
+                recorded["span_id"],
+                exported_span_id(&exported),
+                "{prefix}: the records name a span that was not exported"
+            );
+            assert_eq!(recorded["parent_span_id"], serde_json::Value::Null, "{prefix}");
+            assert_eq!(
+                exported.parent_span_id,
+                opentelemetry::trace::SpanId::INVALID,
+                "{prefix}: the exported span names a parent"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_without_trace_headers_gives_the_records_and_the_export_one_new_trace() {
+        let (recorded, exported) = recorded_and_exported("/m7-minted", &[]).await;
+
+        assert_eq!(recorded["trace_id"], exported_trace_id(&exported), "the records and the export name other traces");
+        assert_eq!(recorded["span_id"], exported_span_id(&exported), "the records name a span that was not exported");
     }
 
     #[tokio::test]

@@ -50,9 +50,19 @@ struct State {
     rejected_response_pattern: Mutex<Option<String>>,
     /// Streams end without a usage chunk, whatever the request asked for.
     streams_without_usage: Mutex<bool>,
+    /// Chat completions are answered as Anthropic messages, as an upstream
+    /// that takes the Anthropic Messages format at the chat completions path.
+    chat_completions_in_anthropic_format: Mutex<bool>,
+    /// Prompt-cache tokens (written, read) each Anthropic message reports
+    /// beside its input tokens.
+    anthropic_cache_usage: Mutex<Option<(u64, u64)>>,
+    /// Anthropic event streams end after `message_start`, before the final
+    /// usage.
+    anthropic_streams_cut: Mutex<bool>,
     guardrail_verdict: Mutex<GuardrailVerdict>,
     requests: Mutex<Vec<ReceivedChatCompletion>>,
     anthropic_messages: Mutex<Vec<ReceivedChatCompletion>>,
+    token_counts: Mutex<Vec<ReceivedChatCompletion>>,
     api_requests: Mutex<Vec<ReceivedApiRequest>>,
     guardrail_inspections: Mutex<Vec<ReceivedGuardrailInspection>>,
 }
@@ -74,9 +84,13 @@ impl MockLlmProvider {
             chat_completion_contents: Mutex::new(VecDeque::new()),
             rejected_response_pattern: Mutex::new(None),
             streams_without_usage: Mutex::new(false),
+            chat_completions_in_anthropic_format: Mutex::new(false),
+            anthropic_cache_usage: Mutex::new(None),
+            anthropic_streams_cut: Mutex::new(false),
             guardrail_verdict: Mutex::new(GuardrailVerdict::Allow),
             requests: Mutex::new(Vec::new()),
             anthropic_messages: Mutex::new(Vec::new()),
+            token_counts: Mutex::new(Vec::new()),
             api_requests: Mutex::new(Vec::new()),
             guardrail_inspections: Mutex::new(Vec::new()),
         });
@@ -183,6 +197,40 @@ impl MockLlmProvider {
             .await = true;
     }
 
+    /// Answer every chat completion as an Anthropic message, or its event
+    /// stream when the request asks to stream.
+    pub async fn answer_chat_completions_in_anthropic_format(&self) {
+        *self
+            .state
+            .chat_completions_in_anthropic_format
+            .lock()
+            .await = true;
+    }
+
+    /// Report `written` prompt-cache writes and `read` prompt-cache reads on
+    /// every Anthropic message, apart from its input tokens as Anthropic does.
+    pub async fn report_anthropic_cache_usage(
+        &self,
+        written: u64,
+        read: u64,
+    ) {
+        *self
+            .state
+            .anthropic_cache_usage
+            .lock()
+            .await = Some((written, read));
+    }
+
+    /// End every Anthropic event stream after `message_start`, so it never
+    /// reports its final usage.
+    pub async fn cut_anthropic_streams_after_message_start(&self) {
+        *self
+            .state
+            .anthropic_streams_cut
+            .lock()
+            .await = true;
+    }
+
     pub async fn reject_reviewed_responses_containing(
         &self,
         pattern: String,
@@ -206,6 +254,15 @@ impl MockLlmProvider {
     pub async fn received_anthropic_messages(&self) -> Vec<ReceivedChatCompletion> {
         self.state
             .anthropic_messages
+            .lock()
+            .await
+            .clone()
+    }
+
+    /// The token counts received at `/v1/messages/count_tokens`.
+    pub async fn received_token_counts(&self) -> Vec<ReceivedChatCompletion> {
+        self.state
+            .token_counts
             .lock()
             .await
             .clone()
@@ -358,13 +415,34 @@ async fn anthropic_message(
             headers: header_map(&headers),
             received_at: Instant::now(),
         });
+    anthropic_answer(&state, &body).await
+}
+
+/// `hello from {name}` as an Anthropic message, or its event stream when
+/// `body` asks to stream.
+async fn anthropic_answer(
+    state: &State,
+    body: &Value,
+) -> axum::response::Response {
     let text = format!("hello from {}", state.name);
     let model = body["model"].clone();
+    let cache_usage = *state
+        .anthropic_cache_usage
+        .lock()
+        .await;
+    let usage = |output_tokens: u64| {
+        let mut usage = serde_json::json!({ "input_tokens": 11, "output_tokens": output_tokens });
+        if let Some((written, read)) = cache_usage {
+            usage["cache_creation_input_tokens"] = written.into();
+            usage["cache_read_input_tokens"] = read.into();
+        }
+        usage
+    };
     if body["stream"] == Value::Bool(true) {
         let events = [
             serde_json::json!({ "type": "message_start", "message": {
                 "id": "msg_bdd", "type": "message", "role": "assistant", "model": model, "content": [],
-                "usage": { "input_tokens": 11, "output_tokens": 1 }
+                "usage": usage(1)
             } }),
             serde_json::json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } }),
             serde_json::json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": text } }),
@@ -372,7 +450,16 @@ async fn anthropic_message(
             serde_json::json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "output_tokens": 7 } }),
             serde_json::json!({ "type": "message_stop" }),
         ];
-        let sse: String = events
+        let sent = if *state
+            .anthropic_streams_cut
+            .lock()
+            .await
+        {
+            &events[..1]
+        } else {
+            &events[..]
+        };
+        let sse: String = sent
             .iter()
             .map(|event| {
                 format!(
@@ -392,12 +479,25 @@ async fn anthropic_message(
         "model": model,
         "content": [{ "type": "text", "text": text }],
         "stop_reason": "end_turn",
-        "usage": { "input_tokens": 11, "output_tokens": 7 }
+        "usage": usage(7)
     }))
     .into_response()
 }
 
-async fn anthropic_count_tokens(Json(_body): Json<Value>) -> Json<Value> {
+async fn anthropic_count_tokens(
+    axum::extract::State(state): axum::extract::State<Arc<State>>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    state
+        .token_counts
+        .lock()
+        .await
+        .push(ReceivedChatCompletion {
+            body,
+            headers: header_map(&headers),
+            received_at: Instant::now(),
+        });
     Json(serde_json::json!({ "input_tokens": 11 }))
 }
 
@@ -467,6 +567,14 @@ async fn chat_completion(
             })),
         )
             .into_response();
+    }
+
+    if *state
+        .chat_completions_in_anthropic_format
+        .lock()
+        .await
+    {
+        return anthropic_answer(&state, &body).await;
     }
 
     let rejected_response_pattern = state

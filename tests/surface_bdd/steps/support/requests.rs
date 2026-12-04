@@ -147,59 +147,107 @@ pub(crate) fn anthropic_message_body(
 }
 
 /// Send an Anthropic Messages request for `model` to the IDE Surface's
-/// `/v1/messages`, with `anthropic-version` and [`ANTHROPIC_BETA`].
+/// `/v1/messages`, with `anthropic-version` and [`ANTHROPIC_BETA`], the
+/// top-level body `field` with its value when given, and the caller's
+/// `x-api-key` when given.
 pub(crate) async fn send_anthropic_message(
     world: &mut SurfaceWorld,
     surface_name: &str,
     model: &str,
     stream: bool,
+    field: Option<(&str, &str)>,
+    api_key: Option<&str>,
 ) {
-    let route = route_for_surface(world, surface_name);
-    let path = format!("{}/v1/messages", route.trim_end_matches('/'));
-    world.caller_response = Some(
-        world
-            .admin_client()
-            .post_caller_json_with_headers(
-                &path,
-                anthropic_message_body(model, stream),
-                [("anthropic-version", "2023-06-01"), ("anthropic-beta", ANTHROPIC_BETA)],
-            )
-            .await,
-    );
+    let mut body = anthropic_message_body(model, stream);
+    if let Some((name, value)) = field {
+        body[name] = json!(value);
+    }
+    world.caller_response = Some(post_anthropic(world, surface_name, "/v1/messages", body, api_key).await);
     world.last_caller_prompt = Some(DEFAULT_CALLER_PROMPT.to_string());
+}
+
+/// The body of an Anthropic token count for `model`: the message request's
+/// conversation, without what only a model call takes.
+pub(crate) fn anthropic_token_count_body(model: &str) -> serde_json::Value {
+    let mut body = anthropic_message_body(model, false);
+    if let Some(fields) = body.as_object_mut() {
+        fields.remove("max_tokens");
+        fields.remove("stream");
+    }
+    body
+}
+
+/// Count the tokens of an Anthropic Messages request for `model` at the IDE
+/// Surface's `/v1/messages/count_tokens`, as [`send_anthropic_message`] sends.
+pub(crate) async fn count_anthropic_tokens(
+    world: &mut SurfaceWorld,
+    surface_name: &str,
+    model: &str,
+    api_key: Option<&str>,
+) {
+    let body = anthropic_token_count_body(model);
+    world.caller_response = Some(post_anthropic(world, surface_name, "/v1/messages/count_tokens", body, api_key).await);
+}
+
+async fn post_anthropic(
+    world: &SurfaceWorld,
+    surface_name: &str,
+    endpoint: &str,
+    body: serde_json::Value,
+    api_key: Option<&str>,
+) -> crate::bdd_support::admin_client::RecordedResponse {
+    let route = route_for_surface(world, surface_name);
+    let path = format!("{}{endpoint}", route.trim_end_matches('/'));
+    let version = ("anthropic-version", "2023-06-01");
+    let beta = ("anthropic-beta", ANTHROPIC_BETA);
+    let client = world.admin_client();
+    match api_key {
+        Some(key) => {
+            client
+                .post_caller_json_with_headers(&path, body, [version, beta, ("x-api-key", key)])
+                .await
+        }
+        None => {
+            client
+                .post_caller_json_with_headers(&path, body, [version, beta])
+                .await
+        }
+    }
 }
 
 /// The caller's own Anthropic key in scenarios that forward it.
 pub(crate) const OWN_ANTHROPIC_KEY: &str = "sk-ant-developer-own-key";
 
+/// The caller's own Anthropic sign-in in scenarios that forward it.
+pub(crate) const OWN_ANTHROPIC_SIGN_IN: &str = "Bearer developer-sign-in-token";
+
 /// Send an Anthropic Messages request for `model` to the IDE Surface,
 /// authenticated by header `name` with `value`, carrying the caller's own
-/// Anthropic key in `x-api-key` when `own_key`.
+/// Anthropic credential header `own_credential`, if any.
 pub(crate) async fn send_anthropic_message_with_front_door_header(
     world: &mut SurfaceWorld,
     surface_name: &str,
     model: &str,
     name: &str,
     value: &str,
-    own_key: bool,
+    own_credential: Option<(&str, &str)>,
 ) {
     let route = route_for_surface(world, surface_name);
     let path = format!("{}/v1/messages", route.trim_end_matches('/'));
     let body = anthropic_message_body(model, false);
     let headers = [("anthropic-version", "2023-06-01"), ("anthropic-beta", ANTHROPIC_BETA), (name, value)];
     let client = world.admin_client();
-    let response = if own_key {
-        client
-            .post_caller_json_with_headers(
-                &path,
-                body,
-                [headers[0], headers[1], headers[2], ("x-api-key", OWN_ANTHROPIC_KEY)],
-            )
-            .await
-    } else {
-        client
-            .post_caller_json_with_headers(&path, body, headers)
-            .await
+    let response = match own_credential {
+        Some(credential) => {
+            client
+                .post_caller_json_with_headers(&path, body, [headers[0], headers[1], headers[2], credential])
+                .await
+        }
+        None => {
+            client
+                .post_caller_json_with_headers(&path, body, headers)
+                .await
+        }
     };
     world.caller_response = Some(response);
     world.last_caller_prompt = Some(DEFAULT_CALLER_PROMPT.to_string());
@@ -221,12 +269,21 @@ pub(crate) async fn send_streaming_chat_prompt(
     route: &str,
     prompt: &str,
 ) {
+    send_streaming_chat_prompt_with_headers(world, route, prompt, []).await;
+}
+
+pub(crate) async fn send_streaming_chat_prompt_with_headers<const N: usize>(
+    world: &mut SurfaceWorld,
+    route: &str,
+    prompt: &str,
+    headers: [(&str, &str); N],
+) {
     let path = format!("{}/v1/chat/completions", route.trim_end_matches('/'));
     let mut body = chat_completion_body(prompt);
     body["stream"] = json!(true);
     let response = world
         .admin_client()
-        .post_caller_json(&path, body)
+        .post_caller_json_with_headers(&path, body, headers)
         .await;
     world.last_caller_prompt = Some(prompt.to_string());
     world.caller_response = Some(response);
@@ -320,12 +377,21 @@ pub(crate) async fn send_chat_prompt(
     route: &str,
     prompt: &str,
 ) {
+    send_chat_prompt_with_headers(world, route, prompt, []).await;
+}
+
+pub(crate) async fn send_chat_prompt_with_headers<const N: usize>(
+    world: &mut SurfaceWorld,
+    route: &str,
+    prompt: &str,
+    headers: [(&str, &str); N],
+) {
     let path = format!("{}/v1/chat/completions", route.trim_end_matches('/'));
     let body = chat_completion_body(prompt);
 
     let response = world
         .admin_client()
-        .post_caller_json(&path, body)
+        .post_caller_json_with_headers(&path, body, headers)
         .await;
     world.last_caller_prompt = Some(prompt.to_string());
     world.caller_response = Some(response);

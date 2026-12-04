@@ -48,11 +48,14 @@ refused rather than served unauthenticated: `crate::source_auth::source_auth_gat
 returns `Unavailable`, which answers HTTP `503` `source_authentication_unavailable`
 on LLM and IDE Surfaces, a realtime rejection, or a fabric `503`.
 
-The caller's credential is consumed at the front door. On the fabric path the header
-the method reads (`SourceAuthConfig::credential_header_name`) is stripped before
-forwarding. On an LLM Surface a value that is the front-door credential (the presented
-header, or for `api_key` any key in its secret) is never sent upstream as the caller's
-provider key (`SourceAuthMiddleware::is_front_door_credential`).
+The caller's credential is consumed at the front door. On the fabric path the header the
+method reads (`SourceAuthConfig::credential_header_name`) is stripped before forwarding.
+On an LLM Surface a value that is the front-door credential (the presented header, for
+`api_key` any key in its secret, for `api_key_provider` any active managed key of its
+`agent_id`, or for `jwt_bearer` any unexpired JWT its strategy accepts) is never sent
+upstream as the caller's provider key (`SourceAuthMiddleware::is_front_door_credential`).
+On LLM and IDE Surfaces, policy input never carries the header the method reads, whatever
+its name (see [POLICY.md](POLICY.md)).
 
 ### JWT bearer
 

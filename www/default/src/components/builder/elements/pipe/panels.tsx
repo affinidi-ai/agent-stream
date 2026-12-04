@@ -25,8 +25,13 @@ import {
 import { RouteListenerBanner } from '../_shared/RouteListenerSection';
 import { usePipePanelData } from './pipePanelData';
 import SecretSelector from '../../../shared/SecretSelector';
-import { firstEnabledModelValue, selectableModels } from '../../../../utils/modelVisibility';
+import {
+  firstEnabledModelValue,
+  modelOptionLabel,
+  selectableModels,
+} from '../../../../utils/modelVisibility';
 import { apiKeyDisabled } from '../../../../utils/apiKeyValidation';
+import { removalPanelText } from '../../../../utils/modelLifecycle';
 
 /**
  * Inline usage-limit controls shared by the LLM, Judge, Jury, and Access Point
@@ -314,9 +319,10 @@ export const PipeUpstreamPanel: React.FC<ConfigPanelProps> = ({
   autoLayout,
   selectNode,
 }) => {
-  const { llmProviders, secrets } = usePipePanelData();
+  const { llmProviders, secrets, modelLifecycleModels } = usePipePanelData();
   const providerValue = typeof config?.provider === 'string' ? config.provider : '';
   const modelValue = typeof config?.model === 'string' ? config.model : '';
+  const savedRemoval = modelLifecycleModels?.['pipe-upstream'];
   const endpointValue = typeof config?.endpoint === 'string' ? config.endpoint : '';
   const secretValue = typeof config?.api_key_secret_id === 'string' ? config.api_key_secret_id : '';
 
@@ -447,6 +453,11 @@ export const PipeUpstreamPanel: React.FC<ConfigPanelProps> = ({
   };
 
   const selectedModel = selectedProvider?.models.find(m => m.value === modelValue) ?? null;
+  const selectedRemoved =
+    selectedModel?.status === 'deprecated' || selectedModel?.status === 'retired';
+  const removal = savedRemoval
+    ? removalPanelText(savedRemoval, modelValue, selectedModel ?? undefined)
+    : null;
   const inputPrice = selectedModel?.cost_per_1k_input;
   const outputPrice = selectedModel?.cost_per_1k_output;
   const hasPricing =
@@ -456,6 +467,23 @@ export const PipeUpstreamPanel: React.FC<ConfigPanelProps> = ({
 
   return (
     <div className="surface-config-panel">
+      {removal && (
+        <div
+          className="alert alert-warning py-2 mb-3"
+          role="status"
+          style={{ fontSize: '12px' }}
+          data-testid="pipe-upstream-model-removal"
+        >
+          <div className="fw-bold">
+            <i className="fas fa-triangle-exclamation me-1" aria-hidden="true" />
+            {removal.title}
+          </div>
+          <span>
+            {removal.emphasis && <strong>{removal.emphasis}</strong>}
+            {removal.detail}
+          </span>
+        </div>
+      )}
       <div className="alert alert-info py-2 mb-3" style={{ fontSize: '11px' }}>
         <i className="fas fa-info-circle me-1" /> In LLM Direct mode, the input is passed directly
         to the selected LLM.
@@ -496,16 +524,20 @@ export const PipeUpstreamPanel: React.FC<ConfigPanelProps> = ({
 
       {selectedProvider && selectedProvider.models.length > 0 && (
         <div className="mb-3">
-          <label className="form-label">Model</label>
+          <label className="form-label" htmlFor="pipe-upstream-model">
+            Model
+          </label>
           <select
-            className="form-select"
+            id="pipe-upstream-model"
+            className={`form-select${selectedRemoved ? ' border-warning' : ''}`}
             value={modelValue}
             onChange={e => updateField('model', e.target.value)}
+            data-testid="pipe-upstream-model-select"
           >
             <option value="">Select a model…</option>
             {selectableModels(selectedProvider.models, modelValue).map(m => (
               <option key={m.value} value={m.value}>
-                {m.name}
+                {modelOptionLabel(m)}
               </option>
             ))}
           </select>

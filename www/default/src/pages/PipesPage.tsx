@@ -18,6 +18,16 @@ import {
   type TableSort,
 } from '../components/shared/tableSort';
 import { ideSurfacesLinkingPipe } from './EditPipePage/hooks/usePipeSave';
+import {
+  earliestRetirement,
+  fetchModelLifecycleUsage,
+  groupByRemovedModel,
+  lifecycleSummary,
+  removalDateText,
+  removalPhrase,
+  removalStripText,
+  type AffectedPipe,
+} from '../utils/modelLifecycle';
 interface PipeConfig {
   id: string;
   name: string;
@@ -174,6 +184,7 @@ const PipesPage: React.FC = () => {
   const { actions, getCurrentStats } = useApp();
   const { hasPermission } = usePermissions();
   const [pipes, setPipes] = useState<PipeConfig[]>([]);
+  const [affectedPipes, setAffectedPipes] = useState<AffectedPipe[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [recentOnly, setRecentOnly] = useState(false);
@@ -197,6 +208,7 @@ const PipesPage: React.FC = () => {
 
   useEffect(() => {
     loadPipes();
+    fetchModelLifecycleUsage().then(setAffectedPipes);
   }, []);
 
   // Subscribe to everything except logs to reduce WS payload size
@@ -256,6 +268,18 @@ const PipesPage: React.FC = () => {
 
   // Separate LLM pipes from other pipe types
   const llmPipes = pipes.filter(pipe => pipe.pipe_type.type === 'llm');
+
+  // Model-removal warnings, limited to the LLM Surfaces this list shows.
+  const llmAffected = useMemo(() => {
+    const ids = new Set(pipes.filter(pipe => pipe.pipe_type.type === 'llm').map(pipe => pipe.id));
+    return affectedPipes.filter(affected => ids.has(affected.pipe_id));
+  }, [pipes, affectedPipes]);
+  const lifecycleByPipe = useMemo(
+    () => Object.fromEntries(llmAffected.map(affected => [affected.pipe_id, affected.references])),
+    [llmAffected]
+  );
+  const removalGroups = useMemo(() => groupByRemovedModel(llmAffected), [llmAffected]);
+  const removalStrip = removalStripText(removalGroups);
 
   // Last-activity per surface is not on the pipe payload; it lives in the
   // runtime `pipe_stats` metrics keyed by `pipe_id`. Merge it in so the
@@ -473,175 +497,223 @@ const PipesPage: React.FC = () => {
                 </tr>
               </thead>
               <tbody>
-                {pagedPipes.map(pipe => (
-                  <tr key={pipe.id} onClick={() => editPipe(pipe)} style={{ cursor: 'pointer' }}>
-                    <td>
-                      <strong>{pipe.name}</strong>
-                      {pipe.description && (
-                        <small className="d-block text-muted">{pipe.description}</small>
-                      )}
-                    </td>
-                    <td>
-                      {pipe.route ? (
-                        <code style={{ fontSize: '0.8rem' }}>{pipe.route}</code>
-                      ) : (
-                        <span className="text-muted fst-italic" style={{ fontSize: '0.8rem' }}>
-                          No route configured
-                        </span>
-                      )}
-                    </td>
-                    <td>{providerDisplayName(pipe)}</td>
-                    <td>
-                      <span
-                        className="badge"
-                        style={{
-                          fontSize: '0.75rem',
-                          fontWeight: 'normal',
-                          backgroundColor: 'transparent',
-                          color: 'var(--accent-blue)',
-                          border: '1px solid var(--accent-blue)',
-                        }}
-                      >
-                        {providerModelName(pipe.pipe_type.provider) || 'Unknown'}
-                      </span>
-                    </td>
-                    <td>
-                      {pipe.status === 'enabled' ? (
-                        <span className="badge text-bg-success">Enabled</span>
-                      ) : (
-                        <span className="badge text-bg-secondary">Disabled</span>
-                      )}
-                    </td>
-                    <td>
-                      <div className="d-flex flex-column gap-1 align-items-start">
-                        {(() => {
-                          const pg = pipe.prompt_guard;
-                          const reqCount = pg?.request?.length || 0;
-                          const resCount = pg?.response?.length || 0;
-                          const total = reqCount + resCount;
-                          if (total === 0) return null;
-                          const parts: string[] = [];
-                          if (reqCount > 0) {
-                            const action = pg!.request![0].regex?.action || 'reject';
-                            parts.push(`${reqCount} req · ${action}`);
-                          }
-                          if (resCount > 0) {
-                            const action = pg!.response![0].regex?.action || 'reject';
-                            parts.push(`${resCount} res · ${action}`);
-                          }
-                          return (
-                            <span
-                              className="badge"
-                              style={{
-                                fontSize: '0.75rem',
-                                fontWeight: 'normal',
-                                backgroundColor: 'transparent',
-                                color: 'var(--accent-blue)',
-                                border: '1px solid var(--accent-blue)',
-                              }}
-                            >
-                              <i className="fas fa-shield-alt me-1"></i>
-                              {parts.join(', ')}
+                {pagedPipes.map(pipe => {
+                  const references = lifecycleByPipe[pipe.id] ?? [];
+                  const modelName = providerModelName(pipe.pipe_type.provider);
+                  const modelAffected = references.some(r => r.model === modelName);
+                  const removalAt = earliestRetirement(references);
+                  return (
+                    <tr key={pipe.id} onClick={() => editPipe(pipe)} style={{ cursor: 'pointer' }}>
+                      <td>
+                        <strong>{pipe.name}</strong>
+                        {pipe.description && (
+                          <small className="d-block text-muted">{pipe.description}</small>
+                        )}
+                        {references.length > 0 && (
+                          <small
+                            className="d-flex align-items-center gap-1 mt-1 text-warning-emphasis fw-bold"
+                            style={{ lineHeight: 1.2 }}
+                            title={references.map(lifecycleSummary).join('\n')}
+                            data-testid={`pipes-model-lifecycle-badge-${pipe.id}`}
+                          >
+                            <i
+                              className="fas fa-triangle-exclamation flex-shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span>
+                              {removalAt
+                                ? `Needs attention · ${removalDateText(removalAt)}`
+                                : 'Needs attention'}
                             </span>
-                          );
-                        })()}
-                        {(() => {
-                          const j = pipe.judge;
-                          if (!j?.enabled) return null;
-                          const mode = j.mode === 'moderation' ? 'moderation' : 'llm';
-                          const provider = j.llm?.provider_type || '';
-                          const providerLabel: Record<string, string> = {
-                            openai: 'openai',
-                            anthropic: 'anthropic',
-                            gemini: 'gemini',
-                            bedrock: 'bedrock',
-                            azure_openai: 'azure',
-                            ollama: 'ollama',
-                          };
-                          const label =
-                            mode === 'moderation'
-                              ? `moderation · ${providerLabel[provider] || provider}`
-                              : `llm · ${providerLabel[provider] || provider}`;
-                          return (
-                            <span
-                              className="badge"
-                              style={{
-                                fontSize: '0.75rem',
-                                fontWeight: 'normal',
-                                backgroundColor: 'transparent',
-                                color: 'var(--accent-blue)',
-                                border: '1px solid var(--accent-blue)',
-                              }}
-                            >
-                              <i className="fas fa-gavel me-1"></i>
-                              {label}
-                            </span>
-                          );
-                        })()}
-                        {(() => {
-                          const jury = pipe.jury;
-                          if (!jury?.enabled) return null;
-                          const jurorCount = jury.jurors?.length || 0;
-                          const mode = jury.mode || 'parallel';
-                          return (
-                            <span
-                              className="badge"
-                              style={{
-                                fontSize: '0.75rem',
-                                fontWeight: 'normal',
-                                backgroundColor: 'transparent',
-                                color: 'var(--accent-blue)',
-                                border: '1px solid var(--accent-blue)',
-                              }}
-                            >
-                              <i className="fas fa-users me-1"></i>
-                              {mode} · {jurorCount} juror{jurorCount !== 1 ? 's' : ''}
-                            </span>
-                          );
-                        })()}
-                        {!pipe.prompt_guard?.request?.length &&
-                          !pipe.prompt_guard?.response?.length &&
-                          !pipe.judge?.enabled &&
-                          !pipe.jury?.enabled && (
-                            <span className="text-muted fst-italic" style={{ fontSize: '0.8rem' }}>
-                              No content moderation features enabled
-                            </span>
-                          )}
-                      </div>
-                    </td>
-                    <td>
-                      <div style={{ fontSize: '0.8rem' }}>
-                        {(() => {
-                          const la = lastActivityOf(pipe);
-                          return la ? (
-                            <span title={new Date(la).toLocaleString()}>{timeAgo(la)}</span>
-                          ) : (
-                            <span className="text-muted">Never</span>
-                          );
-                        })()}
-                      </div>
-                    </td>
-                    <td className="align-middle">
-                      <div className="d-flex gap-2 align-items-center">
-                        <button
-                          className="btn btn-sm btn-primary"
-                          onClick={e => {
-                            e.stopPropagation();
-                            editPipe(pipe);
-                          }}
-                          title="Edit pipe"
-                        >
-                          <i className="fas fa-edit"></i>
-                        </button>
-                        <DeleteButton
-                          onDelete={() => handleDelete(pipe.id)}
-                          className="btn-sm"
-                          title="Delete pipe"
-                        />
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                          </small>
+                        )}
+                      </td>
+                      <td>
+                        {pipe.route ? (
+                          <code style={{ fontSize: '0.8rem' }}>{pipe.route}</code>
+                        ) : (
+                          <span className="text-muted fst-italic" style={{ fontSize: '0.8rem' }}>
+                            No route configured
+                          </span>
+                        )}
+                      </td>
+                      <td>{providerDisplayName(pipe)}</td>
+                      <td>
+                        {modelAffected ? (
+                          <span
+                            className="badge"
+                            style={{
+                              fontSize: '0.75rem',
+                              fontWeight: 'normal',
+                              backgroundColor: 'rgba(245, 158, 11, 0.1)',
+                              color: 'var(--bs-warning-text-emphasis)',
+                              border: '1px solid var(--bs-warning)',
+                            }}
+                            title={references
+                              .filter(r => r.model === modelName)
+                              .map(r => `${r.model} ${removalPhrase(r)}`)
+                              .join('\n')}
+                            data-testid={`pipes-model-pill-warn-${pipe.id}`}
+                          >
+                            <i className="fas fa-triangle-exclamation me-1" aria-hidden="true" />
+                            {modelName}
+                          </span>
+                        ) : (
+                          <span
+                            className="badge"
+                            style={{
+                              fontSize: '0.75rem',
+                              fontWeight: 'normal',
+                              backgroundColor: 'transparent',
+                              color: 'var(--accent-blue)',
+                              border: '1px solid var(--accent-blue)',
+                            }}
+                          >
+                            {modelName || 'Unknown'}
+                          </span>
+                        )}
+                      </td>
+                      <td>
+                        {pipe.status === 'enabled' ? (
+                          <span className="badge text-bg-success">Enabled</span>
+                        ) : (
+                          <span className="badge text-bg-secondary">Disabled</span>
+                        )}
+                      </td>
+                      <td>
+                        <div className="d-flex flex-column gap-1 align-items-start">
+                          {(() => {
+                            const pg = pipe.prompt_guard;
+                            const reqCount = pg?.request?.length || 0;
+                            const resCount = pg?.response?.length || 0;
+                            const total = reqCount + resCount;
+                            if (total === 0) return null;
+                            const parts: string[] = [];
+                            if (reqCount > 0) {
+                              const action = pg!.request![0].regex?.action || 'reject';
+                              parts.push(`${reqCount} req · ${action}`);
+                            }
+                            if (resCount > 0) {
+                              const action = pg!.response![0].regex?.action || 'reject';
+                              parts.push(`${resCount} res · ${action}`);
+                            }
+                            return (
+                              <span
+                                className="badge"
+                                style={{
+                                  fontSize: '0.75rem',
+                                  fontWeight: 'normal',
+                                  backgroundColor: 'transparent',
+                                  color: 'var(--accent-blue)',
+                                  border: '1px solid var(--accent-blue)',
+                                }}
+                              >
+                                <i className="fas fa-shield-alt me-1"></i>
+                                {parts.join(', ')}
+                              </span>
+                            );
+                          })()}
+                          {(() => {
+                            const j = pipe.judge;
+                            if (!j?.enabled) return null;
+                            const mode = j.mode === 'moderation' ? 'moderation' : 'llm';
+                            const provider = j.llm?.provider_type || '';
+                            const providerLabel: Record<string, string> = {
+                              openai: 'openai',
+                              anthropic: 'anthropic',
+                              gemini: 'gemini',
+                              bedrock: 'bedrock',
+                              azure_openai: 'azure',
+                              ollama: 'ollama',
+                            };
+                            const label =
+                              mode === 'moderation'
+                                ? `moderation · ${providerLabel[provider] || provider}`
+                                : `llm · ${providerLabel[provider] || provider}`;
+                            return (
+                              <span
+                                className="badge"
+                                style={{
+                                  fontSize: '0.75rem',
+                                  fontWeight: 'normal',
+                                  backgroundColor: 'transparent',
+                                  color: 'var(--accent-blue)',
+                                  border: '1px solid var(--accent-blue)',
+                                }}
+                              >
+                                <i className="fas fa-gavel me-1"></i>
+                                {label}
+                              </span>
+                            );
+                          })()}
+                          {(() => {
+                            const jury = pipe.jury;
+                            if (!jury?.enabled) return null;
+                            const jurorCount = jury.jurors?.length || 0;
+                            const mode = jury.mode || 'parallel';
+                            return (
+                              <span
+                                className="badge"
+                                style={{
+                                  fontSize: '0.75rem',
+                                  fontWeight: 'normal',
+                                  backgroundColor: 'transparent',
+                                  color: 'var(--accent-blue)',
+                                  border: '1px solid var(--accent-blue)',
+                                }}
+                              >
+                                <i className="fas fa-users me-1"></i>
+                                {mode} · {jurorCount} juror{jurorCount !== 1 ? 's' : ''}
+                              </span>
+                            );
+                          })()}
+                          {!pipe.prompt_guard?.request?.length &&
+                            !pipe.prompt_guard?.response?.length &&
+                            !pipe.judge?.enabled &&
+                            !pipe.jury?.enabled && (
+                              <span
+                                className="text-muted fst-italic"
+                                style={{ fontSize: '0.8rem' }}
+                              >
+                                No content moderation features enabled
+                              </span>
+                            )}
+                        </div>
+                      </td>
+                      <td>
+                        <div style={{ fontSize: '0.8rem' }}>
+                          {(() => {
+                            const la = lastActivityOf(pipe);
+                            return la ? (
+                              <span title={new Date(la).toLocaleString()}>{timeAgo(la)}</span>
+                            ) : (
+                              <span className="text-muted">Never</span>
+                            );
+                          })()}
+                        </div>
+                      </td>
+                      <td className="align-middle">
+                        <div className="d-flex gap-2 align-items-center">
+                          <button
+                            className="btn btn-sm btn-primary"
+                            onClick={e => {
+                              e.stopPropagation();
+                              editPipe(pipe);
+                            }}
+                            title="Edit pipe"
+                          >
+                            <i className="fas fa-edit"></i>
+                          </button>
+                          <DeleteButton
+                            onDelete={() => handleDelete(pipe.id)}
+                            className="btn-sm"
+                            title="Delete pipe"
+                          />
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -661,6 +733,40 @@ const PipesPage: React.FC = () => {
           width="384px"
         />
       </div>
+
+      {removalStrip && (
+        <div
+          className="alert alert-warning d-flex align-items-start gap-3"
+          role="status"
+          data-testid="surfaces-model-removal-strip"
+        >
+          <i className="fas fa-triangle-exclamation mt-1" aria-hidden="true" />
+          <div className="flex-grow-1">
+            <strong>{removalStrip}</strong>
+            {removalGroups.length > 1 && (
+              <details className="mt-1" data-testid="surfaces-model-removal-details">
+                <summary
+                  className="fw-bold"
+                  style={{ cursor: 'pointer' }}
+                  data-testid="surfaces-model-removal-toggle"
+                >
+                  Show models and Surfaces
+                </summary>
+                <ul className="list-unstyled mt-2 mb-0 d-grid gap-1 small">
+                  {removalGroups.map(group => (
+                    <li key={group.model}>
+                      <code>{group.model}</code> {removalPhrase(group)}
+                      <span className="d-block opacity-75">
+                        {group.pipes.map(p => p.name).join(', ')}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </div>
+        </div>
+      )}
 
       {renderLLMPipesList()}
     </div>

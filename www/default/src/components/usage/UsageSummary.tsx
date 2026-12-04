@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import {
+  BILLED_SPEND_HINT,
   formatUsd,
   indexByKey,
   sumWindow,
@@ -30,7 +31,8 @@ interface UsageSummaryProps {
  * Window-scoped usage summary derived from the same telemetry series that feed
  * the charts, so the headline figures and the graphs share one data source and
  * stay in sync as the time-range slider moves. Totals cover the selected window,
- * not the calendar month.
+ * not the calendar month. Spend is at the catalog price whoever's key served the
+ * call; billed is the part charged to the account, which budgets count.
  */
 const UsageSummary: React.FC<UsageSummaryProps> = ({
   series,
@@ -60,17 +62,26 @@ const UsageSummary: React.FC<UsageSummaryProps> = ({
       <div className="card-body">
         <div className="row mb-3">
           <div className="col-md-4">
-            <div className="card border-0 bg-light">
+            <div className="card border-0 bg-light h-100">
               <div className="card-body">
                 <div className="text-muted">
                   <small>Spend</small>
                 </div>
-                <h4 className="mb-0">{formatUsd(primary.cost)}</h4>
+                <h4 className="mb-0" data-testid="usage-summary-spend">
+                  {formatUsd(primary.cost)}
+                </h4>
+                <small
+                  className="text-muted"
+                  data-testid="usage-summary-billed"
+                  title={BILLED_SPEND_HINT}
+                >
+                  {formatUsd(primary.billed)} billed
+                </small>
               </div>
             </div>
           </div>
           <div className="col-md-4">
-            <div className="card border-0 bg-light">
+            <div className="card border-0 bg-light h-100">
               <div className="card-body">
                 <div className="text-muted">
                   <small>Tokens</small>
@@ -80,7 +91,7 @@ const UsageSummary: React.FC<UsageSummaryProps> = ({
             </div>
           </div>
           <div className="col-md-4">
-            <div className="card border-0 bg-light">
+            <div className="card border-0 bg-light h-100">
               <div className="card-body">
                 <div className="text-muted">
                   <small>Requests</small>
@@ -102,6 +113,7 @@ const UsageSummary: React.FC<UsageSummaryProps> = ({
                 <tr>
                   <th>{itemHeading}</th>
                   <th>Spend</th>
+                  <th>Billed</th>
                   <th>Tokens</th>
                   <th>Requests</th>
                 </tr>
@@ -116,6 +128,7 @@ const UsageSummary: React.FC<UsageSummaryProps> = ({
                       </div>
                     </td>
                     <td>{formatUsd(row.totals.cost)}</td>
+                    <td>{formatUsd(row.totals.billed)}</td>
                     <td>{row.totals.tokens.toLocaleString()}</td>
                     <td>{row.totals.requests.toLocaleString()}</td>
                   </tr>

@@ -22,7 +22,7 @@ term can be found in `src/`.
 | **Catalogue member** | One LLM Surface (optionally a Variant) listed in an IDE Surface's Catalogue. Distinct from a Member. |
 | **Bootstrap** | The public discovery document an IDE Surface serves so an editor can configure itself and sign in. |
 | **Anthropic pass-through** | An IDE Surface setting that sends Anthropic Messages requests to Anthropic Catalogue members as the caller wrote them, and returns the answer unchanged, instead of converting either. |
-| **Project** | The Team a request names as the project it is for, on an IDE Surface with project attribution. Its usage counts against that Team only. |
+| **Project** | The Team a request names as the project it is for, on an IDE Surface with project attribution. Its usage counts against that Team only. A project is a Team; there is no separate project record. |
 | **Personal key** | An API key an IDE Surface issues to a developer who signs in, which identifies the Caller as that developer. |
 | **Access Point** | Where callers reach a Surface: its URL on a Listener. Owns caller authentication. _Avoid: ingress, entry point, endpoint._ |
 | **Listener** | A configured network endpoint that serves Access Points. One Listener may serve many. _Avoid: port, socket, server._ |
@@ -40,6 +40,7 @@ term can be found in `src/`.
 | --- | --- |
 | **Provider** | The vendor adapter behind an LLM Surface, such as OpenAI, Anthropic, Google Gemini, AWS Bedrock, Azure OpenAI, Microsoft 365 Copilot, or any OpenAI-compatible endpoint. |
 | **Model catalog** | The editable list of providers, models, and prices Agent Stream uses for routing and cost. Shown on the Models page. Spelled _catalog_, as the dashboard shows it; _Catalogue_ is the IDE Surface menu. |
+| **Model list** | A published version of the built-in Model catalog, identified by its version. Appliances install a newer one by themselves. |
 | **Client API dialect** | The request format a Caller uses: OpenAI Chat Completions, Anthropic Messages, or OpenAI Responses. Any dialect can reach any provider. Called a _skin_ in code. |
 | **Key source** | Where the credential sent on one model call came from: the Caller's own key (`client`), a secret stored by the Surface's tenant (`customer`), or the operator's key (`platform`). Client and customer keys are _owned_ keys. |
 | **Billed cost** | The part of a call's catalog-priced cost charged to the account: nothing on an owned key, all of it on a platform key. |
@@ -118,11 +119,15 @@ deny is final. On traffic from peer appliances, Trust Fabric policy runs first.
 | **Governance Record** | A signed, tamper-evident record of one model interaction: prompt, stage outcomes, completion, and metrics, issued as a W3C Verifiable Credential signed by the Appliance DID. |
 | **Hash chain** | The per-Surface chain linking each Governance Record to the one before it, so deleting or reordering a record is detectable. |
 | **Chain verification** | Checking the signatures and links of a Surface's Governance Records. |
+| **Trace** | One request and everything done for it, on every appliance it crosses, named by one trace id that every record of it carries. A Caller can name the trace its request continues; otherwise Agent Stream starts one. |
+| **Span** | One appliance's handling of one call within a Trace, with its own span id. Agent Stream gives each request to a Surface its own span. |
+| **Parent span** | The span a Caller names as the one its request was made from, within the same Trace. A record of the request points to it; it is the Caller's claim, not proof of where the request came from. |
 | **Multimedia store** | Storage for media attached to recorded interactions, encrypted when encryption at rest is enabled. |
 | **LLM drift** | A change over time in how a model behaves on a Surface, measured against a **Baseline** across **drift dimensions**. |
 | **Drift Harness** | The Surface element that captures traffic and replays it to evaluate drift. |
 | **Integration** | A configured destination for events and exports, such as a webhook, Slack, email, or a stream. |
 | **Event** | Something that happened, such as a Surface execution or a budget breach, carrying runtime values that Integrations deliver. Distinct from an in-dashboard notification. |
+| **Event id** | The identifier Agent Stream gives an integration event when it is created, the same on every delivery of that event. |
 | **Runtime variable** | A named value carried by an Event, such as `SURFACE_ID`, that an Integration template can insert. |
 
 ## Trust fabric

@@ -67,7 +67,12 @@ const TeamForm: React.FC<TeamFormProps> = ({
             />
           </Tab>
           <Tab eventKey="limits" title="Caps & Limits">
-            <TeamLimitsTab team={team} onUpdate={onUpdate} />
+            <TeamLimitsTab
+              team={team}
+              usage={usage}
+              usageLoading={usageLoading}
+              onUpdate={onUpdate}
+            />
           </Tab>
           <Tab eventKey="usage" title="Usage" disabled={isNew}>
             <TeamUsageTab teamId={team.id} usage={usage} usageLoading={usageLoading} />

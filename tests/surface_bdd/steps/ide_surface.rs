@@ -76,7 +76,22 @@ async fn caller_sends_anthropic_message_with_own_key(
     header: String,
     value: String,
 ) {
-    send_anthropic_message_with_front_door_header(world, &surface_name, &model, &header, &value, true).await;
+    let own_key = Some(("x-api-key", OWN_ANTHROPIC_KEY));
+    send_anthropic_message_with_front_door_header(world, &surface_name, &model, &header, &value, own_key).await;
+}
+
+#[when(
+    expr = "the caller sends an Anthropic Messages request for model {string} to IDE Surface {string} with their own Anthropic sign-in and header {string} value {string}"
+)]
+async fn caller_sends_anthropic_message_with_own_sign_in(
+    world: &mut SurfaceWorld,
+    model: String,
+    surface_name: String,
+    header: String,
+    value: String,
+) {
+    let own_sign_in = Some(("authorization", OWN_ANTHROPIC_SIGN_IN));
+    send_anthropic_message_with_front_door_header(world, &surface_name, &model, &header, &value, own_sign_in).await;
 }
 
 #[when(
@@ -89,23 +104,59 @@ async fn caller_sends_anthropic_message_without_own_key(
     header: String,
     value: String,
 ) {
-    send_anthropic_message_with_front_door_header(world, &surface_name, &model, &header, &value, false).await;
+    send_anthropic_message_with_front_door_header(world, &surface_name, &model, &header, &value, None).await;
 }
 
-#[then(expr = "the caller is told to send their own Anthropic credential")]
+#[then(expr = "the caller is told in the Anthropic error format to send their own Anthropic credential")]
 async fn caller_is_told_to_send_own_anthropic_credential(world: &mut SurfaceWorld) {
     let response = world
         .caller_response
         .as_ref()
         .expect("caller response should be recorded");
     assert_eq!(response.status, 401, "expected the request to be refused, got {}: {}", response.status, response.text);
+    assert_eq!(response.body["type"], "error", "expected an Anthropic error, got {}", response.text);
+    assert_eq!(response.body["error"]["type"], "authentication_error", "got {}", response.text);
     assert!(
-        response
-            .text
-            .contains("your own Anthropic credential"),
+        response.body["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("your own Anthropic credential")),
         "expected the refusal to ask for the caller's own credential, got {}",
         response.text
     );
+}
+
+#[when(
+    expr = "the caller sends a chat completion request for model {string} to IDE Surface {string} with header {string} value {string}"
+)]
+async fn caller_sends_chat_completion_with_front_door_header(
+    world: &mut SurfaceWorld,
+    model: String,
+    surface_name: String,
+    header: String,
+    value: String,
+) {
+    let route = route_for_surface(world, &surface_name);
+    let path = format!("{}/v1/chat/completions", route.trim_end_matches('/'));
+    let body = json!({
+        "model": model,
+        "messages": [{ "role": "user", "content": DEFAULT_CALLER_PROMPT }]
+    });
+    let response = world
+        .admin_client()
+        .post_caller_json_with_header(&path, body, &header, &value)
+        .await;
+    world.last_caller_prompt = Some(DEFAULT_CALLER_PROMPT.to_string());
+    world.caller_response = Some(response);
+}
+
+#[then(expr = "the caller is told the IDE Surface does not accept that API format")]
+async fn caller_is_told_the_api_format_is_not_accepted(world: &mut SurfaceWorld) {
+    let response = world
+        .caller_response
+        .as_ref()
+        .expect("caller response should be recorded");
+    assert_eq!(response.status, 404, "expected the request to be refused, got {}: {}", response.status, response.text);
+    assert_eq!(response.body["error"]["code"], "ingress_format_not_accepted", "got {}", response.text);
 }
 
 #[when(expr = "the caller sends an Anthropic Messages request for model {string} to IDE Surface {string}")]
@@ -114,7 +165,92 @@ async fn caller_sends_anthropic_message_to_ide_surface(
     model: String,
     surface_name: String,
 ) {
-    send_anthropic_message(world, &surface_name, &model, false).await;
+    send_anthropic_message(world, &surface_name, &model, false, None, None).await;
+}
+
+#[given(
+    expr = "the caller has sent an Anthropic Messages request for model {string} to IDE Surface {string} with caller API key {string}"
+)]
+async fn caller_has_sent_anthropic_message_with_api_key(
+    world: &mut SurfaceWorld,
+    model: String,
+    surface_name: String,
+    api_key: String,
+) {
+    send_anthropic_message(world, &surface_name, &model, false, None, Some(&api_key)).await;
+    let response = caller_response(world);
+    assert_eq!(response.status, 200, "expected the message to be served, got {}: {}", response.status, response.text);
+}
+
+#[when(
+    expr = "the caller counts the tokens of an Anthropic Messages request for model {string} on IDE Surface {string}"
+)]
+async fn caller_counts_anthropic_tokens(
+    world: &mut SurfaceWorld,
+    model: String,
+    surface_name: String,
+) {
+    count_anthropic_tokens(world, &surface_name, &model, None).await;
+}
+
+#[when(
+    expr = "the caller counts the tokens of an Anthropic Messages request for model {string} on IDE Surface {string} with caller API key {string}"
+)]
+async fn caller_counts_anthropic_tokens_with_api_key(
+    world: &mut SurfaceWorld,
+    model: String,
+    surface_name: String,
+    api_key: String,
+) {
+    count_anthropic_tokens(world, &surface_name, &model, Some(&api_key)).await;
+}
+
+#[then(expr = "the caller receives the token count from provider {string} unchanged")]
+async fn caller_receives_token_count_unchanged(
+    world: &mut SurfaceWorld,
+    provider_name: String,
+) {
+    let response = caller_response(world);
+    assert_eq!(response.status, 200, "expected a token count, got {}: {}", response.status, response.text);
+    assert_eq!(
+        response.body,
+        json!({ "input_tokens": 11 }),
+        "expected provider {provider_name:?}'s own count, got {}",
+        response.text
+    );
+}
+
+#[then(expr = "the caller is rejected by source authentication in the Anthropic error format")]
+async fn caller_is_rejected_by_source_authentication_as_anthropic(world: &mut SurfaceWorld) {
+    let response = caller_response(world);
+    assert_eq!(
+        response.status, 401,
+        "expected a source authentication rejection, got {}: {}",
+        response.status, response.text
+    );
+    assert_eq!(response.body["type"], "error", "expected an Anthropic error, got {}", response.text);
+    assert_eq!(response.body["error"]["type"], "authentication_error", "got {}", response.text);
+    assert_eq!(
+        response
+            .headers
+            .get("x-agent-stream-ingress-skin")
+            .map(String::as_str),
+        Some("anthropic_messages"),
+        "expected the Anthropic Messages skin"
+    );
+}
+
+#[when(
+    expr = "the caller sends an Anthropic Messages request with body field {string} value {string} for model {string} to IDE Surface {string}"
+)]
+async fn caller_sends_anthropic_message_with_body_field_to_ide_surface(
+    world: &mut SurfaceWorld,
+    field: String,
+    value: String,
+    model: String,
+    surface_name: String,
+) {
+    send_anthropic_message(world, &surface_name, &model, false, Some((field.as_str(), value.as_str())), None).await;
 }
 
 #[when(expr = "the caller sends a streamed Anthropic Messages request for model {string} to IDE Surface {string}")]
@@ -123,7 +259,25 @@ async fn caller_sends_streamed_anthropic_message_to_ide_surface(
     model: String,
     surface_name: String,
 ) {
-    send_anthropic_message(world, &surface_name, &model, true).await;
+    send_anthropic_message(world, &surface_name, &model, true, None, None).await;
+}
+
+#[then(expr = "the caller is told the model cannot be served as an Anthropic pass-through")]
+async fn caller_is_told_model_cannot_be_passed_through(world: &mut SurfaceWorld) {
+    let response = world
+        .caller_response
+        .as_ref()
+        .expect("caller response should be recorded");
+    assert_eq!(response.status, 400, "expected a pass-through refusal, got {}: {}", response.status, response.text);
+    assert_eq!(response.body["type"], "error", "expected an Anthropic error, got {}", response.text);
+    assert_eq!(response.body["error"]["type"], "invalid_request_error", "got {}", response.text);
+    assert!(
+        response.body["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("cannot be served as an Anthropic pass-through")),
+        "expected the pass-through refusal, got {}",
+        response.text
+    );
 }
 
 #[then(expr = "the caller receives the Anthropic message from provider {string} unchanged")]
@@ -347,18 +501,41 @@ async fn member_invokes_model_through_ide_surface_for_project(
     surface_name: String,
     project: String,
 ) {
-    let route = route_for_surface(world, &surface_name);
+    invoke_through_ide_surface_for_project(world, &member_name, &model, &surface_name, &project, false).await;
+}
+
+#[when(expr = "member {string} streams model {string} through IDE Surface {string} for project {string}")]
+async fn member_streams_model_through_ide_surface_for_project(
+    world: &mut SurfaceWorld,
+    member_name: String,
+    model: String,
+    surface_name: String,
+    project: String,
+) {
+    invoke_through_ide_surface_for_project(world, &member_name, &model, &surface_name, &project, true).await;
+}
+
+async fn invoke_through_ide_surface_for_project(
+    world: &mut SurfaceWorld,
+    member_name: &str,
+    model: &str,
+    surface_name: &str,
+    project: &str,
+    stream: bool,
+) {
+    let route = route_for_surface(world, surface_name);
     let path = format!("{}/v1/chat/completions", route.trim_end_matches('/'));
-    let (header, value) = member_identity_header(world, &member_name);
+    let (header, value) = member_identity_header(world, member_name);
     let response = world
         .admin_client()
         .post_caller_json_with_headers(
             &path,
             json!({
                 "model": model,
+                "stream": stream,
                 "messages": [{ "role": "user", "content": DEFAULT_CALLER_PROMPT }]
             }),
-            [(header.as_str(), value.as_str()), ("X-Agent-Stream-Project", project.as_str())],
+            [(header.as_str(), value.as_str()), ("X-Agent-Stream-Project", project)],
         )
         .await;
     world.last_caller_prompt = Some(DEFAULT_CALLER_PROMPT.to_string());
@@ -395,13 +572,47 @@ async fn caller_is_told_to_name_a_project(world: &mut SurfaceWorld) {
     assert_eq!(response.body["error"]["code"], "project_required", "unexpected refusal: {}", response.text);
 }
 
+#[given(expr = "the caller has cached a chat completion for model {string} through IDE Surface {string}")]
+async fn caller_has_cached_chat_completion_through_ide_surface(
+    world: &mut SurfaceWorld,
+    model: String,
+    surface_name: String,
+) {
+    send_chat_completion_to_ide_surface(world, &model, &surface_name).await;
+    let response = world
+        .caller_response
+        .as_ref()
+        .expect("cache-populating response should be recorded");
+    assert_eq!(
+        response.status, 200,
+        "expected cache-populating request to succeed, got {}: {}",
+        response.status, response.text
+    );
+    assert_eq!(
+        response
+            .headers
+            .get("x-agent-stream-cache")
+            .map(String::as_str),
+        Some("miss"),
+        "expected cache-populating request to report a miss"
+    );
+}
+
 #[when(expr = "the caller sends a chat completion request for model {string} to IDE Surface {string}")]
 async fn caller_sends_chat_completion_for_model_to_ide_surface(
     world: &mut SurfaceWorld,
     model: String,
     surface_name: String,
 ) {
-    let route = route_for_surface(world, &surface_name);
+    send_chat_completion_to_ide_surface(world, &model, &surface_name).await;
+}
+
+async fn send_chat_completion_to_ide_surface(
+    world: &mut SurfaceWorld,
+    model: &str,
+    surface_name: &str,
+) {
+    let route = route_for_surface(world, surface_name);
     let path = format!("{}/v1/chat/completions", route.trim_end_matches('/'));
     let response = world
         .admin_client()

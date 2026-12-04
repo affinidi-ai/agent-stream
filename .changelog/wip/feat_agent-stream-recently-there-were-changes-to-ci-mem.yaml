@@ -1,0 +1,26 @@
+branch: feat/agent-stream-recently-there-were-changes-to-ci-mem
+changes:
+  added:
+    - timestamp: '2026-12-03T12:00:00.000Z'
+      title: Add make ci-happy-quick and ci-happy-full to run CI's blocking jobs locally
+      description: >-
+        `make ci-happy-quick` runs CI's format, lint, dependency, docs, Gherkin, changelog and
+        toolchain checks side by side without tests; `make ci-happy-full` (alias `make ci-happy`)
+        also runs the frontend job, coverage and the surface BDD suite. Each CI job has its own
+        `ci-<job>` target so a failing job can be rerun alone. The parallel runner behind
+        `make local` now reports each group as it ends and names groups still running every
+        30 seconds (`PROGRESS_SECS`), and a new `local-tooling` CI job tests it.
+    - timestamp: '2026-12-03T12:30:00.000Z'
+      title: Add make clean-stale to prune stale cargo build artifacts from target/
+      description: >-
+        Cargo never removes the incremental caches and artifacts of old build configurations,
+        so target/ grows without bound. `make clean-stale` keeps the newest incremental cache
+        per crate name, removes the others once untouched for `INCREMENTAL_KEEP_HOURS` (168),
+        and, with the optional `cargo-sweep` that `make install-rust-deps` now installs, removes
+        artifacts untouched for `SWEEP_KEEP_DAYS` (7). `make local` and `make ci-happy-*` run it
+        first; `SKIP_CLEAN_STALE=1` skips it. The `local-tooling` CI job tests it.
+  changed: []
+  fixed: []
+  removed: []
+  security: []
+  breaking: []

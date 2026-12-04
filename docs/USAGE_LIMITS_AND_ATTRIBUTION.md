@@ -130,11 +130,13 @@ It does nothing when `team_attribution` is absent or disabled. Otherwise, in ord
 3. **Access.** Refuse a disabled Member (`403 member_not_permitted`), a caller in no
    enabled Team (`403 team_required`), or a caller in none of `allowed_teams`
    (`403 team_not_permitted`). A request that names a project narrows the Teams to that
-   one (`403 project_not_permitted` when it is not one of them), which must itself pass
-   these checks; see [Project attribution](#project-attribution).
+   one, which must itself be permitted; otherwise it is refused with
+   `403 project_not_permitted`. See [Project attribution](#project-attribution).
 4. **Model allow-list.** Refuse a requested `model` not in the Member's
-   `allowed_models` (`403 model_not_allowed`). A request that omits `model` is never
-   refused here.
+   `allowed_models` (`403 model_not_allowed`). On a request an IDE Surface dispatched,
+   the model checked is the one the member LLM Surface runs (after its Variant and
+   routing), the model that discovery lists, not the Catalogue id the caller named. A
+   request that omits `model` is never refused here.
 5. **Per-Member rate limits** (only with `enforce`). Over `requests_per_minute` or
    `tokens_per_minute` in the trailing 60 s: `429 member_rate_limit_exceeded`.
 6. **Token caps** (only with `enforce`). The Member's `monthly_token_cap` in its
@@ -180,7 +182,13 @@ name that matches exactly one of them, ignoring case
 Team: its caps and budgets are the only Team ones checked, and the request's usage, spend
 and token counts are recorded against that Team alone, in the usage series, the Team
 usage view and the spend report. A Member on several projects is charged only to the one
-each request names. The Member's own limits apply as before. See
+each request names.
+
+The caller's other Teams neither see nor cap such a request, so a developer in several
+Teams can name whichever one still has budget left. The Member's own budget, token cap and
+rate limits apply to every request as before: set them to bound each developer's total.
+The per-Member rows of a Team's usage view are each Member's usage within that Team
+(`team:{id}:member:{id}`). See
 [IDE_SURFACES.md](IDE_SURFACES.md#project-attribution) for the setting, its refusals and
 naming the project from a client.
 
@@ -188,8 +196,17 @@ naming the project from a client.
 
 Member and Team budgets count **billed cost** only, recorded after each request
 against the Member's budget period and each Team's calendar month
-([`src/teams/usage_tracker.rs`](../src/teams/usage_tracker.rs)). Token caps count
-every token on any key.
+([`src/teams/usage_tracker.rs`](../src/teams/usage_tracker.rs)). Token caps and Member
+`tokens_per_minute` count every token on any key, including Anthropic prompt-cache
+writes and reads
+([INFERENCE_CONTROLS.md](INFERENCE_CONTROLS.md#provider-prompt-caching)).
+
+The dashboard's budget bars (the Teams and Members lists, and the Caps & Limits tabs)
+show the figure the budget is enforced on: billed cost in each Team's or Member's own
+budget period, from the usage routes below. A Team's or Member's Usage tab shows both:
+**Spend** is catalog cost, whoever's key served the call, and **Billed** is the part
+the budget counts. A call on the caller's own key, such as a developer's own Anthropic
+sign-in forwarded by an IDE Surface, adds to Spend but not to Billed.
 
 A spent budget is checked at each model call that would bill it
 ([`src/teams/call_budget.rs`](../src/teams/call_budget.rs)), not at the team gate:
@@ -231,7 +248,9 @@ Moving the anchor later starts a fresh period at once.
 | Route | Permission | Returns |
 | --- | --- | --- |
 | `GET /v1/members/{id}/usage` | `members.view` | The spend and tokens the gate enforces against, with `period_start` and `period_end` |
+| `GET /v1/members/usage` | `members.view` | The same for every Member the caller can list |
 | `GET /v1/teams/{id}/usage` | `teams.view` | The Team's current-month usage |
+| `GET /v1/teams/usage` | `teams.view` | Every listed Team's current-month spend and tokens, without the per-Member breakdown |
 
 ## Surface usage limits
 
@@ -258,7 +277,8 @@ Moving the anchor later starts a fresh period at once.
 Usage is kept per Surface and scope key (`cumulative`, `stage:llm`, `stage:judge`,
 `stage:jury`, `stage:decider`, `stage:juror:{index}`) in UTC calendar-month buckets
 ([`src/pipes/budget_tracker.rs`](../src/pipes/budget_tracker.rs)). It counts catalog
-cost, whoever's key served the call. Before a request runs, the front door checks the
+cost and every token, prompt-cache writes and reads included, whoever's key served the
+call, from live and Sandbox calls alike. Before a request runs, the front door checks the
 limits for every stage the Surface can execute (the LLM stage, an enabled Judge and
 Decider, and each enabled Juror). When any has reached its cap, the request is
 refused with `429` (`rate_limit_error`, `rate_limit_exceeded`) and recorded as a
@@ -321,10 +341,16 @@ raised this month is not raised again for the changed budget.
 Every model call's tokens and cost are counted per stage: `llm`, `judge`, `jury`,
 `decider` (`StageUsage`). The usage time series keeps a Surface total
 (`surface:{id}`), each stage (`surface:{id}:stage:{stage}`), each Member
-(`member:{id}`, `member:{id}:surface:{id}`), and each Team (`team:{id}`)
-([`src/telemetry/mod.rs`](../src/telemetry/mod.rs)). A blocked request records the
-spend incurred before the block. `pipe.executed` and Governance Records carry
-`usage_by_stage` and `currency`; see [OBSERVABILITY.md](OBSERVABILITY.md) and
+(`member:{id}`, `member:{id}:surface:{id}`), each Team (`team:{id}`), and each Member
+within a Team (`team:{id}:member:{id}`)
+([`src/telemetry/mod.rs`](../src/telemetry/mod.rs)). A call an IDE Surface dispatched
+counts once in the Member, Team and appliance-wide series, from its Catalogue
+member's record ([IDE_SURFACES.md](IDE_SURFACES.md#attribution-to-the-ide-surface)).
+Agent Stream 1.0.2 and earlier counted it twice; see
+[Usage recorded by Agent Stream 1.0.2 and earlier](#usage-recorded-by-agent-stream-102-and-earlier).
+A blocked request records the spend incurred before the block. `pipe.executed` and
+Governance Records carry `usage_by_stage` and `currency`; see
+[OBSERVABILITY.md](OBSERVABILITY.md) and
 [GOVERNANCE_RECORDS.md](GOVERNANCE_RECORDS.md#metrics).
 
 ![A Surface's Monitoring cards for the main LLM, Judge, and Jury stages, each with latency and tokens over the selected window, and a total-cost card split into LLM, Judge, Jury, and Decider.](assets/diagrams/screenshot-usage-limits-per-stage-cost.png)
@@ -357,18 +383,28 @@ window in one batched read, drops entities with no activity, and sorts by spend.
   "rows": [
     { "dimension": "team", "id": "...", "label": "Platform", "cost_usd": 812.30, "catalog_cost_usd": 812.30,
       "billed_cost_usd": 700.00, "tokens": 6120000, "requests": 2900,
-      "requests_by_key_source": { "client": 100, "customer": 300, "platform": 2500 } }
+      "requests_by_key_source": { "client": 100, "customer": 300, "platform": 2500 },
+      "in_totals": true }
   ]
 }
 ```
 
 `cost_usd` (alias `catalog_cost_usd`) is catalog cost; `billed_cost_usd` is the part
-billed to the account. `requests_by_key_source` counts requests by the key their main
-call sent; requests recorded before key sources were counted carry none, so it can
-sum to less than `requests`.
+billed to the account. When the window starts before the instant in
+`GET /v1/telemetry/history`, the report carries it as `double_counted_before`. An IDE
+Surface's row repeats the calls its Catalogue members served, so it is listed with
+`in_totals: false` and left out of the totals; every other row has `in_totals: true`.
+With `scope=all`, the totals add every dimension, so a call counts once for its Team,
+once for its Member and once for its Surface. `requests_by_key_source` counts requests
+by the key their main call sent; requests recorded before key sources were counted
+carry none, so it can sum to less than `requests`.
 
 The CSV form is a download (`Content-Disposition`) with RFC 4180 escaping and the
-columns `dimension,id,label,cost_usd,tokens,requests,billed_cost_usd,requests_client,requests_customer,requests_platform`.
+columns `dimension,id,label,cost_usd,tokens,requests,billed_cost_usd,requests_client,requests_customer,requests_platform,in_totals`.
+`in_totals` is `false` on an IDE Surface's row, which repeats its Catalogue members'
+calls: leave those rows out when adding up the Surface rows. A CSV report whose window
+starts before `double_counted_before` carries it in the
+`x-agent-stream-double-counted-before` response header.
 
 ## Breach alerts
 
@@ -461,10 +497,10 @@ Member twice. A new Member is flagged `auto_provisioned`, and the request fires 
 
 | Route | Permission |
 | --- | --- |
-| `GET /v1/members`, `GET /v1/members/{id}`, `GET /v1/members/{id}/usage` | `members.view` |
+| `GET /v1/members`, `GET /v1/members/{id}`, `GET /v1/members/{id}/usage`, `GET /v1/members/usage` | `members.view` |
 | `POST /v1/members`, `PUT /v1/members/{id}` | `members.edit` |
 | `DELETE /v1/members/{id}` | `members.delete` |
-| `GET /v1/teams`, `GET /v1/teams/{id}`, `GET /v1/teams/{id}/usage` | `teams.view` |
+| `GET /v1/teams`, `GET /v1/teams/{id}`, `GET /v1/teams/{id}/usage`, `GET /v1/teams/usage` | `teams.view` |
 | `POST /v1/teams`, `PUT /v1/teams/{id}`, `POST /v1/teams/{id}/members`, `DELETE /v1/teams/{id}/members/{member_id}` | `teams.edit` |
 | `DELETE /v1/teams/{id}` | `teams.delete` |
 | `GET /v1/spend-report` | `metrics.view_attributed` |
@@ -489,6 +525,30 @@ All default to administrator. See [RBAC.md](RBAC.md).
   row. A tenant-scoped or resource-scoped caller gets no Team or Member rows, only the
   Surface rows it can access.
 - The Surface cost budget alerts but never blocks.
+
+## Usage recorded by Agent Stream 1.0.2 and earlier
+
+Agent Stream 1.0.2 and earlier recorded a call an IDE Surface dispatched under both
+Surfaces in the shared usage series, so the usage they recorded can count such a call
+twice: in the Member, Team and appliance-wide series and in the spend report. They also
+kept no `team:{id}:member:{id}` series. Those samples cannot be told apart and corrected.
+When a later version first starts over a telemetry directory that already holds series,
+it records that instant in `usage-history.json` beside them
+([`src/telemetry/history.rs`](../src/telemetry/history.rs)), and
+`GET /v1/telemetry/history` (`metrics.view`) returns it as `double_counted_before`
+(`null` when the directory held no series, as on a fresh install). Any existing series
+sets it, including on an appliance that never had an IDE Surface, since a deleted IDE
+Surface leaves nothing to check. A marker file that cannot be read, parsed or written
+is set again at the next start, which can only move it later: it marks more of the
+history, never less. The dashboard marks a usage window that starts before it, and so
+does the spend report. Enforced budgets read the usage tracker, which never counted
+these calls twice.
+
+Those versions also left an Anthropic call's prompt-cache writes and reads out of its
+input tokens, so their token figures (usage series, spend report, activity log,
+Governance Records) are lower than a later version records for the same traffic, and a
+Member's, Team's or Surface's token count for the month of the upgrade mixes both. Cost
+is unaffected.
 
 ## Related
 

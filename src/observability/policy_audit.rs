@@ -351,6 +351,19 @@ pub fn record_policy_decision(event: PolicyDecisionEvent<'_>) {
     let trace_id = resolved_trace_id
         .as_deref()
         .unwrap_or_default();
+    let span = crate::observability::request_context::RequestSpan::current_for(resolved_trace_id.as_deref());
+    let span_id = span
+        .span_id
+        .as_deref()
+        .unwrap_or_default();
+    let parent_span_id = span
+        .parent_span_id
+        .as_deref()
+        .unwrap_or_default();
+    let trace_source = span
+        .trace_source
+        .map(crate::observability::trace_context::TraceSource::as_str)
+        .unwrap_or_default();
     let http_method = event
         .http_method
         .unwrap_or_default();
@@ -380,6 +393,9 @@ pub fn record_policy_decision(event: PolicyDecisionEvent<'_>) {
             http_method = http_method,
             http_path = path,
             trace_id = trace_id,
+            span_id = span_id,
+            parent_span_id = parent_span_id,
+            trace_source = trace_source,
             "policy decision: allow"
         );
     } else {
@@ -403,6 +419,9 @@ pub fn record_policy_decision(event: PolicyDecisionEvent<'_>) {
             http_method = http_method,
             http_path = path,
             trace_id = trace_id,
+            span_id = span_id,
+            parent_span_id = parent_span_id,
+            trace_source = trace_source,
             "policy decision: {}",
             decision
         );
@@ -513,6 +532,10 @@ pub(crate) struct CapturedDecision {
     pub deny_reason: Option<String>,
     pub caller_auth_method: Option<String>,
     pub http_method: Option<String>,
+    pub trace_id: Option<String>,
+    pub span_id: Option<String>,
+    pub parent_span_id: Option<String>,
+    pub trace_source: Option<String>,
 }
 
 /// Run `f` with a subscriber that captures `policy_audit` decision events, and
@@ -634,6 +657,10 @@ pub(crate) fn capture_decisions<F: FnOnce()>(f: F) -> Vec<CapturedDecision> {
             deny_reason: opt(m, "deny_reason"),
             caller_auth_method: opt(m, "caller_auth_method"),
             http_method: opt(m, "http_method"),
+            trace_id: opt(m, "trace_id"),
+            span_id: opt(m, "span_id"),
+            parent_span_id: opt(m, "parent_span_id"),
+            trace_source: opt(m, "trace_source"),
         })
         .collect()
 }
@@ -783,6 +810,55 @@ mod tests {
             Some("api_key")
         );
         assert_eq!(d.http_method.as_deref(), Some("POST"));
+    }
+
+    #[test]
+    fn a_policy_decision_carries_the_request_span_ids() {
+        use crate::observability::request_context::{RequestContext, sync_scope};
+        fn deny(trace_id: Option<&str>) {
+            record_policy_decision(PolicyDecisionEvent {
+                scope: PolicyScope::Pipe,
+                outcome: PolicyOutcome::Deny,
+                reason: Some("refused"),
+                trace_id,
+                ..Default::default()
+            });
+        }
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            "traceparent",
+            axum::http::HeaderValue::from_static("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
+        );
+        let request = RequestContext::for_request(&headers);
+        let span_id = request.span_id.clone();
+
+        let in_request = sync_scope(request, || {
+            capture_decisions(|| {
+                deny(None);
+                deny(Some("0af7651916cd43dd8448eb211c80319c"));
+            })
+        });
+        let outside = capture_decisions(|| deny(None));
+
+        assert_eq!(in_request.len(), 2);
+        let own = &in_request[0];
+        assert_eq!(own.trace_id.as_deref(), Some("4bf92f3577b34da6a3ce929d0e0e4736"));
+        assert_eq!(own.span_id.as_deref(), Some(span_id.as_str()));
+        assert_eq!(own.parent_span_id.as_deref(), Some("00f067aa0ba902b7"));
+        assert_eq!(own.trace_source.as_deref(), Some("header"));
+
+        let of_another_trace = &in_request[1];
+        assert_eq!(
+            of_another_trace
+                .trace_id
+                .as_deref(),
+            Some("0af7651916cd43dd8448eb211c80319c")
+        );
+        for decision in [of_another_trace, &outside[0]] {
+            assert_eq!(decision.span_id, None, "no span of this request");
+            assert_eq!(decision.parent_span_id, None);
+            assert_eq!(decision.trace_source, None);
+        }
     }
 
     #[test]

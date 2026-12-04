@@ -123,6 +123,38 @@ pub async fn get_member_usage(
     Ok(Json(crate::identity::handlers::teams::MemberUsageReport::for_member(&tracker, &member.id, Some(&member)).await))
 }
 
+/// `GET /v1/members/usage` - every listed member's spend and tokens in its
+/// current budget period, as the enforcement gate counts them.
+pub async fn list_member_usage(
+    State(state): State<IdentityApiState>,
+    Extension(caller_id): Extension<String>,
+    Extension(storage): Extension<Arc<PasskeyStorage>>,
+    Extension(rbac): Extension<Arc<RbacConfig>>,
+    context: Option<Extension<PatTenantContext>>,
+    scope: Option<Extension<PatResourceScope>>,
+    pat: Option<Extension<PatContext>>,
+) -> ApiResult<Json<Vec<crate::identity::handlers::teams::MemberUsageReport>>> {
+    require(&caller_id, &storage, &rbac, pat.as_deref(), &Feature::MembersView).await?;
+    let tracker = state
+        .team_usage_tracker
+        .clone()
+        .ok_or((StatusCode::INTERNAL_SERVER_ERROR, "Team usage tracker not configured".to_string()))?;
+    let members: Vec<Member> = store(&state)?
+        .list()
+        .await
+        .into_iter()
+        .filter(|m| !m.status.is_deleted())
+        .filter(|member| member_allowed(member, &context, &scope))
+        .collect();
+    let mut reports = Vec::with_capacity(members.len());
+    for member in &members {
+        reports.push(
+            crate::identity::handlers::teams::MemberUsageReport::for_member(&tracker, &member.id, Some(member)).await,
+        );
+    }
+    Ok(Json(reports))
+}
+
 /// `POST /v1/members` — create a member. The server assigns the UUID id; any id
 /// in the request body is ignored.
 pub async fn create_member(

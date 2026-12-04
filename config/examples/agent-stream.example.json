@@ -30,8 +30,18 @@
         "example": "gateway.created"
       },
       {
+        "name": "EVENT_ID",
+        "description": "Random id of the event, the same on every destination and retry that delivers it",
+        "example": "0f9c4d2e-6b1a-4c55-9d0e-7a2b8c1d3e44"
+      },
+      {
+        "name": "OCCURRED_AT",
+        "description": "RFC 3339 time when the event occurred, the same on every destination and retry",
+        "example": "2026-01-11T10:30:00Z"
+      },
+      {
         "name": "TIMESTAMP",
-        "description": "ISO 8601 timestamp when the event occurred",
+        "description": "Deprecated, the same value as OCCURRED_AT: RFC 3339 time when the event occurred",
         "example": "2026-01-11T10:30:00Z"
       }
     ],
@@ -196,27 +206,38 @@
               "required": false
             },
             {
-              "name": "auth_type",
-              "label": "Authentication Type",
+              "name": "security_protocol",
+              "label": "Security Protocol (for Kafka)",
               "type": "select",
               "required": false,
               "options": [
-                "none",
-                "sasl_plain",
-                "sasl_scram",
-                "aws_iam"
+                "plaintext",
+                "ssl",
+                "sasl_plaintext",
+                "sasl_ssl"
               ]
             },
             {
-              "name": "username",
-              "label": "Username (for SASL auth)",
+              "name": "sasl_mechanism",
+              "label": "SASL Mechanism (for Kafka SASL)",
+              "type": "select",
+              "required": false,
+              "options": [
+                "PLAIN",
+                "SCRAM-SHA-256",
+                "SCRAM-SHA-512"
+              ]
+            },
+            {
+              "name": "sasl_username",
+              "label": "SASL Username (for Kafka SASL)",
               "type": "string",
               "required": false
             },
             {
-              "name": "password",
-              "label": "Password/Token",
-              "type": "password",
+              "name": "sasl_password_secret_id",
+              "label": "SASL Password Secret ID (for Kafka SASL)",
+              "type": "string",
               "required": false
             },
             {
@@ -260,8 +281,8 @@
                   "description": "Always 'connection_point.created'"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when the event occurred"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when the event occurred"
                 }
               ]
             },
@@ -283,8 +304,8 @@
                   "description": "Always 'connection_point.updated'"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when the event occurred"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when the event occurred"
                 }
               ]
             },
@@ -306,8 +327,8 @@
                   "description": "Always 'connection_point.deleted'"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when the event occurred"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when the event occurred"
                 }
               ]
             },
@@ -329,8 +350,8 @@
                   "description": "Always 'connection_point.connected'"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when the event occurred"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when the event occurred"
                 }
               ]
             },
@@ -352,8 +373,8 @@
                   "description": "Always 'connection_point.error'"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when the event occurred"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when the event occurred"
                 }
               ]
             }
@@ -384,8 +405,8 @@
                   "description": "Always 'user.created'"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when the event occurred"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when the event occurred"
                 }
               ]
             },
@@ -407,8 +428,8 @@
                   "description": "Always 'user.approved'"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when the event occurred"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when the event occurred"
                 }
               ]
             },
@@ -430,8 +451,8 @@
                   "description": "Always 'user.updated'"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when the event occurred"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when the event occurred"
                 }
               ]
             },
@@ -457,8 +478,8 @@
                   "description": "What happened to the record: 'removed', or 'kept' when an OpenID Connect or SAML user's record is kept disabled. Empty on every other user event"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when the event occurred"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when the event occurred"
                 }
               ]
             },
@@ -480,8 +501,8 @@
                   "description": "Always 'user.login'"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when the event occurred"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when the event occurred"
                 }
               ]
             },
@@ -503,8 +524,8 @@
                   "description": "Always 'user.accessed'"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when the event occurred"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when the event occurred"
                 }
               ]
             }
@@ -535,8 +556,8 @@
                   "description": "Always 'gateway.created'"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when the event occurred"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when the event occurred"
                 }
               ]
             },
@@ -558,8 +579,8 @@
                   "description": "Always 'gateway.updated'"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when the event occurred"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when the event occurred"
                 }
               ]
             },
@@ -581,8 +602,8 @@
                   "description": "Always 'gateway.deleted'"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when the event occurred"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when the event occurred"
                 }
               ]
             },
@@ -604,8 +625,8 @@
                   "description": "Always 'gateway.status_changed'"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when the event occurred"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when the event occurred"
                 }
               ]
             },
@@ -627,8 +648,8 @@
                   "description": "Always 'gateway.accessed'"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when the event occurred"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when the event occurred"
                 }
               ]
             }
@@ -659,8 +680,8 @@
                   "description": "Always 'identity.created'"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when the event occurred"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when the event occurred"
                 }
               ]
             },
@@ -682,8 +703,8 @@
                   "description": "Always 'identity.updated'"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when the event occurred"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when the event occurred"
                 }
               ]
             },
@@ -705,8 +726,8 @@
                   "description": "Always 'identity.deleted'"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when the event occurred"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when the event occurred"
                 }
               ]
             },
@@ -728,8 +749,8 @@
                   "description": "Always 'identity.appeared'"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when the event occurred"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when the event occurred"
                 }
               ]
             },
@@ -751,8 +772,8 @@
                   "description": "Always 'identity.accessed'"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when the event occurred"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when the event occurred"
                 }
               ]
             }
@@ -783,8 +804,8 @@
                   "description": "Always 'pipe.created'"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when the event occurred"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when the event occurred"
                 },
                 {
                   "name": "SURFACE_ID",
@@ -830,8 +851,8 @@
                   "description": "Always 'pipe.updated'"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when the event occurred"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when the event occurred"
                 },
                 {
                   "name": "SURFACE_ID",
@@ -877,8 +898,8 @@
                   "description": "Always 'pipe.deleted'"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when the event occurred"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when the event occurred"
                 },
                 {
                   "name": "SURFACE_ID",
@@ -912,8 +933,8 @@
                   "description": "Always 'pipe.executed'"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when execution occurred"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when execution occurred"
                 },
                 {
                   "name": "SURFACE_ID",
@@ -991,8 +1012,8 @@
                   "description": "Always 'pipe.error'"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when error occurred"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when error occurred"
                 },
                 {
                   "name": "SURFACE_ID",
@@ -1026,8 +1047,8 @@
                   "description": "Always 'pipe.budget.threshold_reached'"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when threshold was reached"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when threshold was reached"
                 },
                 {
                   "name": "SURFACE_ID",
@@ -1081,8 +1102,8 @@
                   "description": "Always 'pipe.budget.exceeded'"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when budget was exceeded"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when budget was exceeded"
                 },
                 {
                   "name": "SURFACE_ID",
@@ -1132,8 +1153,8 @@
                   "description": "Always 'drift.detected'"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when drift was detected"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when drift was detected"
                 },
                 {
                   "name": "SURFACE_ID",
@@ -1183,8 +1204,8 @@
                   "description": "Always 'drift.resolved'"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when drift ended"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when drift ended"
                 },
                 {
                   "name": "SURFACE_ID",
@@ -1198,6 +1219,60 @@
                   "name": "DRIFT_STATUS",
                   "description": "Overall drift status after leaving drift (stable, warn or unknown)"
                 }
+              ]
+            },
+            {
+              "event_type": "model.deprecated",
+              "name": "Model Deprecated",
+              "description": "Triggered once when a model the surface uses is deprecated and retires in more than 30 days",
+              "runtime_variables": [
+                { "name": "NEW_STATE", "description": "Lifecycle details as JSON (surface_id, surface_name, model, stage, retires_at, replacement, config_url, tenant_id)" },
+                { "name": "OLD_STATE", "description": "Empty for model lifecycle events" },
+                { "name": "EVENT_TYPE", "description": "Always 'model.deprecated'" },
+                { "name": "TIMESTAMP", "description": "ISO 8601 timestamp when the notice was sent" },
+                { "name": "SURFACE_ID", "description": "Unique Surface identifier" },
+                { "name": "SURFACE_NAME", "description": "Human-readable Surface name" },
+                { "name": "MODEL", "description": "The deprecated model" },
+                { "name": "MODEL_LIFECYCLE_STAGE", "description": "Always 'deprecated'" },
+                { "name": "MODEL_RETIRES_AT", "description": "RFC 3339 time the model retires" },
+                { "name": "MODEL_REPLACEMENT", "description": "The replacement model; empty when none is listed" },
+                { "name": "MODEL_CONFIG_URL", "description": "Dashboard path of the configuration that uses the model" }
+              ]
+            },
+            {
+              "event_type": "model.retiring",
+              "name": "Model Retiring",
+              "description": "Triggered once 30 days and once 7 days before a model the surface uses retires",
+              "runtime_variables": [
+                { "name": "NEW_STATE", "description": "Lifecycle details as JSON (surface_id, surface_name, model, stage, retires_at, replacement, config_url, tenant_id)" },
+                { "name": "OLD_STATE", "description": "Empty for model lifecycle events" },
+                { "name": "EVENT_TYPE", "description": "Always 'model.retiring'" },
+                { "name": "TIMESTAMP", "description": "ISO 8601 timestamp when the notice was sent" },
+                { "name": "SURFACE_ID", "description": "Unique Surface identifier" },
+                { "name": "SURFACE_NAME", "description": "Human-readable Surface name" },
+                { "name": "MODEL", "description": "The retiring model" },
+                { "name": "MODEL_LIFECYCLE_STAGE", "description": "'retiring_30_days' or 'retiring_7_days'" },
+                { "name": "MODEL_RETIRES_AT", "description": "RFC 3339 time the model retires" },
+                { "name": "MODEL_REPLACEMENT", "description": "The replacement model; empty when none is listed" },
+                { "name": "MODEL_CONFIG_URL", "description": "Dashboard path of the configuration that uses the model" }
+              ]
+            },
+            {
+              "event_type": "model.retired",
+              "name": "Model Retired",
+              "description": "Triggered once when a model the surface uses retires; requests to the surface fail until it is switched",
+              "runtime_variables": [
+                { "name": "NEW_STATE", "description": "Lifecycle details as JSON (surface_id, surface_name, model, stage, retires_at, replacement, config_url, tenant_id)" },
+                { "name": "OLD_STATE", "description": "Empty for model lifecycle events" },
+                { "name": "EVENT_TYPE", "description": "Always 'model.retired'" },
+                { "name": "TIMESTAMP", "description": "ISO 8601 timestamp when the notice was sent" },
+                { "name": "SURFACE_ID", "description": "Unique Surface identifier" },
+                { "name": "SURFACE_NAME", "description": "Human-readable Surface name" },
+                { "name": "MODEL", "description": "The retired model" },
+                { "name": "MODEL_LIFECYCLE_STAGE", "description": "Always 'retired'" },
+                { "name": "MODEL_RETIRES_AT", "description": "RFC 3339 time the model retired" },
+                { "name": "MODEL_REPLACEMENT", "description": "The replacement model; empty when none is listed" },
+                { "name": "MODEL_CONFIG_URL", "description": "Dashboard path of the configuration that uses the model" }
               ]
             }
           ]
@@ -1247,8 +1322,8 @@
                   "description": "Always 'governance.record'"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when the record was produced"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when the record was produced"
                 }
               ]
             }
@@ -1279,8 +1354,8 @@
                   "description": "Always 'drift.detected'"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when drift was detected"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when drift was detected"
                 },
                 {
                   "name": "SURFACE_ID",
@@ -1330,8 +1405,8 @@
                   "description": "Always 'drift.resolved'"
                 },
                 {
-                  "name": "TIMESTAMP",
-                  "description": "ISO 8601 timestamp when drift ended"
+                  "name": "OCCURRED_AT",
+                  "description": "RFC 3339 time when drift ended"
                 },
                 {
                   "name": "SURFACE_ID",
@@ -1647,7 +1722,7 @@
       "prefix": "/models"
     }
   ],
-  "_note_llm_catalog": "Optional. Set `llm_catalog.refresh_url` to the published master llm.json so the Models page's 'Refresh Builtin Models' button can pull, validate, and install the latest built-in providers (previous kept as llm.json.bak). Omit to disable the action. The URL must be https on a public host without credentials, and the download refuses any address that is not public; set `allow_insecure_source` to true only for an internal mirror (plain http or a private network). Loopback, link-local and cloud metadata hosts are always refused.",
+  "_note_llm_catalog": "Optional. Set `llm_catalog.refresh_url` to the published catalog manifest (not a catalog file) so the appliance checks it daily and installs each newer model list automatically: download the catalog the manifest names, check its hash and size, and update the models, endpoints and prices of the built-in providers (previous kept as llm.json.bak). A list that retires a model a Surface uses within 14 days is held back until an operator installs it with POST /api/v1/llm-providers/refresh. Base URLs and API key settings stay as stored; local edits to built-in models are replaced, so keep local prices in a Surface's declared price or cost_tracking override and local providers in custom_llm.json. Omit to disable checking and installing; Atlas-managed appliances set it by default. The URL must be https on a public host without credentials, and the download refuses any address that is not public; set `allow_insecure_source` to true only for an internal mirror (plain http or a private network). Loopback, link-local and cloud metadata hosts are always refused, also when a name resolves to one at connect time. Downloads ignore HTTP_PROXY and HTTPS_PROXY, so a mirror must be reachable directly.",
   "llm_catalog": {
     "refresh_url": "",
     "allow_insecure_source": false

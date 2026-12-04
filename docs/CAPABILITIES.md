@@ -114,7 +114,9 @@ at the IDE Surface carried in.
 - With **Anthropic pass-through** on, Anthropic-native clients such as Claude Code call
   `POST /v1/messages` on the same Access Point. The request reaches an Anthropic
   Catalogue entry as the client wrote it, and its answer comes back unchanged, still
-  behind the IDE Surface's and the LLM Surface's gates and metering. See
+  behind the IDE Surface's and the LLM Surface's gates and metering. An IDE Surface can
+  instead send each caller's own Anthropic key or sign-in upstream, so Anthropic bills each
+  developer while Agent Stream still governs and records the call. See
   [`IDE_SURFACES.md`](IDE_SURFACES.md#anthropic-pass-through).
 - With **project attribution** on, a request names the project it is for, one of the
   caller's Teams, in `X-Agent-Stream-Project`, and its usage counts against that Team only,
@@ -166,7 +168,12 @@ to their native wire formats.
 
 The **Model catalog** is the editable list of providers, models, capabilities, and prices
 used for routing and cost. It is shown on the Models page and reloads without a restart,
-so a new model is added by configuration.
+so a new model is added by configuration. With `llm_catalog.refresh_url` set, the appliance
+installs each newer published model list by itself, held back only when it would soon retire
+a model a Surface uses ([PROVIDERS_AND_CREDENTIALS.md](PROVIDERS_AND_CREDENTIALS.md#update-check)).
+Models move from active to deprecated to retired; a request to a Surface that uses a retired
+model is refused with `410 Gone`, and users get notices before that day
+([MODEL_LIFECYCLE.md](MODEL_LIFECYCLE.md)).
 
 ### Where the provider key comes from
 
@@ -246,7 +253,7 @@ works in any dialect against any provider.
 | --- | --- |
 | Reasoning | OpenAI `reasoning_effort`, the `reasoning` object, or Anthropic `thinking` are accepted and translated to each provider's form. A per-Surface **Max reasoning tokens** setting caps the budget, and reasoning tokens are reported. |
 | Structured outputs | `response_format` with `json_schema` works on any Surface: natively where the provider supports it, otherwise by instruction and JSON mode. The answer is validated against the schema and the result reported. |
-| Prompt caching | A caller's `cache_control` breakpoints reach an Anthropic upstream, and cache read and write tokens are reported and priced. |
+| Prompt caching | A caller's `cache_control` breakpoints reach an Anthropic upstream, and cache read and write tokens are reported, priced, and counted in input tokens. |
 | Web Search, Web Fetch | **Server tools** the appliance runs on the model's behalf during the request: search through Tavily, Brave, or Google, and page fetch, bounded by the Surface's policy, a domain allow and deny list, and an SSRF guard. Off by default. Each call is recorded and metered. |
 
 The requested reasoning effort, models, providers, and document types are available to
