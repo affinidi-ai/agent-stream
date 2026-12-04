@@ -236,6 +236,7 @@ export function getDefaultVariableValue(varName: string): string {
     CP_NAME: 'Test Connection Point',
     MESSAGE_ID: 'test-msg-' + Date.now(),
     TIMESTAMP: new Date().toISOString(),
+    OCCURRED_AT: new Date().toISOString(),
     MEDIATOR: 'Test Mediator',
     GATEWAY: 'Test Gateway',
     CP_ID: 'test-cp-id',

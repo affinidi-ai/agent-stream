@@ -9,6 +9,7 @@ pub mod metrics_updater;
 pub mod opentelemetry;
 pub mod payload_capture;
 pub mod policy_audit;
+pub mod provider_call;
 pub mod request_context;
 pub mod simple_format;
 pub mod span_filter;
@@ -16,7 +17,9 @@ pub mod stage_stream;
 pub mod system_metrics;
 pub mod task_monitor;
 pub mod tasks;
+pub mod trace_context;
 pub mod trace_registry;
+pub mod warn_throttle;
 pub mod websocket_log_layer;
 
 pub use dashboard::*;

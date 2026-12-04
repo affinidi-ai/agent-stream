@@ -594,6 +594,7 @@ mod tests {
             cache_hit: false,
             cache_saved_cost: None,
             cache_saved_tokens: None,
+            front_door: false,
         }
     }
 

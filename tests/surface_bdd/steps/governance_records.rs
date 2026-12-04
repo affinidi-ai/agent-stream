@@ -44,12 +44,19 @@ async fn caller_has_been_rejected_after_sending_chat_prompt(
     prompt: String,
     surface_name: String,
 ) {
-    let route = route_for_surface(world, &surface_name);
-    send_chat_prompt(world, &route, &prompt).await;
-    let response = caller_response(world);
-    assert_eq!(response.status, 403, "expected Prompt Guard rejection, got {}: {}", response.status, response.text);
-    assert_eq!(response.body["error"]["type"], "prompt_guard_violation");
-    world.expected_governance_records += 1;
+    send_rejected_chat_prompt(world, &surface_name, &prompt, []).await;
+}
+
+#[given(
+    expr = "the caller has been rejected after sending chat prompt {string} to LLM Surface {string} with a traceparent set"
+)]
+async fn caller_has_been_rejected_after_sending_chat_prompt_with_traceparent(
+    world: &mut SurfaceWorld,
+    prompt: String,
+    surface_name: String,
+) {
+    let traceparent = new_caller_traceparent(world);
+    send_rejected_chat_prompt(world, &surface_name, &prompt, [("traceparent", traceparent.as_str())]).await;
 }
 
 #[given(expr = "the caller has completed streamed chat prompt {string} through LLM Surface {string}")]
@@ -216,6 +223,22 @@ async fn latest_governance_record_reports_prompt_guard_block(world: &mut Surface
         "expected blocked request Prompt Guard stage, got {record}"
     );
     assert!(record["completion"].is_null(), "blocked interaction should not contain a completion: {record}");
+}
+
+#[then(expr = "the latest governance record continues the caller's trace")]
+async fn latest_governance_record_continues_the_callers_trace(world: &mut SurfaceWorld) {
+    let (record, caller) = (latest_record(world), caller_trace(world));
+    assert_eq!(record["trace_id"], caller.trace_id, "{record}");
+}
+
+#[then(expr = "the latest governance record names the caller's span as its parent span")]
+async fn latest_governance_record_names_the_callers_span_as_its_parent_span(world: &mut SurfaceWorld) {
+    let (record, caller) = (latest_record(world), caller_trace(world));
+    let span_id = caller
+        .span_id
+        .as_deref()
+        .expect("the caller's traceparent named a span");
+    assert_eq!(record["parent_span_id"], span_id, "{record}");
 }
 
 #[then(expr = "the latest governance record contains blocked prompt {string}")]

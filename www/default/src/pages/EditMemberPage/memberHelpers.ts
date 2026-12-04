@@ -149,14 +149,6 @@ export const parseAllowedModels = (value: string): string[] | null => {
 export const allowedModelsText = (value?: string[] | null): string =>
   Array.isArray(value) ? value.join('\n') : '';
 
-/** The member's spend in its current budget period, as enforcement counts it. */
-export interface MemberPeriodUsage {
-  total_cost: number;
-  total_tokens: number;
-  period_start: string;
-  period_end: string;
-}
-
 const pad = (n: number): string => String(n).padStart(2, '0');
 
 /** An ISO-8601 instant as a `datetime-local` value in the viewer's time zone. */

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Tab, Tabs } from 'react-bootstrap';
 import { useNavigate, useSearchParams } from 'react-router-dom';
+import { AppButton } from '../../components/shared/AppButton';
 import EndpointsSection from './EndpointsSection';
 import ModelsSection from './ModelsSection';
 import ProviderDetailsSection from './ProviderDetailsSection';
@@ -15,7 +16,8 @@ const EditLlmProviderPage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const backTab = searchParams.get('tab');
-  const { form, loading, error } = useLlmProviderForm();
+  const { form, loading, error, awaitingApproval, approving, approveError, approve } =
+    useLlmProviderForm();
   const [tab, setTab] = useState<TabKey>('details');
 
   if (loading) {
@@ -55,6 +57,33 @@ const EditLlmProviderPage: React.FC = () => {
         <div className="alert alert-danger" data-testid={`${PAGE}-error`}>
           <i className="fas fa-exclamation-triangle me-2"></i>
           {error}
+        </div>
+      )}
+
+      {awaitingApproval && (
+        <div
+          className="alert alert-warning d-flex flex-wrap align-items-center gap-2"
+          data-testid={`${PAGE}-approval`}
+        >
+          <span className="flex-grow-1">
+            <i className="fas fa-hand-paper me-2" aria-hidden="true"></i>A model list install added
+            this provider. It and its models stay off until you enable them.
+          </span>
+          <AppButton
+            variant="primary"
+            size="sm"
+            onClick={approve}
+            loading={approving}
+            loadingLabel="Enabling…"
+            data-testid={`${PAGE}-approve-button`}
+          >
+            Enable provider and models
+          </AppButton>
+          {approveError && (
+            <div className="w-100 text-danger small" data-testid={`${PAGE}-approve-error`}>
+              {approveError}
+            </div>
+          )}
         </div>
       )}
 

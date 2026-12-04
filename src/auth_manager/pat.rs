@@ -144,7 +144,8 @@ fn canonical_collection_action(
         (ResourceKind::Gateways, ["connect-via-oob" | "refresh-surfaces"])
         | (ResourceKind::Mediators, ["compatible" | "check-auth"])
         | (ResourceKind::PipeTemplates, ["import"])
-        | (ResourceKind::CredentialProviders, ["validate"]) => Some(CanonicalPathScope::HandlerEnforced),
+        | (ResourceKind::CredentialProviders, ["validate"])
+        | (ResourceKind::Members | ResourceKind::Teams, ["usage"]) => Some(CanonicalPathScope::HandlerEnforced),
         (ResourceKind::Integrations, ["config" | "runtime-variables"]) | (ResourceKind::Pipes, ["config"]) => {
             Some(CanonicalPathScope::Unscoped)
         }
@@ -392,6 +393,23 @@ mod tests {
         ] {
             assert_eq!(classify_canonical_resource_path(path), CanonicalPathScope::HandlerEnforced, "{path}");
         }
+    }
+
+    #[test]
+    fn the_usage_lists_are_filtered_by_their_handlers_not_read_as_an_id() {
+        for prefix in ["", "/api"] {
+            for family in ["members", "teams"] {
+                let path = format!("{prefix}/v1/{family}/usage");
+                assert_eq!(classify_canonical_resource_path(&path), CanonicalPathScope::HandlerEnforced, "{path}");
+            }
+        }
+        assert_eq!(
+            classify_canonical_resource_path("/api/v1/teams/team-1/usage"),
+            CanonicalPathScope::EnforceId {
+                kind: ResourceKind::Teams,
+                id: "team-1".into(),
+            }
+        );
     }
 
     #[test]

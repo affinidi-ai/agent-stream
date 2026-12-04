@@ -17,9 +17,12 @@
  *   3. ENRICH pricing + context windows from LiteLLM's public, structured
  *      `model_prices_and_context_window.json` (no scraping, no keys). Models
  *      with no pricing match are kept but reported as unpriced (meter at $0).
- *   4. Emit a candidate catalog + a human-review diff report (added/removed
- *      models, price changes).
- *   5. VALIDATE the candidate through tools/model_sync/publish-builtin-catalog.js so a
+ *   4. Apply model lifecycle overrides (`--lifecycle`). Models are never
+ *      removed: one discovery no longer returns is kept and reported, to be
+ *      retired through its lifecycle `status`.
+ *   5. Emit a candidate catalog + a human-review diff report (added models,
+ *      models no longer listed, lifecycle changes, price changes).
+ *   6. VALIDATE the candidate through tools/model_sync/publish-builtin-catalog.js so a
  *      broken catalog can never be produced.
  *
  * Usage:
@@ -29,7 +32,8 @@
  *     --pricing-file <path> Local LiteLLM pricing JSON (offline; skips the download)
  *     --pricing-url <url>   Override the LiteLLM pricing URL
  *     --no-discovery        Skip live provider /models calls (enrich pricing only)
- *     --prune               Drop existing models no longer returned by discovery
+ *     --lifecycle <path>    Lifecycle overrides: { "<enum_value>": { "<model value>":
+ *                           { "status", "deprecated_at", "retires_at", "replacement" } } }
  *     --timeout <ms>        Per-request timeout (default: 20000)
  *
  * API keys are read from `${ENUM_VALUE}_API_KEY` env vars (e.g. OPENAI_API_KEY,
@@ -56,13 +60,13 @@ function parseArgs(argv) {
     pricingFile: null,
     pricingUrl: DEFAULT_PRICING_URL,
     discovery: true,
-    prune: false,
+    lifecycle: null,
     timeout: 20000,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--no-discovery") args.discovery = false;
-    else if (a === "--prune") args.prune = true;
+    else if (a === "--lifecycle") args.lifecycle = path.resolve(argv[++i]);
     else if (a === "--source") args.source = path.resolve(argv[++i]);
     else if (a === "--out") args.out = path.resolve(argv[++i]);
     else if (a === "--pricing-file") args.pricingFile = path.resolve(argv[++i]);
@@ -197,8 +201,58 @@ async function loadPricing(args) {
   }
 }
 
+const LIFECYCLE_FIELDS = ["status", "deprecated_at", "retires_at", "replacement"];
+const isPlainObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** Read the `--lifecycle` overrides file; exits on a malformed one. */
+function loadLifecycleOverrides(file) {
+  if (!file) return {};
+  let overrides;
+  try {
+    overrides = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (e) {
+    console.error(`Lifecycle overrides cannot be read: ${e.message}`);
+    process.exit(2);
+  }
+  const wellFormed =
+    isPlainObject(overrides) &&
+    Object.values(overrides).every(
+      (byModel) =>
+        isPlainObject(byModel) &&
+        Object.values(byModel).every(
+          (fields) => isPlainObject(fields) && Object.keys(fields).every((k) => LIFECYCLE_FIELDS.includes(k))
+        )
+    );
+  if (!wellFormed) {
+    console.error(
+      `Lifecycle overrides must map provider enum_value → model value → { ${LIFECYCLE_FIELDS.join(", ")} }.`
+    );
+    process.exit(2);
+  }
+  return overrides;
+}
+
+/**
+ * Replace the lifecycle fields of each model `byModel` names with the given
+ * ones. Returns one report entry per model; exits when a model is not listed.
+ */
+function applyLifecycleOverrides(provider, byModel) {
+  if (!byModel) return [];
+  return Object.entries(byModel).map(([value, fields]) => {
+    const model = provider.models.find((m) => m.value === value);
+    if (!model) {
+      console.error(`✖ Lifecycle override names model "${value}", which provider "${provider.enum_value}" does not list.`);
+      process.exit(1);
+    }
+    for (const field of LIFECYCLE_FIELDS) delete model[field];
+    Object.assign(model, fields);
+    return `${value} → ${fields.status || "active"}`;
+  });
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
+  const overrides = loadLifecycleOverrides(args.lifecycle);
 
   if (!fs.existsSync(args.source)) {
     console.error(`Base catalog not found: ${args.source}`);
@@ -216,6 +270,12 @@ async function main() {
   }
   if (!doc || !Array.isArray(doc.providers)) {
     console.error("Base catalog has no 'providers' array.");
+    process.exit(1);
+  }
+
+  const unknownProviders = Object.keys(overrides).filter((ev) => !doc.providers.some((p) => p.enum_value === ev));
+  if (unknownProviders.length) {
+    console.error(`✖ Lifecycle overrides name providers the catalog does not list: ${unknownProviders.join(", ")}`);
     process.exit(1);
   }
 
@@ -246,7 +306,7 @@ async function main() {
       }
     }
 
-    // ── 2. Build the merged model set (union unless --prune) ───────────────
+    // ── 2. Build the merged model set (always the union) ───────────────────
     const targetIds = new Set(existing.map((m) => m.value));
     const added = [];
     if (discoveredIds) {
@@ -256,15 +316,12 @@ async function main() {
           added.push(id);
         }
       }
-      if (args.prune) {
-        for (const m of existing) {
-          if (!discoveredIds.includes(m.value)) targetIds.delete(m.value);
-        }
-      }
     }
 
     // ── 3. Enrich pricing + context and preserve curated model fields ──────
-    const removed = [];
+    const unlisted = discoveredIds
+      ? existing.filter((m) => !discoveredIds.includes(m.value) && (m.status || "active") === "active").map((m) => m.value)
+      : [];
     let priced = 0;
     const unpriced = [];
     const models = [];
@@ -285,15 +342,14 @@ async function main() {
       }
       models.push(model);
     }
-    if (args.prune && discoveredIds) {
-      for (const m of existing) {
-        if (!discoveredIds.includes(m.value)) removed.push(m.value);
-      }
-    }
     provider.models = models;
+    const lifecycleChanges = applyLifecycleOverrides(provider, overrides[provider.enum_value]);
 
     if (added.length) report.push(`      + added: ${added.join(", ")}`);
-    if (removed.length) report.push(`      - pruned: ${removed.join(", ")}`);
+    if (unlisted.length) {
+      report.push(`      ? no longer listed (kept; retire with --lifecycle): ${unlisted.join(", ")}`);
+    }
+    if (lifecycleChanges.length) report.push(`      ~ lifecycle: ${lifecycleChanges.join(", ")}`);
     report.push(`      priced ${priced}/${models.length}${unpriced.length ? `, unpriced: ${unpriced.join(", ")}` : ""}`);
   }
 
@@ -318,7 +374,8 @@ async function main() {
     process.exit(1);
   }
   console.log(
-    "\nReview the diff, then publish the file to the location referenced by `llm_catalog.refresh_url` in agent-stream.json."
+    "\nReview the diff, then run publish-builtin-catalog.js with --previous, --catalogue-url, --sequence and --version " +
+      "to write the manifest appliances read at `llm_catalog.refresh_url`."
   );
 }
 

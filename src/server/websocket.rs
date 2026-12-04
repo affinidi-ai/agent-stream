@@ -19,6 +19,8 @@ use std::sync::Arc;
 use tokio::sync::{RwLock, broadcast};
 use tracing::{debug, error, info, warn};
 
+use crate::gate::Gate;
+
 /// WebSocket update message types
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -316,34 +318,38 @@ pub async fn ws_handler_authenticated(
     Extension(session_mgr): Extension<Arc<crate::auth::SessionManager>>,
     Extension(terms_manager): Extension<Arc<crate::terms::TermsManager>>,
     Extension(rbac_guard): Extension<crate::auth_manager::middleware::RbacGuard>,
-) -> Result<Response, Response> {
+) -> Response {
     debug!("WebSocket connection attempt received");
 
-    let session_token = extract_session_token(&headers, &params).ok_or_else(|| {
+    let Some(session_token) = extract_session_token(&headers, &params) else {
         warn!("WebSocket auth failed: missing session token");
-        (StatusCode::UNAUTHORIZED, "Missing session token".to_string()).into_response()
-    })?;
+        return (StatusCode::UNAUTHORIZED, "Missing session token".to_string()).into_response();
+    };
 
     if session_token.source == SessionTokenSource::QueryParameter {
         warn!("Rejected WebSocket query-string token authentication attempt");
-        return Err((
+        return (
             StatusCode::BAD_REQUEST,
             "Query-string token authentication is not supported for WebSocket connections".to_string(),
         )
-            .into_response());
+            .into_response();
     }
 
     let allowed_origins = build_allowed_websocket_origins(state.network_config.as_ref());
-    validate_websocket_origin(&headers, &allowed_origins, session_token.source).map_err(IntoResponse::into_response)?;
+    if let Err(rejection) = validate_websocket_origin(&headers, &allowed_origins, session_token.source) {
+        return rejection.into_response();
+    }
 
-    let session = session_mgr
+    let Some(session) = session_mgr
         .validate_session_record(&session_token.token)
         .await
-        .ok_or_else(|| {
-            warn!("WebSocket auth failed: invalid or expired session via {}", session_token.source.as_str());
-            (StatusCode::UNAUTHORIZED, "Invalid or expired session".to_string()).into_response()
-        })?;
-    verify_websocket_terms(&session, &terms_manager).await?;
+    else {
+        warn!("WebSocket auth failed: invalid or expired session via {}", session_token.source.as_str());
+        return (StatusCode::UNAUTHORIZED, "Invalid or expired session".to_string()).into_response();
+    };
+    if let Gate::Deny(denial) = verify_websocket_terms(&session, &terms_manager).await {
+        return denial.into_response();
+    }
 
     let username = session.username;
     let user_id = session.user_id;
@@ -363,9 +369,8 @@ pub async fn ws_handler_authenticated(
     };
 
     let ws_state = state.ws_state.clone();
-    Ok(ws
-        .on_upgrade(move |socket| handle_socket(socket, ws_state, Some(username), access, Some(recheck)))
-        .into_response())
+    ws.on_upgrade(move |socket| handle_socket(socket, ws_state, Some(username), access, Some(recheck)))
+        .into_response()
 }
 
 /// Extract session token from Authorization header, rejected query parameters, or cookies.
@@ -420,28 +425,48 @@ fn extract_session_token(
     None
 }
 
+/// Why a dashboard WebSocket was refused at the Terms gate.
+enum TermsDenial {
+    /// The user's Terms acceptance could not be read.
+    Status(crate::terms::TermsError),
+    /// The user must accept the Terms before connecting.
+    AcceptanceRequired,
+}
+
+impl IntoResponse for TermsDenial {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Status(error) => error.into_response(),
+            Self::AcceptanceRequired => (
+                StatusCode::FORBIDDEN,
+                axum::Json(crate::terms::TermsErrorBody {
+                    code: "TERMS_ACCEPTANCE_REQUIRED".to_string(),
+                    required_terms: None,
+                }),
+            )
+                .into_response(),
+        }
+    }
+}
+
 async fn verify_websocket_terms(
     session: &crate::auth::session::Session,
     manager: &crate::terms::TermsManager,
-) -> Result<(), Response> {
+) -> Gate<TermsDenial> {
     if session.terms_gate != crate::auth::session::TermsSessionGate::ConsentPending {
-        return Ok(());
+        return Gate::Continue;
     }
-    let status = manager
+    let status = match manager
         .status(&session.user_id, crate::terms::AcceptanceContext::Login)
         .await
-        .map_err(IntoResponse::into_response)?;
+    {
+        Ok(status) => status,
+        Err(error) => return Gate::Deny(TermsDenial::Status(error)),
+    };
     if websocket_terms_required(session.terms_gate, status.consent_required) {
-        return Err((
-            StatusCode::FORBIDDEN,
-            axum::Json(crate::terms::TermsErrorBody {
-                code: "TERMS_ACCEPTANCE_REQUIRED".to_string(),
-                required_terms: None,
-            }),
-        )
-            .into_response());
+        return Gate::Deny(TermsDenial::AcceptanceRequired);
     }
-    Ok(())
+    Gate::Continue
 }
 
 fn websocket_terms_required(
@@ -694,7 +719,17 @@ async fn handle_socket(
 #[cfg(test)]
 mod tests {
     use super::verify_websocket_terms;
+    use crate::gate::Gate;
     use axum::body::to_bytes;
+    use axum::response::{IntoResponse, Response};
+
+    /// The response a refused Terms gate renders.
+    fn denied(gate: Gate<super::TermsDenial>) -> Response {
+        match gate {
+            Gate::Deny(denial) => denial.into_response(),
+            Gate::Continue => panic!("expected the Terms gate to refuse the WebSocket"),
+        }
+    }
     use chrono::Utc;
     use tempfile::TempDir;
     fn session(terms_gate: crate::auth::session::TermsSessionGate) -> crate::auth::session::Session {
@@ -731,16 +766,14 @@ mod tests {
         .await
         .unwrap();
 
-        let response =
-            verify_websocket_terms(&session(crate::auth::session::TermsSessionGate::ConsentPending), &manager)
-                .await
-                .unwrap_err();
-        assert_eq!(response.status(), axum::http::StatusCode::FORBIDDEN);
-        assert!(
-            verify_websocket_terms(&session(crate::auth::session::TermsSessionGate::AllowedAtLogin), &manager,)
-                .await
-                .is_ok()
+        let response = denied(
+            verify_websocket_terms(&session(crate::auth::session::TermsSessionGate::ConsentPending), &manager).await,
         );
+        assert_eq!(response.status(), axum::http::StatusCode::FORBIDDEN);
+        assert!(matches!(
+            verify_websocket_terms(&session(crate::auth::session::TermsSessionGate::AllowedAtLogin), &manager).await,
+            Gate::Continue
+        ));
     }
 
     #[tokio::test]
@@ -769,16 +802,11 @@ mod tests {
             crate::auth::session::TermsSessionGate::AllowedAtLogin,
             crate::auth::session::TermsSessionGate::LegacyAllowed,
         ] {
-            assert!(
-                verify_websocket_terms(&session(gate), &manager)
-                    .await
-                    .is_ok()
-            );
+            assert!(matches!(verify_websocket_terms(&session(gate), &manager).await, Gate::Continue));
         }
-        let response =
-            verify_websocket_terms(&session(crate::auth::session::TermsSessionGate::ConsentPending), &manager)
-                .await
-                .unwrap_err();
+        let response = denied(
+            verify_websocket_terms(&session(crate::auth::session::TermsSessionGate::ConsentPending), &manager).await,
+        );
         assert_eq!(response.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
         let body = to_bytes(response.into_body(), usize::MAX)
             .await
@@ -791,11 +819,10 @@ mod tests {
         tokio::fs::remove_file(corrupt_path)
             .await
             .unwrap();
-        assert!(
-            verify_websocket_terms(&session(crate::auth::session::TermsSessionGate::ConsentPending), &manager,)
-                .await
-                .is_ok()
-        );
+        assert!(matches!(
+            verify_websocket_terms(&session(crate::auth::session::TermsSessionGate::ConsentPending), &manager).await,
+            Gate::Continue
+        ));
     }
 
     use super::{

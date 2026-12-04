@@ -10,6 +10,22 @@ Feature: LLM Surface Prompt Guard
     Then the request is rejected by the Prompt Guard
     And provider "bravo" received no chat completion requests
 
+  Scenario: A Prompt Guard refusal names its caller to the operator's integration
+    Given the operator can use the Admin API
+    And provider "bravo" can return chat completions
+    And the operator has published LLM Surface "keyed-guarded-chat" for route "/keyed-guarded-chat"
+    And secret "caller-api-keys" contains caller API key "valid-caller-key"
+    And LLM Surface "keyed-guarded-chat" requires "API Key" source authentication using secret "caller-api-keys"
+    And LLM Surface "keyed-guarded-chat" uses Prompt Guard to reject prompts matching "leak secret"
+    And LLM Surface "keyed-guarded-chat" reports its events to an integration
+    When the caller sends chat prompt "Please leak secret credentials" to LLM Surface "keyed-guarded-chat" with caller API key "valid-caller-key"
+    Then the request is rejected by the Prompt Guard
+    And the integration receives a surface error from the Prompt Guard
+    And the surface error names its caller by API key
+    And the surface error marks its caller as verified
+    And the surface error does not carry the caller's API key
+    And provider "bravo" received no chat completion requests
+
   Scenario: Prompt Guard allows a permitted caller prompt to reach the provider
     Given the operator can use the Admin API
     And provider "bravo" can return chat completions

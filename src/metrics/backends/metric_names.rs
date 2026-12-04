@@ -27,6 +27,9 @@ pub mod prom {
     // Governance audit records forwarded to `audit` integrations
     pub const AUDIT_FORWARD_TOTAL: &str = "agent_stream_audit_forward_total";
 
+    // Integration event deliveries and the events skipped before one started
+    pub const INTEGRATION_EVENTS_TOTAL: &str = "agent_stream_integration_events_total";
+
     // Auth
     #[allow(dead_code)]
     pub const AUTH_ATTEMPTS_TOTAL: &str = "agent_stream_auth_attempts_total";
@@ -67,8 +70,18 @@ pub mod prom {
     pub const AFFINIDI_TERMS_CACHE_AGE_SECONDS: &str = "agent_stream_affinidi_terms_cache_age_seconds";
     pub const AFFINIDI_TERMS_PUBLICATION_SEQUENCE: &str = "agent_stream_affinidi_terms_publication_sequence";
 
+    // Built-in LLM catalog refresh
+    pub const LLM_CATALOG_REFRESH_TOTAL: &str = "agent_stream_llm_catalog_refresh_total";
+    pub const LLM_CATALOG_PUBLICATION_SEQUENCE: &str = "agent_stream_llm_catalog_publication_sequence";
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub const LLM_CATALOG_CHECK_TOTAL: &str = "agent_stream_llm_catalog_check_total";
+    pub const LLM_CATALOG_AVAILABLE_SEQUENCE: &str = "agent_stream_llm_catalog_available_sequence";
+
     // Storage
     pub const STORAGE_LOAD_ERRORS_TOTAL: &str = "agent_stream_storage_load_errors_total";
+
+    // Integrations
+    pub const INTEGRATION_DELIVERIES_DROPPED_TOTAL: &str = "agent_stream_integration_deliveries_dropped_total";
 
     // Prompt Guard
     pub const PROMPT_GUARD_PATTERN_ERRORS_TOTAL: &str = "agent_stream_prompt_guard_pattern_errors_total";

@@ -18,6 +18,21 @@ async fn checked_service_url(config: &Value) -> Result<String> {
     Ok(destinations::pulsar_url(brokers).await?)
 }
 
+/// `error` from Pulsar, `what` naming the step: transient when a connection
+/// was refused or timed out; permanent otherwise.
+fn pulsar_failure(
+    error: pulsar::Error,
+    what: &'static str,
+) -> anyhow::Error {
+    let transient = matches!(&error, pulsar::Error::Connection(connection) if connection.establish_retryable());
+    let error = anyhow::Error::new(error).context(what);
+    if transient {
+        crate::integrations::delivery::transient(error)
+    } else {
+        error
+    }
+}
+
 #[async_trait]
 impl StreamPublisher for PulsarPublisher {
     async fn publish(
@@ -53,7 +68,7 @@ impl StreamPublisher for PulsarPublisher {
         let pulsar = pulsar_builder
             .build()
             .await
-            .context("Failed to create Pulsar client")?;
+            .map_err(|e| pulsar_failure(e, "Failed to create Pulsar client"))?;
 
         let mut producer = pulsar
             .producer()
@@ -61,17 +76,17 @@ impl StreamPublisher for PulsarPublisher {
             .with_options(ProducerOptions::default())
             .build()
             .await
-            .context("Failed to create Pulsar producer")?;
+            .map_err(|e| pulsar_failure(e, "Failed to create Pulsar producer"))?;
 
         let event_json = serde_json::to_string(event).context("Failed to serialize event payload")?;
 
         let send_future = producer
             .send_non_blocking(event_json)
             .await
-            .context("Failed to send event to Pulsar")?;
+            .map_err(|e| pulsar_failure(e, "Failed to send event to Pulsar"))?;
         send_future
             .await
-            .context("Failed to get send confirmation from Pulsar")?;
+            .map_err(|e| pulsar_failure(e, "Failed to get send confirmation from Pulsar"))?;
 
         info!("Successfully published event to Pulsar topic '{}'", topic);
         Ok(())

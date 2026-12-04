@@ -15,7 +15,7 @@ use crate::members::types::{ANONYMOUS_MEMBER_ID, Member};
 use crate::source_auth::AuthenticatedIdentity;
 use crate::teams::TeamAttributionConfig;
 use crate::teams::call_budget::CallBudget;
-use crate::teams::caller_identity::extract_first_caller_identity;
+use crate::teams::caller_identity::extract_first_caller;
 use crate::teams::global_member_rate_limiter;
 use crate::teams::store::global_team_store;
 use crate::teams::types::{ANONYMOUS_TEAM_ID, Team};
@@ -48,6 +48,32 @@ pub struct TeamUsageContext {
     /// surface that enforces quotas; `None` when nothing is enforced. Run the
     /// execution inside [`crate::teams::call_budget::scope`] with it.
     pub call_budget: Option<Arc<CallBudget>>,
+    /// Whether the member was named from a verified source; see
+    /// [`MemberNamedBy`].
+    pub member_verified: bool,
+}
+
+/// How the team gate named the request's member.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MemberNamedBy {
+    /// An identifier from one of the surface's caller identity sources.
+    Source { verified: bool },
+    /// Auto-provisioned from the authenticated identity.
+    AutoProvisioning,
+    /// No caller matched: the built-in anonymous member.
+    Anonymous,
+}
+
+impl MemberNamedBy {
+    /// Whether a member named this way was named from a verified source.
+    fn verified(self) -> bool {
+        match self {
+            Self::Source { verified } => verified,
+            // Auto-provisioning reads only the authenticated identity.
+            Self::AutoProvisioning => true,
+            Self::Anonymous => false,
+        }
+    }
 }
 
 /// Outcome of the pre-execution team check.
@@ -76,13 +102,38 @@ pub enum TeamGateDecision {
 /// team requires explicit team membership — with no code path of its own.
 ///
 /// `body` should be the parsed request body (or `Value::Null` when not
-/// available); it is only consulted for a
+/// available); its `model` is the model the member's allow-list checks, and
+/// it is otherwise only consulted for a
 /// [`crate::teams::caller_identity::CallerIdentitySource::BodyJsonPath`] source.
+///
 pub async fn team_pre_check(
     attribution: Option<&TeamAttributionConfig>,
     headers: &HeaderMap,
     identity: Option<&AuthenticatedIdentity>,
     body: &serde_json::Value,
+) -> TeamGateDecision {
+    let requested_model = body
+        .get("model")
+        .and_then(|m| m.as_str());
+    team_pre_check_for_model(attribution, headers, identity, body, requested_model, None).await
+}
+
+/// [`team_pre_check`] with the model the member's allow-list checks given
+/// apart from `body`, for a request whose body no longer names the model it
+/// runs: one an IDE Surface dispatched, whose member's provider supplies it.
+///
+/// `project`, when the request names one (see [`crate::teams::project`]),
+/// narrows the caller's Teams to the one it names (see [`narrow_to_project`]):
+/// access, token caps, budgets and the usage recorded afterwards then count
+/// that Team only. A project the caller may not name is refused with 403
+/// `project_not_permitted`.
+pub async fn team_pre_check_for_model(
+    attribution: Option<&TeamAttributionConfig>,
+    headers: &HeaderMap,
+    identity: Option<&AuthenticatedIdentity>,
+    body: &serde_json::Value,
+    requested_model: Option<&str>,
+    project: Option<&str>,
 ) -> TeamGateDecision {
     let Some(attr) = attribution else {
         return TeamGateDecision::Skip;
@@ -101,24 +152,32 @@ pub async fn team_pre_check(
     // member when the caller can't be extracted or matched. When the caller is
     // unrecognised but verified and the surface opts into auto-provisioning, a
     // member may be minted on first sight instead.
-    let extracted = extract_first_caller_identity(&attr.caller_identity_sources, headers, identity, body);
+    let extracted = extract_first_caller(&attr.caller_identity_sources, headers, identity, body);
     let resolved = match &extracted {
-        Some(value) => {
+        Some(caller) => {
             member_store
-                .find_for_gate(value)
+                .find_for_gate(&caller.identifier)
                 .await
         }
         None => None,
     };
-    let (member, provisioned) = match resolved {
-        Some(m) => (m, None),
+    let (member, provisioned, named_by) = match resolved {
+        Some(m) => (
+            m,
+            None,
+            MemberNamedBy::Source {
+                verified: extracted
+                    .as_ref()
+                    .is_some_and(|caller| caller.verified),
+            },
+        ),
         None => match maybe_auto_provision(attr, identity).await {
-            Some((m, info)) => (m, info),
+            Some((m, info)) => (m, info, MemberNamedBy::AutoProvisioning),
             None => match member_store
                 .get(ANONYMOUS_MEMBER_ID)
                 .await
             {
-                Some(m) => (m, None),
+                Some(m) => (m, None, MemberNamedBy::Anonymous),
                 // Anonymous member not seeded: the team system is off, which
                 // a surface that enforces usage may not run without.
                 None => return gate_unavailable(attr, "the anonymous member is not seeded"),
@@ -130,6 +189,7 @@ pub async fn team_pre_check(
     let mut teams = team_store
         .teams_for_member(&member.id)
         .await;
+    let in_a_team = !teams.is_empty();
     if teams.is_empty()
         && let Some(anon_team) = team_store
             .get(ANONYMOUS_TEAM_ID)
@@ -146,13 +206,23 @@ pub async fn team_pre_check(
         return TeamGateDecision::Block { status, code, reason };
     }
 
+    if let Some(project) = project {
+        match narrow_to_project(attr, &member, &teams, in_a_team, project) {
+            Ok(team) => teams = vec![team],
+            Err(reason) => {
+                return TeamGateDecision::Block {
+                    status: StatusCode::FORBIDDEN,
+                    code: crate::teams::project::PROJECT_NOT_PERMITTED,
+                    reason,
+                };
+            }
+        }
+    }
+
     // Per-member model allow-list (the "virtual key" scope). Enforced after
     // access control: a recognised, permitted caller may still be restricted to
     // a subset of models. A request that omits `model` is surface-controlled and
     // never blocked here.
-    let requested_model = body
-        .get("model")
-        .and_then(|m| m.as_str());
     if !member.model_allowed(requested_model) {
         return TeamGateDecision::Block {
             status: StatusCode::FORBIDDEN,
@@ -210,6 +280,7 @@ pub async fn team_pre_check(
         teams,
         provisioned,
         call_budget,
+        member_verified: named_by.verified(),
     })
 }
 
@@ -380,6 +451,31 @@ fn evaluate_access(
     None
 }
 
+/// The Team of the caller's `teams` that `project` names, or the reason the
+/// project is refused. The caller must be a recognised Member in a Team of its
+/// own (`in_a_team`: the anonymous Team a caller in no Team falls back to is
+/// not one they can name), and the named Team must itself be permitted on this
+/// surface. Every reason names only the caller's own Teams.
+fn narrow_to_project(
+    attr: &TeamAttributionConfig,
+    member: &Member,
+    teams: &[Team],
+    in_a_team: bool,
+    project: &str,
+) -> Result<Team, String> {
+    if member.is_anonymous() {
+        return Err(format!("project '{project}' cannot be named: you are not recognised as a Member on this model"));
+    }
+    if !in_a_team {
+        return Err(format!("project '{project}' is not one of your Teams: you belong to no Team"));
+    }
+    let team = crate::teams::project::project_team(teams, project).map_err(|refusal| refusal.reason(project))?;
+    if evaluate_access(attr, member, std::slice::from_ref(&team)).is_some() {
+        return Err(format!("project '{project}' may not use this model; name another of your Teams"));
+    }
+    Ok(team)
+}
+
 /// Record one execution's spend and tokens against the caller's member and
 /// teams.
 pub async fn record_team_usage(
@@ -459,6 +555,53 @@ mod tests {
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
         }
+    }
+
+    #[test]
+    fn a_project_narrows_to_the_team_it_names() {
+        let dana = member("dana", EntityStatus::Enabled);
+        let teams = [team("payments"), team("search")];
+
+        assert_eq!(
+            narrow_to_project(&attr(vec![]), &dana, &teams, true, "search").map(|t| t.id),
+            Ok("search".to_string())
+        );
+        assert_eq!(
+            narrow_to_project(&attr(vec![]), &dana, &teams, true, "team-payments").map(|t| t.id),
+            Ok("payments".to_string()),
+            "by name"
+        );
+    }
+
+    #[test]
+    fn a_project_the_caller_may_not_name_is_refused() {
+        let dana = member("dana", EntityStatus::Enabled);
+        let teams = [team("payments"), team("search")];
+        let refused =
+            |attr: &TeamAttributionConfig, member: &Member, teams: &[Team], in_a_team: bool, project: &str| {
+                narrow_to_project(attr, member, teams, in_a_team, project).expect_err("a refused project")
+            };
+
+        assert!(refused(&attr(vec![]), &dana, &teams, true, "billing").contains("not one of your Teams"));
+        assert!(
+            refused(&attr(vec!["payments"]), &dana, &teams, true, "search").contains("may not use this model"),
+            "a Team the surface does not permit, though the caller is in a permitted one"
+        );
+        let fallback = [team(ANONYMOUS_TEAM_ID)];
+        assert!(
+            refused(&attr(vec![]), &dana, &fallback, false, ANONYMOUS_TEAM_ID).contains("you belong to no Team"),
+            "the anonymous fallback is not a Team the caller is in"
+        );
+        let anonymous = member(ANONYMOUS_MEMBER_ID, EntityStatus::Enabled);
+        assert!(refused(&attr(vec![]), &anonymous, &teams, true, "payments").contains("not recognised as a Member"));
+    }
+
+    #[test]
+    fn an_auto_provisioned_member_is_verified() {
+        assert!(MemberNamedBy::AutoProvisioning.verified());
+        assert!(MemberNamedBy::Source { verified: true }.verified(), "a JWT claim, mTLS field or API key name");
+        assert!(!MemberNamedBy::Source { verified: false }.verified(), "a request header or body field");
+        assert!(!MemberNamedBy::Anonymous.verified(), "the anonymous member names no caller");
     }
 
     #[test]

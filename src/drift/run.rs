@@ -49,6 +49,14 @@ pub enum RunStatus {
     Stopped,
 }
 
+impl RunStatus {
+    /// Whether the run is still going. Such a run lives only in the in-flight
+    /// registry; the store holds finished runs.
+    pub fn is_in_flight(self) -> bool {
+        matches!(self, Self::Pending | Self::Running)
+    }
+}
+
 /// Legacy run records (pre-async) have no `status`; they are completed history.
 fn default_run_status() -> RunStatus {
     RunStatus::Completed
@@ -189,7 +197,23 @@ impl DriftRunStore {
         &self,
         limit: usize,
     ) -> Vec<DriftRun> {
-        let mut runs = self.list().await;
+        self.list_recent_where(limit, |_| true)
+            .await
+    }
+
+    /// The most recent runs across **all** surfaces that `keep` accepts, newest
+    /// first, capped at `limit` after the filter.
+    pub async fn list_recent_where(
+        &self,
+        limit: usize,
+        keep: impl Fn(&DriftRun) -> bool,
+    ) -> Vec<DriftRun> {
+        let mut runs: Vec<DriftRun> = self
+            .list()
+            .await
+            .into_iter()
+            .filter(|r| keep(r))
+            .collect();
         runs.sort_by(|a, b| b.ran_at.cmp(&a.ran_at));
         runs.truncate(limit);
         runs

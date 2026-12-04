@@ -115,7 +115,11 @@ export function SurfaceBuilder<T extends SurfaceBuilderState>({
   // builders are not, so this resolves to the empty catalogue there. The
   // canvas only uses it for provider-aware fault checks (e.g. a juror
   // missing its required API key), which are pipe-only concerns.
-  const { llmProviders: pipeLlmProviders } = usePipePanelData();
+  const {
+    llmProviders: pipeLlmProviders,
+    modelLifecycleBadges,
+    modelLifecycleAttention,
+  } = usePipePanelData();
   // IDE-scoped builders are wrapped in an `IdePanelDataProvider` carrying the
   // live LLM-Surface list a catalogue member may reference. Threading it as the
   // canvas's `availableSurfaces` registry lets a member/catalogue draw the
@@ -387,6 +391,9 @@ export function SurfaceBuilder<T extends SurfaceBuilderState>({
         protocol={protocol}
         nodes={displayNodes}
         llmProviders={pipeLlmProviders}
+        nodeBadges={modelLifecycleBadges}
+        nodeAttention={modelLifecycleAttention}
+        onNodeAttentionAction={handleSynthAwareNodeClick}
         availableSurfaces={availableSurfaces}
         onNodeClick={handleSynthAwareNodeClick}
         onCanvasClick={handleCloseConfig}

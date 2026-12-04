@@ -668,7 +668,9 @@ pub enum BudgetedCall {
 /// parameters that only raise what the call costs the operator and not what it
 /// bills: a `service_tier` other than `auto`, `default`, `flex` or
 /// `standard_only` (OpenAI's `priority` is billed about twice the standard
-/// price the catalog charges). A call on an owned key keeps them.
+/// price the catalog charges), and a `speed` other than `standard`
+/// (Anthropic's fast mode is billed at a premium over the standard price). A
+/// call on an owned key keeps them.
 fn strip_cost_raising_parameters(
     body: &mut Value,
     source: KeySource,
@@ -685,6 +687,13 @@ fn strip_cost_raising_parameters(
     if !kept {
         object.remove("service_tier");
         debug!("service_tier stripped from a platform-key call: it raises the operator's cost, not the bill");
+    }
+    if object
+        .get("speed")
+        .is_some_and(|speed| speed.as_str() != Some("standard"))
+    {
+        object.remove("speed");
+        debug!("speed stripped from a platform-key call: it raises the operator's cost, not the bill");
     }
 }
 
@@ -1420,6 +1429,7 @@ impl PipeExecutor {
         agent_identity: Option<String>,
         conversation_id: Option<String>,
     ) -> Result<(Value, ExecutionMetrics), PipeError> {
+        let trace_id = Some(trace_id.unwrap_or_else(crate::observability::request_context::trace_id_or_mint));
         let server_tools = self
             .config
             .server_tools
@@ -1483,7 +1493,7 @@ impl PipeExecutor {
             pipe.id = %self.config.id,
             pipe.name = %self.config.name,
             pipe.type = pipe_type_str,
-            trace_id = %trace_id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+            trace_id = %trace_id.clone().unwrap_or_else(crate::observability::request_context::trace_id_or_mint),
             correlation_id = ?correlation_id,
             agent.identity = ?agent_identity,
         );
@@ -2505,6 +2515,13 @@ impl PipeExecutor {
 
         let response = request
             .send()
+            .instrument(crate::observability::provider_call::provider_call_span(
+                crate::observability::provider_call::ProviderCall::ChatStream,
+                provider.provider_type_str(),
+                &model,
+                &endpoint,
+                None,
+            ))
             .await
             .map_err(|e| PipeError::RequestFailed(e.to_string()).with_incurred_usage(judge_usage, decider_usage))?;
 
@@ -2557,6 +2574,228 @@ impl PipeExecutor {
             judge_usage,
             decider_usage,
             estimate,
+            sent_caller_credential,
+        })
+    }
+
+    /// Send an Anthropic Messages request to the surface's upstream as the
+    /// caller wrote it, for an IDE Surface's Anthropic pass-through (see
+    /// [`crate::pipes::anthropic_passthrough`]).
+    ///
+    /// Runs the circuit breaker, the rate limit, the platform-key budget and
+    /// metering checks and the shared-credential check, as a streamed call
+    /// does. No content stage runs: a member that configures one is refused
+    /// before this is called. The body is sent unchanged apart from `model`,
+    /// which the surface's provider supplies when the body names none, a
+    /// `service_tier` or `speed` that only raises a platform-key call's cost,
+    /// and a caller-supplied `api_key`, which the Messages API does not take
+    /// and which must never reach an upstream the caller's key is not offered
+    /// to. `client_headers` replace the provider's own headers of the same
+    /// name; while a budget is in scope, a platform-key call whose
+    /// `anthropic-beta` raises the price above what the catalog meters is
+    /// refused (see [`crate::pipes::anthropic_passthrough::metered`]).
+    ///
+    /// A streamed Messages call uses the streaming client, which bounds only
+    /// the connection; a buffered call and a token count are bounded by the
+    /// surface's `request_timeout_seconds`, as any buffered call is, and one
+    /// that runs out answers `RequestTimeout`.
+    ///
+    /// The upstream's response is returned whatever its status, for the caller
+    /// to relay; a failed send, a server error or a 429 counts against the
+    /// circuit breaker, a success clears it, and any other refusal (the
+    /// request's own fault) leaves it as it was. A token count costs nothing:
+    /// it takes no rate-limit slot, needs no catalog price, and leaves the
+    /// circuit breaker as it was, though an open breaker refuses it.
+    pub async fn execute_anthropic_passthrough(
+        &self,
+        mut request_body: Value,
+        endpoint: crate::pipes::anthropic_passthrough::PassthroughEndpoint,
+        caller: CallerCredentials,
+        client_headers: &[(String, String)],
+    ) -> Result<crate::pipes::streaming::StreamingUpstream, PipeError> {
+        use crate::pipes::anthropic_passthrough::PassthroughEndpoint;
+        use crate::pipes::types::llm_provider_ext::LLMProviderExt;
+
+        let model_call = endpoint == PassthroughEndpoint::Messages;
+        let breaker = self
+            .config
+            .circuit_breaker
+            .is_some();
+        if breaker {
+            self.circuit_breaker
+                .lock()
+                .await
+                .can_request()?;
+        }
+        if model_call
+            && let Some(rate_limit) = &self.config.rate_limit
+            && rate_limit.enabled
+        {
+            self.check_rate_limits(None)
+                .await?;
+        }
+
+        let super::PipeType::LLM { provider, .. } = &self.config.pipe_type else {
+            return Err(PipeError::RequestFailed("Only LLM pipes support Anthropic pass-through".to_string()));
+        };
+        // Only the surface's own upstream is offered the caller's credential:
+        // another one would be sent the stored key in its place.
+        if caller
+            .passthrough_credential
+            .is_some()
+            && !self.primary
+        {
+            return Err(PipeError::RequestFailed(format!(
+                "[PIPE:{}] the caller's credential is sent only to the surface's own upstream",
+                self.config.id
+            )));
+        }
+        let provider = provider.as_ref();
+        strip_caller_body_key(&mut request_body);
+        if request_body
+            .get("model")
+            .is_none()
+        {
+            let model = provider.get_model();
+            if !model.is_empty() {
+                request_body["model"] = serde_json::json!(model);
+            }
+        }
+        let model = model_run(provider, &request_body).to_string();
+        let request_url = crate::pipes::anthropic_passthrough::upstream_url(provider, endpoint);
+
+        let ProviderHeaders {
+            headers: mut provider_headers,
+            own_price_honoured,
+            key_source,
+            sent_caller_credential,
+            ..
+        } = self
+            .resolve_provider_headers(
+                provider,
+                self.surface_headers_for(provider),
+                &request_url,
+                true,
+                &caller,
+                UpstreamCall::Model {
+                    declared: self.config.upstream_pricing,
+                    model: &model,
+                    body: &request_body,
+                    caller_path: false,
+                },
+            )
+            .await?;
+        if !key_source.owned()
+            && crate::teams::call_budget::current().is_some()
+            && let Err(unmetered) = crate::pipes::anthropic_passthrough::metered(&request_body, client_headers)
+        {
+            warn!(
+                key_source = key_source.as_str(),
+                code = unmetered.code(),
+                "platform-key pass-through call refused: its spend is not metered"
+            );
+            return Err(PipeError::NotMetered {
+                unmetered,
+                call: BudgetedCall::Upstream,
+            });
+        }
+        crate::pipes::shared_credential::admit_call(own_price_honoured, None, &request_body)
+            .map_err(PipeError::SharedCredentialRefused)?;
+        if model_call {
+            crate::pipes::types::llm::ensure_priced_spend(
+                &self.config.id,
+                own_price_honoured,
+                provider.provider_type_str(),
+                &model,
+                crate::pipes::types::llm::catalog_price(provider.provider_type_str(), &model, None).as_ref(),
+            )?;
+        }
+        strip_cost_raising_parameters(&mut request_body, key_source);
+        crate::pipes::anthropic_passthrough::apply_client_headers(&mut provider_headers, client_headers);
+
+        crate::url_validation::validate_service_endpoint_url(&request_url)
+            .await
+            .map_err(PipeError::RequestFailed)?;
+
+        let request_json = serde_json::to_vec(&request_body)
+            .map_err(|e| PipeError::RequestFailed(format!("Failed to serialize request: {}", e)))?;
+        let request_bytes = request_json.len() as u64;
+        let estimate = crate::pipes::streaming::StreamEstimate::of_request(
+            &request_body,
+            model_profile(provider, &model).reasoning,
+        );
+
+        let streamed = model_call
+            && request_body
+                .get("stream")
+                .and_then(Value::as_bool)
+                == Some(true);
+        let client = if streamed {
+            &self.streaming_client
+        } else {
+            &self.client
+        };
+        let mut request = client
+            .post(&request_url)
+            .header("Content-Type", "application/json")
+            .body(request_json);
+        for (name, value) in &provider_headers {
+            request = request.header(name.as_str(), value.as_str());
+        }
+        let records_breaker = breaker && model_call;
+        let response = match request.send().await {
+            Ok(response) => response,
+            Err(e) => {
+                if records_breaker {
+                    self.circuit_breaker
+                        .lock()
+                        .await
+                        .record_failure();
+                }
+                return Err(if e.is_timeout() {
+                    PipeError::RequestTimeout(format!(
+                        "provider exceeded the {} second Surface deadline",
+                        self.config
+                            .request_timeout_seconds
+                    ))
+                } else {
+                    PipeError::RequestFailed(e.to_string())
+                });
+            }
+        };
+
+        let status = response.status();
+        if records_breaker {
+            let mut breaker = self
+                .circuit_breaker
+                .lock()
+                .await;
+            let callers_own_limit = sent_caller_credential && status == reqwest::StatusCode::TOO_MANY_REQUESTS;
+            if status.is_server_error() || (status == reqwest::StatusCode::TOO_MANY_REQUESTS && !callers_own_limit) {
+                breaker.record_failure();
+            } else if status.is_success() {
+                breaker.record_success();
+            }
+        }
+
+        Ok(crate::pipes::streaming::StreamingUpstream {
+            response,
+            provider: provider
+                .provider_type_str()
+                .to_string(),
+            model,
+            pricing: self.config.upstream_pricing,
+            own_price_honoured,
+            key_source,
+            request_bytes,
+            schema: crate::pipes::anthropic_passthrough::PASSTHROUGH_SCHEMA.to_string(),
+            conversation_id: None,
+            rehydration_map: crate::pipes::prompt_guard::RehydrationMap::new(),
+            model_pii_stage: None,
+            judge_usage: StageUsage::default(),
+            decider_usage: StageUsage::default(),
+            estimate,
+            sent_caller_credential,
         })
     }
 
@@ -2709,6 +2948,13 @@ impl PipeExecutor {
 
         let response = request
             .send()
+            .instrument(crate::observability::provider_call::provider_call_span(
+                crate::observability::provider_call::ProviderCall::Binary,
+                provider.provider_type_str(),
+                &model,
+                &endpoint,
+                None,
+            ))
             .await
             .map_err(|e| PipeError::RequestFailed(e.to_string()))?;
 
@@ -2883,6 +3129,13 @@ impl PipeExecutor {
 
         let response = request
             .send()
+            .instrument(crate::observability::provider_call::provider_call_span(
+                crate::observability::provider_call::ProviderCall::Upload,
+                provider.provider_type_str(),
+                provider.get_model(),
+                &endpoint,
+                None,
+            ))
             .await
             .map_err(|e| PipeError::RequestFailed(e.to_string()))?;
 
@@ -3041,6 +3294,13 @@ impl PipeExecutor {
 
         let response = request
             .send()
+            .instrument(crate::observability::provider_call::provider_call_span(
+                crate::observability::provider_call::ProviderCall::Get,
+                provider.provider_type_str(),
+                provider.get_model(),
+                &endpoint,
+                None,
+            ))
             .await
             .map_err(|e| PipeError::RequestFailed(e.to_string()))?;
 
@@ -4060,7 +4320,7 @@ impl PipeExecutor {
     ) -> Result<(Value, ExecutionMetrics), PipeError> {
         let start = Instant::now();
         let _request_start = std::time::SystemTime::now();
-        let trace_id = trace_id.unwrap_or_else(|| format!("pipe-{}", uuid::Uuid::new_v4()));
+        let trace_id = trace_id.unwrap_or_else(crate::observability::request_context::trace_id_or_mint);
 
         // ── Prompt guard (request) ──
         // Runs before routing and validation so the Decider and Judge both
@@ -4910,15 +5170,14 @@ impl PipeExecutor {
             let llm_call_timer = Instant::now();
 
             // ── Send request to LLM provider ──
-            let llm_span = tracing::info_span!(
-                "llm.provider.request",
-                otel.name = "LLM Provider Request",
-                llm.provider = %provider_str,
-                llm.model = %model,
-                llm.endpoint = %endpoint,
-                trace_id = %trace_id,
-                jury.attempt = jury_attempt,
+            let llm_span = crate::observability::provider_call::provider_call_span(
+                crate::observability::provider_call::ProviderCall::Chat,
+                provider_str,
+                &model,
+                &endpoint,
+                Some(&trace_id),
             );
+            llm_span.record("jury.attempt", jury_attempt);
 
             let (response_body, response_bytes) = match async {
                 let response = request
@@ -5868,6 +6127,18 @@ impl PipeExecutor {
         )?;
         let caller_key_offered = main_call && self.primary;
 
+        // An IDE Surface's Anthropic pass-through that forwards the caller's
+        // own credential sends it in place of every provider credential. The
+        // caller's credential bills the caller, so the call is the caller's
+        // (an operator secret in the target headers still makes it the
+        // operator's, see `with_target_headers`). Its refusal is final.
+        if caller_key_offered && let Some((name, value)) = &caller.passthrough_credential {
+            let headers = headers_with_credential(provider, name.clone(), value.clone());
+            return self
+                .with_target_headers(headers, Some(KeySource::Client), true, &target_headers)
+                .await;
+        }
+
         // Identity pass-through: when enabled, forward the caller's validated
         // inbound bearer token as the outbound `Authorization: Bearer`
         // credential, skipping the stored API-key secret. Authoritative over
@@ -6101,8 +6372,14 @@ impl PipeExecutor {
             request = request.header(name.as_str(), value.as_str());
         }
 
-        let response = request
-            .send()
+        let provider_span = crate::observability::provider_call::provider_call_span(
+            crate::observability::provider_call::ProviderCall::CopilotConversation,
+            "m365_copilot",
+            "",
+            &url,
+            None,
+        );
+        let response = tracing::Instrument::instrument(request.send(), provider_span)
             .await
             .map_err(|e| PipeError::RequestFailed(e.to_string()))?;
         if !response.status().is_success() {
@@ -6736,6 +7013,13 @@ impl PipeExecutor {
 
             let response = req
                 .send()
+                .instrument(crate::observability::provider_call::provider_call_span(
+                    crate::observability::provider_call::ProviderCall::Candidate,
+                    &provider_str,
+                    &model_ran,
+                    &endpoint,
+                    None,
+                ))
                 .await
                 .map_err(|e| {
                     if e.is_timeout() {
@@ -7634,12 +7918,21 @@ fn build_caller_token_headers(
     provider: &crate::pipes::types::llm::LLMProvider,
     caller: &CallerCredentials,
 ) -> Option<Vec<(String, String)>> {
-    use crate::pipes::types::llm_provider_ext::LLMProviderExt;
     let token = caller.forwarded_token()?;
+    Some(headers_with_credential(provider, "Authorization".to_string(), format!("Bearer {token}")))
+}
+
+/// `provider`'s headers with every credential header replaced by `name: value`.
+fn headers_with_credential(
+    provider: &crate::pipes::types::llm::LLMProvider,
+    name: String,
+    value: String,
+) -> Vec<(String, String)> {
+    use crate::pipes::types::llm_provider_ext::LLMProviderExt;
     let mut headers = provider.build_headers();
-    headers.retain(|(name, _)| !is_auth_header_name(name));
-    headers.push(("Authorization".to_string(), format!("Bearer {token}")));
-    Some(headers)
+    headers.retain(|(header, _)| !is_auth_header_name(header));
+    headers.push((name, value));
+    headers
 }
 
 /// Transform a Google Gemini generateContent response to OpenAI chat completion format.
@@ -7811,6 +8104,117 @@ mod tests {
             .unwrap(),
         );
         config
+    }
+
+    fn trace_surface(upstream_url: &str) -> PipeConfig {
+        PipeConfig::new(
+            "p-trace".to_string(),
+            "Trace".to_string(),
+            crate::pipes::PipeType::LLM {
+                provider: Box::new(
+                    serde_json::from_value(serde_json::json!({
+                        "type": "openai", "provider_type": "openai", "model": "gpt-4o", "base_url": upstream_url
+                    }))
+                    .unwrap(),
+                ),
+                endpoint_path: None,
+            },
+        )
+    }
+
+    /// Every trace id a log line names after `trace_id=`.
+    fn logged_trace_ids(logs: &str) -> std::collections::BTreeSet<&str> {
+        logs.match_indices("trace_id=")
+            .filter_map(|(at, field)| logs.get(at + field.len()..at + field.len() + 32))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn an_execution_outside_a_request_logs_and_records_one_trace_id() {
+        let upstream = crate::pipes::test_upstreams::CaptureUpstream::answering("hello").await;
+        let _allowed = crate::url_validation::test_service_endpoints::allow(std::slice::from_ref(&upstream.url));
+        let config = trace_surface(&upstream.url);
+        let request = serde_json::json!({ "messages": [{ "role": "user", "content": "hi" }] });
+
+        let executor = PipeExecutor::new(&config);
+        let outside_a_request = executor.execute(request.clone(), None, None, None, None);
+        let (logs, minted) = crate::observability::log_capture::capture_logs(outside_a_request).await;
+        let (_, minted) = minted.expect("the execution is answered");
+        assert_eq!(logged_trace_ids(&logs), std::collections::BTreeSet::from([minted.trace_id.as_str()]), "{logs}");
+
+        let request_trace_id = "4bf92f3577b34da6a3ce929d0e0e4736";
+        let with_a_trace_id = executor.execute(request, None, Some(request_trace_id.to_string()), None, None);
+        let (logs, continued) = crate::observability::log_capture::capture_logs(with_a_trace_id).await;
+        let (_, continued) = continued.expect("the execution is answered");
+        assert_eq!(continued.trace_id, request_trace_id);
+        assert_eq!(logged_trace_ids(&logs), std::collections::BTreeSet::from([request_trace_id]), "{logs}");
+    }
+
+    #[tokio::test]
+    async fn an_execution_outside_a_request_mints_a_32_hex_trace_id() {
+        let upstream = crate::pipes::test_upstreams::CaptureUpstream::answering("hello").await;
+        let _allowed = crate::url_validation::test_service_endpoints::allow(std::slice::from_ref(&upstream.url));
+        let config = trace_surface(&upstream.url);
+        let request = serde_json::json!({ "messages": [{ "role": "user", "content": "hi" }] });
+
+        let (_, minted) = PipeExecutor::new(&config)
+            .execute(request.clone(), None, None, None, None)
+            .await
+            .expect("the execution is answered");
+        assert!(
+            crate::observability::trace_context::tests::is_written_trace_id(&minted.trace_id),
+            "{}",
+            minted.trace_id
+        );
+
+        let request_trace_id = "4bf92f3577b34da6a3ce929d0e0e4736";
+        let (_, continued) = PipeExecutor::new(&config)
+            .execute(request, None, Some(request_trace_id.to_string()), None, None)
+            .await
+            .expect("the execution is answered");
+        assert_eq!(continued.trace_id, request_trace_id, "a request's trace id is kept");
+    }
+
+    use crate::observability::log_capture::{attribute, provider_calls_in};
+
+    #[tokio::test]
+    async fn a_provider_call_is_exported_by_default_as_a_child_of_the_request_span() {
+        let upstream = crate::pipes::test_upstreams::CaptureUpstream::answering("hello").await;
+        let _allowed = crate::url_validation::test_service_endpoints::allow(std::slice::from_ref(&upstream.url));
+        let config = trace_surface(&upstream.url);
+        let request = serde_json::json!({ "messages": [{ "role": "user", "content": "hi" }] });
+        let request_trace_id = "4bf92f3577b34da6a3ce929d0e0e4736";
+
+        let executor = PipeExecutor::new(&config);
+        let (answered, provider_calls, request_span_id) =
+            provider_calls_in(executor.execute(request, None, Some(request_trace_id.to_string()), None, None)).await;
+        answered.expect("the execution is answered");
+
+        assert_eq!(
+            provider_calls.len(),
+            1,
+            "one provider call is exported by the time the call returns, while its connection is still pooled: {provider_calls:#?}"
+        );
+        assert_eq!(provider_calls[0].parent_span_id, request_span_id);
+        assert_eq!(attribute(&provider_calls[0], "trace_id").as_deref(), Some(request_trace_id));
+        assert_eq!(attribute(&provider_calls[0], "llm.call").as_deref(), Some("chat"));
+    }
+
+    #[tokio::test]
+    async fn a_streamed_provider_call_is_exported_by_default_as_a_child_of_the_request_span() {
+        let upstream = crate::pipes::test_upstreams::CaptureUpstream::answering("hello").await;
+        let _allowed = crate::url_validation::test_service_endpoints::allow(std::slice::from_ref(&upstream.url));
+        let config = trace_surface(&upstream.url);
+        let request = serde_json::json!({ "messages": [{ "role": "user", "content": "hi" }] });
+
+        let executor = PipeExecutor::new(&config);
+        let (streamed, provider_calls, request_span_id) =
+            provider_calls_in(executor.execute_streaming(request, None, CallerCredentials::default(), None)).await;
+        assert!(streamed.is_ok(), "the provider answers");
+
+        assert_eq!(provider_calls.len(), 1, "one provider call is exported: {provider_calls:#?}");
+        assert_eq!(provider_calls[0].parent_span_id, request_span_id);
+        assert_eq!(attribute(&provider_calls[0], "llm.call").as_deref(), Some("chat_stream"));
     }
 
     fn usage(
@@ -9364,6 +9768,7 @@ mod tests {
             authorization: authorization.map(str::to_string),
             upstream_authorization: upstream.map(str::to_string),
             provider_key: None,
+            passthrough_credential: None,
         }
     }
 
@@ -9814,6 +10219,422 @@ mod tests {
             }
         }
 
+        /// The origin a capture upstream serves at, which an upstream that
+        /// takes the caller's path is configured with.
+        fn origin(upstream: &CaptureUpstream) -> String {
+            upstream
+                .url
+                .trim_end_matches("/v1/chat/completions")
+                .to_string()
+        }
+
+        /// Allow the Anthropic pass-through endpoints of `upstreams`.
+        fn allow_passthrough(upstreams: &[&CaptureUpstream]) -> test_service_endpoints::Allowed {
+            test_service_endpoints::allow(
+                &upstreams
+                    .iter()
+                    .flat_map(|upstream| {
+                        let origin = origin(upstream);
+                        [format!("{origin}/v1/messages"), format!("{origin}/v1/messages/count_tokens")]
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        }
+
+        /// A surface whose own upstream at `url` takes the Anthropic Messages
+        /// format, sending its stored key (`MODEL`).
+        fn anthropic_surface(url: &str) -> PipeConfig {
+            let mut config = surface(url);
+            config.upstream_headers = Vec::new();
+            config.pipe_type = PipeType::LLM {
+                provider: Box::new(LLMProvider::Ollama {
+                    provider_type: "ollama".to_string(),
+                    model: "claude-opus-5-5".to_string(),
+                    api_key_secret: Some("model-key".to_string()),
+                    base_url: Some(url.to_string()),
+                    api_schema: Some("anthropic".to_string()),
+                    _marketplace_source: None,
+                    temperature: None,
+                    max_tokens: None,
+                    top_p: None,
+                    frequency_penalty: None,
+                    presence_penalty: None,
+                }),
+                endpoint_path: None,
+            };
+            config
+        }
+
+        /// An Anthropic Messages body carrying fields the dialect conversion
+        /// has no mapping for.
+        fn anthropic_body() -> Value {
+            json!({
+                "max_tokens": 1024,
+                "system": [{ "type": "text", "text": "be brief", "cache_control": { "type": "ephemeral" } }],
+                "messages": [{ "role": "user", "content": [{ "type": "text", "text": "hello" }] }],
+                "thinking": { "type": "adaptive" },
+                "output_config": { "effort": "xhigh" },
+                "context_management": { "edits": [{ "type": "clear_tool_uses_20250919" }] },
+                "stream": true
+            })
+        }
+
+        fn anthropic_headers() -> Vec<(String, String)> {
+            vec![
+                ("anthropic-version".to_string(), "2023-06-01".to_string()),
+                ("anthropic-beta".to_string(), "context-management-2025-06-27".to_string()),
+            ]
+        }
+
+        async fn pass_through(
+            config: &PipeConfig,
+            body: Value,
+            endpoint: crate::pipes::anthropic_passthrough::PassthroughEndpoint,
+        ) -> Result<crate::pipes::streaming::StreamingUpstream, PipeError> {
+            PipeExecutor::new_with_secrets(config, Some(store()))
+                .execute_anthropic_passthrough(body, endpoint, CallerCredentials::default(), &anthropic_headers())
+                .await
+        }
+
+        #[tokio::test]
+        async fn a_pass_through_call_sends_the_callers_body_and_anthropic_headers_unchanged() {
+            use crate::pipes::anthropic_passthrough::{PASSTHROUGH_SCHEMA, PassthroughEndpoint};
+            let base = CaptureUpstream::streaming("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n").await;
+            let _allowed = allow_passthrough(&[&base]);
+
+            let upstream =
+                pass_through(&anthropic_surface(&origin(&base)), anthropic_body(), PassthroughEndpoint::Messages)
+                    .await
+                    .expect("the upstream answers");
+
+            assert_eq!(upstream.response.status(), reqwest::StatusCode::OK);
+            assert_eq!(upstream.schema, PASSTHROUGH_SCHEMA, "relayed without translation");
+            assert_eq!(upstream.model, "claude-opus-5-5");
+            assert!(!upstream.sent_caller_credential);
+            let mut expected = anthropic_body();
+            expected["model"] = json!("claude-opus-5-5");
+            assert_eq!(base.bodies(), vec![expected], "only the Surface's model is added");
+            assert!(base.paths()[0].ends_with("/v1/messages"), "{:?}", base.paths());
+            assert_eq!(base.header_values("anthropic-beta"), vec!["context-management-2025-06-27"]);
+            assert_eq!(base.header_values("anthropic-version"), vec!["2023-06-01"]);
+            assert_eq!(base.header_values("authorization"), vec!["Bearer MODEL"], "the Surface's stored key");
+        }
+
+        #[tokio::test]
+        async fn a_pass_through_call_sends_the_callers_own_credential_in_place_of_the_stored_key() {
+            use crate::pipes::anthropic_passthrough::PassthroughEndpoint;
+            for (name, value) in [("x-api-key", "sk-ant-own-key"), ("authorization", "Bearer sign-in-token")] {
+                let base = CaptureUpstream::replying(vec![json!({ "type": "message" })]).await;
+                let _allowed = allow_passthrough(&[&base]);
+                let caller = CallerCredentials {
+                    authorization: Some("Bearer sk-ant-own-key".to_string()),
+                    passthrough_credential: Some((name.to_string(), value.to_string())),
+                    ..Default::default()
+                };
+
+                let upstream = PipeExecutor::new_with_secrets(&anthropic_surface(&origin(&base)), Some(store()))
+                    .execute_anthropic_passthrough(anthropic_body(), PassthroughEndpoint::Messages, caller, &[])
+                    .await
+                    .expect("the upstream answers");
+
+                assert_eq!(upstream.key_source, KeySource::Client, "{name}: the caller's credential bills the caller");
+                assert!(upstream.sent_caller_credential, "{name}");
+                assert_eq!(base.header_values(name), vec![value.to_string()], "{name}: sent unchanged");
+                let other = if name == "x-api-key" {
+                    "authorization"
+                } else {
+                    "x-api-key"
+                };
+                assert!(
+                    base.header_values(other)
+                        .is_empty(),
+                    "{name}: no other credential, stored or caller's"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn an_operator_secret_in_the_upstream_headers_makes_a_forwarded_call_the_operators() {
+            use crate::pipes::anthropic_passthrough::PassthroughEndpoint;
+            let base = CaptureUpstream::replying(vec![json!({ "type": "message" })]).await;
+            let _allowed = allow_passthrough(&[&base]);
+            let mut config = anthropic_surface(&origin(&base));
+            config.upstream_headers = key_header("base-tunnel");
+            let caller = CallerCredentials {
+                passthrough_credential: Some(("x-api-key".to_string(), "sk-ant-own-key".to_string())),
+                ..Default::default()
+            };
+
+            let upstream = PipeExecutor::new_with_secrets(&config, Some(store()))
+                .execute_anthropic_passthrough(anthropic_body(), PassthroughEndpoint::Messages, caller, &[])
+                .await
+                .expect("the upstream answers");
+
+            assert_eq!(upstream.key_source, KeySource::Platform, "the operator's secret is sent too");
+            assert_eq!(base.header_values("x-api-key"), vec!["sk-ant-own-key".to_string()]);
+        }
+
+        #[tokio::test]
+        async fn a_429_on_the_callers_own_credential_leaves_the_breaker_closed() {
+            use crate::pipes::anthropic_passthrough::PassthroughEndpoint;
+            let refusal = json!({ "type": "error", "error": { "type": "rate_limit_error", "message": "slow down" } });
+            let base = CaptureUpstream::failing_with(StatusCode::TOO_MANY_REQUESTS, refusal).await;
+            let _allowed = allow_passthrough(&[&base]);
+            let mut config = anthropic_surface(&origin(&base));
+            config.circuit_breaker = Some(tripping_breaker());
+            let executor = PipeExecutor::new_with_secrets(&config, Some(store()));
+            let call = || {
+                executor.execute_anthropic_passthrough(
+                    anthropic_body(),
+                    PassthroughEndpoint::Messages,
+                    CallerCredentials {
+                        passthrough_credential: Some(("x-api-key".to_string(), "sk-ant-own-key".to_string())),
+                        ..Default::default()
+                    },
+                    &[],
+                )
+            };
+
+            for _ in 0..2 {
+                let answer = call()
+                    .await
+                    .expect("the caller's own limit is relayed, not a breaker refusal");
+                assert_eq!(
+                    answer
+                        .response
+                        .status()
+                        .as_u16(),
+                    429
+                );
+            }
+            assert_eq!(base.requests(), 2, "one caller's limit is not the upstream's health");
+        }
+
+        #[tokio::test]
+        async fn a_pass_through_call_to_another_upstream_refuses_the_callers_credential() {
+            use crate::pipes::anthropic_passthrough::PassthroughEndpoint;
+            let base = CaptureUpstream::replying(vec![json!({ "type": "message" })]).await;
+            let _allowed = allow_passthrough(&[&base]);
+            let caller = CallerCredentials {
+                passthrough_credential: Some(("x-api-key".to_string(), "sk-ant-own-key".to_string())),
+                ..Default::default()
+            };
+
+            let refused = PipeExecutor::for_target(&anthropic_surface(&origin(&base)), Some(store()))
+                .execute_anthropic_passthrough(anthropic_body(), PassthroughEndpoint::Messages, caller, &[])
+                .await;
+
+            assert!(matches!(refused, Err(PipeError::RequestFailed(_))), "{:?}", refused.err());
+            assert_eq!(base.requests(), 0, "neither the caller's credential nor the stored key is sent");
+        }
+
+        #[tokio::test]
+        async fn a_pass_through_token_count_goes_to_the_count_tokens_endpoint() {
+            use crate::pipes::anthropic_passthrough::PassthroughEndpoint;
+            let base = CaptureUpstream::replying(vec![json!({ "input_tokens": 42 })]).await;
+            let _allowed = allow_passthrough(&[&base]);
+
+            let upstream = pass_through(
+                &anthropic_surface(&origin(&base)),
+                json!({ "messages": [{ "role": "user", "content": "hello" }] }),
+                PassthroughEndpoint::CountTokens,
+            )
+            .await
+            .expect("the upstream answers");
+
+            assert!(base.paths()[0].ends_with("/v1/messages/count_tokens"), "{:?}", base.paths());
+            let answer: Value = upstream
+                .response
+                .json()
+                .await
+                .expect("a JSON answer");
+            assert_eq!(answer, json!({ "input_tokens": 42 }));
+        }
+
+        fn tripping_breaker() -> CircuitBreakerConfig {
+            CircuitBreakerConfig {
+                failure_threshold: 1,
+                timeout_seconds: 30,
+                reset_timeout_seconds: 60,
+            }
+        }
+
+        #[tokio::test]
+        async fn a_pass_through_refusal_is_returned_for_the_caller_and_only_a_server_error_or_429_trips_the_breaker() {
+            use crate::pipes::anthropic_passthrough::PassthroughEndpoint;
+            let cases = [
+                (StatusCode::BAD_REQUEST, "invalid_request_error", false),
+                (StatusCode::UNAUTHORIZED, "authentication_error", false),
+                (StatusCode::TOO_MANY_REQUESTS, "rate_limit_error", true),
+                (StatusCode::SERVICE_UNAVAILABLE, "overloaded_error", true),
+            ];
+            for (status, kind, trips) in cases {
+                let refusal = json!({ "type": "error", "error": { "type": kind, "message": "refused" } });
+                let base = CaptureUpstream::failing_with(status, refusal.clone()).await;
+                let _allowed = allow_passthrough(&[&base]);
+                let mut config = anthropic_surface(&origin(&base));
+                config.circuit_breaker = Some(tripping_breaker());
+                let executor = PipeExecutor::new_with_secrets(&config, Some(store()));
+                let call = || {
+                    executor.execute_anthropic_passthrough(
+                        anthropic_body(),
+                        PassthroughEndpoint::Messages,
+                        CallerCredentials::default(),
+                        &[],
+                    )
+                };
+
+                let first = call()
+                    .await
+                    .expect("a refusal is an answer to relay");
+                assert_eq!(
+                    first
+                        .response
+                        .status()
+                        .as_u16(),
+                    status.as_u16()
+                );
+                let body: Value = first
+                    .response
+                    .json()
+                    .await
+                    .expect("the refusal's body");
+                assert_eq!(body, refusal, "{status}");
+
+                let second = call().await;
+                if trips {
+                    assert!(matches!(second, Err(PipeError::CircuitBreakerOpen(_))), "{status} opens the breaker");
+                    assert_eq!(base.requests(), 1, "{status}");
+                } else {
+                    assert!(second.is_ok(), "{status} is the request's own fault: {:?}", second.err());
+                    assert_eq!(base.requests(), 2, "{status}");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_pass_through_token_count_leaves_the_breaker_and_the_rate_limit_alone() {
+            use crate::pipes::anthropic_passthrough::PassthroughEndpoint;
+            let failing = CaptureUpstream::failing(StatusCode::SERVICE_UNAVAILABLE).await;
+            let counting = CaptureUpstream::replying(vec![json!({ "input_tokens": 1 })]).await;
+            let _allowed = allow_passthrough(&[&failing, &counting]);
+            let count = || json!({ "messages": [{ "role": "user", "content": "hello" }] });
+
+            let mut config = anthropic_surface(&origin(&failing));
+            config.circuit_breaker = Some(tripping_breaker());
+            let executor = PipeExecutor::new_with_secrets(&config, Some(store()));
+            for _ in 0..2 {
+                let upstream = executor
+                    .execute_anthropic_passthrough(
+                        count(),
+                        PassthroughEndpoint::CountTokens,
+                        CallerCredentials::default(),
+                        &[],
+                    )
+                    .await
+                    .expect("a failed count is relayed and never opens the breaker");
+                assert_eq!(upstream.response.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+            }
+            assert_eq!(failing.requests(), 2);
+
+            let mut config = anthropic_surface(&origin(&counting));
+            config.rate_limit = Some(crate::pipes::config::RateLimit {
+                enabled: true,
+                requests_per_minute: 1,
+                tokens_per_minute: None,
+            });
+            let executor = PipeExecutor::new_with_secrets(&config, Some(store()));
+            let send = |body: Value, endpoint| {
+                executor.execute_anthropic_passthrough(body, endpoint, CallerCredentials::default(), &[])
+            };
+            for _ in 0..3 {
+                send(count(), PassthroughEndpoint::CountTokens)
+                    .await
+                    .expect("a count takes no rate-limit slot");
+            }
+            let mut buffered = anthropic_body();
+            buffered["stream"] = json!(false);
+            send(buffered.clone(), PassthroughEndpoint::Messages)
+                .await
+                .expect("the one slot is still free for a model call");
+            let limited = send(buffered, PassthroughEndpoint::Messages).await;
+            assert!(matches!(limited, Err(PipeError::RateLimitExceeded(_))), "{:?}", limited.err());
+            assert_eq!(counting.requests(), 4);
+        }
+
+        #[tokio::test]
+        async fn a_pass_through_call_never_sends_a_body_api_key() {
+            use crate::pipes::anthropic_passthrough::PassthroughEndpoint;
+            let base = CaptureUpstream::replying(vec![json!({ "input_tokens": 1 })]).await;
+            let target = CaptureUpstream::replying(vec![json!({ "input_tokens": 1 })]).await;
+            let _allowed = allow_passthrough(&[&base, &target]);
+            let mut body = anthropic_body();
+            body["stream"] = json!(false);
+            body["api_key"] = json!("sk-caller-body-key");
+
+            pass_through(&anthropic_surface(&origin(&base)), body.clone(), PassthroughEndpoint::Messages)
+                .await
+                .expect("the surface's own upstream answers");
+            PipeExecutor::for_target(&anthropic_surface(&origin(&target)), Some(store()))
+                .execute_anthropic_passthrough(
+                    body,
+                    PassthroughEndpoint::Messages,
+                    CallerCredentials::default(),
+                    &anthropic_headers(),
+                )
+                .await
+                .expect("a routed target answers");
+
+            assert_eq!(base.bodies_naming("api_key"), 0, "the surface's own upstream gets no body key");
+            assert_eq!(target.bodies_naming("api_key"), 0, "a routed target gets no body key");
+            assert_eq!(base.bodies()[0]["context_management"], anthropic_body()["context_management"]);
+        }
+
+        #[tokio::test]
+        async fn a_buffered_pass_through_call_is_bounded_by_the_request_timeout() {
+            use crate::pipes::anthropic_passthrough::PassthroughEndpoint;
+            let stalled = CaptureUpstream::stalling().await;
+            let _allowed = allow_passthrough(&[&stalled]);
+            let mut config = anthropic_surface(&origin(&stalled));
+            config.request_timeout_seconds = 1;
+            let mut buffered = anthropic_body();
+            buffered["stream"] = json!(false);
+            let count = json!({ "messages": [{ "role": "user", "content": "hello" }] });
+
+            let mut guarded = config.clone();
+            guarded.circuit_breaker = Some(tripping_breaker());
+            let executor = PipeExecutor::new_with_secrets(&guarded, Some(store()));
+            let executor = &executor;
+            let send = |body: Value, endpoint| async move {
+                tokio::time::timeout(
+                    StdDuration::from_secs(10),
+                    executor.execute_anthropic_passthrough(body, endpoint, CallerCredentials::default(), &[]),
+                )
+                .await
+                .expect("the call ends at the surface's request timeout")
+            };
+            for (body, endpoint) in
+                [(count, PassthroughEndpoint::CountTokens), (buffered.clone(), PassthroughEndpoint::Messages)]
+            {
+                let outcome = send(body, endpoint).await;
+                assert!(matches!(outcome, Err(PipeError::RequestTimeout(_))), "{endpoint:?}: {:?}", outcome.err());
+            }
+            let refused = send(buffered, PassthroughEndpoint::Messages).await;
+            assert!(
+                matches!(refused, Err(PipeError::CircuitBreakerOpen(_))),
+                "a timed-out model call opens the breaker, a timed-out count does not: {:?}",
+                refused.err()
+            );
+            assert_eq!(stalled.requests(), 2);
+
+            let streamed = tokio::time::timeout(
+                StdDuration::from_secs(3),
+                pass_through(&config, anthropic_body(), PassthroughEndpoint::Messages),
+            )
+            .await;
+            assert!(streamed.is_err(), "a streamed call is not cut at the buffered request timeout");
+        }
+
         #[tokio::test]
         async fn an_anthropic_upstream_receives_the_callers_user_as_metadata_user_id() {
             let base = CaptureUpstream::answering("from claude").await;
@@ -10044,6 +10865,72 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_judge_model_call_is_exported_by_default_as_a_child_of_the_request_span() {
+            let judge_upstream = CaptureUpstream::answering(r#"{"decision":"approve"}"#).await;
+            let _allowed = allow(&[&judge_upstream]);
+            let llm_judge = judge(target(&judge_upstream.url, Some("judge-tunnel")));
+            let (secrets, request) = (surface_secrets(), request());
+
+            let (judged, provider_calls, request_span_id) =
+                provider_calls_in(crate::pipes::judge_jury::execute_judge("p-targets", &llm_judge, &request, &secrets))
+                    .await;
+            judged.expect("the Judge approves");
+
+            assert_eq!(provider_calls.len(), 1, "one provider call is exported: {provider_calls:#?}");
+            assert_eq!(provider_calls[0].parent_span_id, request_span_id);
+            assert_eq!(attribute(&provider_calls[0], "llm.call").as_deref(), Some("judge_jury"));
+        }
+
+        #[tokio::test]
+        async fn a_moderation_call_is_exported_by_default_as_a_child_of_the_request_span() {
+            let judge_upstream = CaptureUpstream::answering("unused").await;
+            let _allowed = allow(&[&judge_upstream]);
+            let mut moderation = judge(target(&judge_upstream.url, Some("judge-tunnel")));
+            moderation.mode = crate::pipes::judge_jury::JudgeMode::Moderation;
+            let (secrets, request) = (surface_secrets(), request());
+
+            // The capture answer is not a moderation result, so the verdict is
+            // an error; the call was still made.
+            let (_, provider_calls, request_span_id) = provider_calls_in(crate::pipes::judge_jury::execute_judge(
+                "p-targets",
+                &moderation,
+                &request,
+                &secrets,
+            ))
+            .await;
+
+            assert_eq!(provider_calls.len(), 1, "one provider call is exported: {provider_calls:#?}");
+            assert_eq!(provider_calls[0].parent_span_id, request_span_id);
+            assert_eq!(attribute(&provider_calls[0], "llm.call").as_deref(), Some("moderation"));
+        }
+
+        #[tokio::test]
+        async fn with_module_spans_exported_only_the_provider_call_spans_name_the_endpoint() {
+            let judge_upstream = CaptureUpstream::answering(r#"{"decision":"approve"}"#).await;
+            let _allowed = allow(&[&judge_upstream]);
+            let llm_judge = judge(target(&judge_upstream.url, Some("judge-tunnel")));
+            let mut moderation = llm_judge.clone();
+            moderation.mode = crate::pipes::judge_jury::JudgeMode::Moderation;
+            let (secrets, request) = (surface_secrets(), request());
+
+            let (spans, _) = crate::observability::log_capture::capture_exported_spans_of(
+                vec!["agent-stream".to_string(), "agent_stream".to_string()],
+                async {
+                    let _ = crate::pipes::judge_jury::execute_judge("p-targets", &llm_judge, &request, &secrets).await;
+                    let _ = crate::pipes::judge_jury::execute_judge("p-targets", &moderation, &request, &secrets).await;
+                },
+            )
+            .await;
+
+            let naming_the_endpoint: Vec<_> = spans
+                .iter()
+                .filter(|span| attribute(span, "llm.endpoint").is_some())
+                .map(|span| span.name.to_string())
+                .collect();
+            assert_eq!(naming_the_endpoint, ["LLM Provider Request", "LLM Provider Request"]);
+        }
+
+        #[tokio::test]
         async fn a_routed_decider_sends_the_router_and_the_candidate_only_their_own_headers() {
             let base = CaptureUpstream::answering("from the base").await;
             let router = CaptureUpstream::answering(r#"{"candidate":"own"}"#).await;
@@ -10168,6 +11055,106 @@ mod tests {
             assert_eq!(err.to_string(), crate::pipes::request_shaping::BEDROCK_URL_SOURCE_UNSUPPORTED);
             assert_eq!(chosen.requests(), 0, "nothing is sent to Bedrock");
             assert_eq!(base.requests(), 0);
+        }
+
+        #[tokio::test]
+        async fn binary_upload_and_get_calls_are_exported_by_default_as_children_of_the_request_span() {
+            let base = CaptureUpstream::answering("bytes").await;
+            let _allowed = test_service_endpoints::allow(&[
+                format!("{}/v1/audio/speech", base.url),
+                format!("{}/v1/files", base.url),
+            ]);
+            let config = surface(&base.url);
+            let executor = PipeExecutor::new_with_secrets(&config, Some(store()));
+
+            let ((), provider_calls, request_span_id) = provider_calls_in(async {
+                executor
+                    .execute_binary(
+                        json!({ "model": "tts-1", "input": "hi" }),
+                        Some("/v1/audio/speech".to_string()),
+                        CallerCredentials::default(),
+                    )
+                    .await
+                    .expect("the speech call is answered");
+                executor
+                    .execute_upload(
+                        Some("/v1/files".to_string()),
+                        "multipart/form-data; boundary=x".to_string(),
+                        b"--x--".to_vec(),
+                        CallerCredentials::default(),
+                    )
+                    .await
+                    .expect("the upload is answered");
+                executor
+                    .execute_get(Some("/v1/files".to_string()), CallerCredentials::default())
+                    .await
+                    .expect("the listing is answered");
+            })
+            .await;
+
+            let calls: Vec<_> = provider_calls
+                .iter()
+                .map(|span| attribute(span, "llm.call").unwrap_or_default())
+                .collect();
+            assert_eq!(calls, ["binary", "upload", "get"]);
+            for span in &provider_calls {
+                assert_eq!(span.parent_span_id, request_span_id);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_copilot_conversation_creation_is_exported_by_default_as_a_child_of_the_request_span() {
+            let graph = CaptureUpstream::replying(vec![json!({ "id": "conversation-1" })]).await;
+            let _allowed = test_service_endpoints::allow(&[format!("{}/beta/copilot/conversations", graph.url)]);
+            let executor = PipeExecutor::new_with_secrets(&surface(&graph.url), Some(store()));
+
+            let (conversation, provider_calls, request_span_id) =
+                provider_calls_in(executor.create_copilot_conversation(&graph.url, &[], false)).await;
+
+            assert_eq!(conversation.expect("the conversation is created"), "conversation-1");
+            let calls: Vec<_> = provider_calls
+                .iter()
+                .map(|span| attribute(span, "llm.call").unwrap_or_default())
+                .collect();
+            assert_eq!(calls, ["copilot_conversation"]);
+            assert_eq!(provider_calls[0].parent_span_id, request_span_id);
+        }
+
+        #[tokio::test]
+        async fn each_mirror_candidate_call_is_exported_by_default_as_a_child_of_the_request_span() {
+            let base = CaptureUpstream::answering("from the base").await;
+            let first = CaptureUpstream::answering("first answer").await;
+            let second = CaptureUpstream::answering("second answer").await;
+            let _allowed = allow(&[&base, &first, &second]);
+            let mut config = surface(&base.url);
+            config.decider = Some(crate::pipes::judge_jury::DeciderConfig {
+                enabled: true,
+                strategy: crate::pipes::judge_jury::DeciderStrategy::Mirror,
+                llm: None,
+                system_prompt: String::new(),
+                candidates: vec![
+                    candidate("first", target(&first.url, Some("candidate-tunnel"))),
+                    candidate("second", target(&second.url, Some("candidate-2-tunnel"))),
+                ],
+                default_candidate_id: None,
+                mirror: crate::pipes::judge_jury::MirrorConfig {
+                    mode: crate::pipes::judge_jury::MirrorMode::Collect,
+                    ..Default::default()
+                },
+                disable_thinking: None,
+            });
+
+            let (mirrored, provider_calls, request_span_id) = provider_calls_in(run(&config)).await;
+            mirrored.expect("the mirror answers");
+
+            let candidate_calls: Vec<_> = provider_calls
+                .iter()
+                .filter(|span| attribute(span, "llm.call").as_deref() == Some("candidate"))
+                .collect();
+            assert_eq!(candidate_calls.len(), 2, "each candidate call is exported: {provider_calls:#?}");
+            for span in candidate_calls {
+                assert_eq!(span.parent_span_id, request_span_id);
+            }
         }
 
         #[tokio::test]
@@ -11438,6 +12425,7 @@ mod tests {
                     authorization: Some(format!("Bearer {CALLER_KEY}")),
                     upstream_authorization: None,
                     provider_key: Some(CALLER_KEY.to_string()),
+                    passthrough_credential: None,
                 }
             }
 
@@ -11824,6 +12812,7 @@ mod tests {
                     authorization: Some("Bearer user-token".to_string()),
                     upstream_authorization: None,
                     provider_key: None,
+                    passthrough_credential: None,
                 };
 
                 let (_, metrics) = PipeExecutor::new_with_secrets(&config, Some(store()))
@@ -12679,6 +13668,36 @@ mod tests {
                 }
 
                 #[tokio::test]
+                async fn a_fast_speed_is_stripped_on_a_platform_key_under_a_budget() {
+                    let base = CaptureUpstream::answering("an answer").await;
+                    let _allowed = allow(&[&base]);
+                    let paced = |speed: &str| {
+                        let mut body = request();
+                        body["speed"] = json!(speed);
+                        body
+                    };
+                    let run = |config: PipeConfig, body: Value, budget: Option<Arc<CallBudget>>| async move {
+                        call_budget::scope(
+                            budget,
+                            PipeExecutor::new_with_secrets(&config, Some(tenant_store()))
+                                .execute(body, None, None, None, None),
+                        )
+                        .await
+                        .expect("answers");
+                    };
+                    run(tenant_surface(&base.url), paced("fast"), Some(test_support::unspent())).await;
+                    assert_eq!(base.bodies_naming("speed"), 0, "fast mode stripped on the operator's key");
+                    run(tenant_surface(&base.url), paced("standard"), Some(test_support::unspent())).await;
+                    run(owned_surface(&base.url), paced("fast"), Some(test_support::unspent())).await;
+                    run(tenant_surface(&base.url), paced("fast"), None).await;
+                    assert_eq!(
+                        base.bodies_naming("speed"),
+                        3,
+                        "standard speed, the customer's own key and no budget keep the caller's speed"
+                    );
+                }
+
+                #[tokio::test]
                 async fn an_image_output_model_is_refused_on_a_platform_key_unless_its_image_output_is_priced() {
                     use crate::pipes::metering::Unmetered;
                     let base = CaptureUpstream::answering("an answer").await;
@@ -13034,6 +14053,7 @@ mod tests {
                         authorization: Some("Bearer user-token".to_string()),
                         upstream_authorization: None,
                         provider_key: None,
+                        passthrough_credential: None,
                     };
 
                     let refused = PipeExecutor::new_with_secrets(&config, Some(tenant_store()))

@@ -246,7 +246,7 @@ pub async fn require_session_auth(
     State(state): State<AuthGuardState>,
     request: Request,
     next: Next,
-) -> Result<Response, Response> {
+) -> Response {
     let path = request
         .uri()
         .path()
@@ -256,14 +256,14 @@ pub async fn require_session_auth(
 
     if is_public_path(request.method(), &path) {
         debug!("require_session_auth: public path {}, skipping auth", path);
-        return Ok(next.run(request).await);
+        return next.run(request).await;
     }
 
     let session_token = match supplied_session_token {
         Some(token) => token,
         None => {
             warn!("require_session_auth: no session_token for protected path {}", path);
-            return Err(StatusCode::UNAUTHORIZED.into_response());
+            return StatusCode::UNAUTHORIZED.into_response();
         }
     };
 
@@ -277,17 +277,20 @@ pub async fn require_session_auth(
             && !user_is_approved(storage, &user_id).await
         {
             warn!("require_session_auth: session valid but user_id={} is not Approved — rejecting {}", user_id, path);
-            return Err(StatusCode::UNAUTHORIZED.into_response());
+            return StatusCode::UNAUTHORIZED.into_response();
         }
 
         if session.terms_gate == TermsSessionGate::ConsentPending && !CONSENT_PENDING_PATHS.contains(&path.as_str()) {
-            let status = state
+            let status = match state
                 .terms_manager
                 .status(&user_id, crate::terms::AcceptanceContext::Login)
                 .await
-                .map_err(IntoResponse::into_response)?;
+            {
+                Ok(status) => status,
+                Err(error) => return error.into_response(),
+            };
             if status.consent_required {
-                return Err(terms_required_response());
+                return terms_required_response();
             }
         }
 
@@ -312,7 +315,7 @@ pub async fn require_session_auth(
                 .append(SET_COOKIE, value);
         }
 
-        return Ok(response);
+        return response;
     }
 
     // No valid session — try the bearer as a management access token.
@@ -332,22 +335,25 @@ pub async fn require_session_auth(
                 "require_session_auth: access token valid but bound user_id={} is not Approved — rejecting {}",
                 principal.user_id, path
             );
-            return Err(StatusCode::UNAUTHORIZED.into_response());
+            return StatusCode::UNAUTHORIZED.into_response();
         }
 
-        let status = state
+        let status = match state
             .terms_manager
             .status(&principal.user_id, crate::terms::AcceptanceContext::Login)
             .await
-            .map_err(IntoResponse::into_response)?;
+        {
+            Ok(status) => status,
+            Err(error) => return error.into_response(),
+        };
         if status.consent_required {
-            return Err((
+            return (
                 StatusCode::FORBIDDEN,
                 Json(serde_json::json!({
                     "code": "TERMS_ACCEPTANCE_REQUIRED",
                     "message": "Sign in to Agent Stream as this access token's owner, accept the required Terms and Conditions, then retry."
                 })),
-            ).into_response());
+            ).into_response();
         }
 
         if let Some(selector) = principal
@@ -366,7 +372,7 @@ pub async fn require_session_auth(
                 header = %selector.header_name,
                 "PAT tenant selector is broad and no trusted edge owns the header"
             );
-            return Err(StatusCode::FORBIDDEN.into_response());
+            return StatusCode::FORBIDDEN.into_response();
         }
 
         // Resource-scope enforcement. First the header gate (required on every
@@ -386,7 +392,7 @@ pub async fn require_session_auth(
                         path,
                         rej.message()
                     );
-                    return Err(StatusCode::FORBIDDEN.into_response());
+                    return StatusCode::FORBIDDEN.into_response();
                 }
             }
         } else {
@@ -410,7 +416,7 @@ pub async fn require_session_auth(
                             "require_session_auth: canonical scope for access token {} did not resolve a tenant on {}",
                             principal.token_id, path
                         );
-                        return Err(StatusCode::FORBIDDEN.into_response());
+                        return StatusCode::FORBIDDEN.into_response();
                     };
                     let targets = crate::tenancy::canonical_resource_targets(tenant_id, kind, &id);
                     if !targets
@@ -421,11 +427,11 @@ pub async fn require_session_auth(
                             "require_session_auth: access token {} denied resource '{}' on {}",
                             principal.token_id, targets[0], path
                         );
-                        return Err(if is_read {
+                        return if is_read {
                             StatusCode::NOT_FOUND.into_response()
                         } else {
                             StatusCode::FORBIDDEN.into_response()
-                        });
+                        };
                     }
                 }
                 // Create / list / secrets: the handler enforces against the
@@ -436,11 +442,11 @@ pub async fn require_session_auth(
                         "require_session_auth: access token {} blocked unsupported scoped route {}",
                         principal.token_id, path
                     );
-                    return Err(if is_read {
+                    return if is_read {
                         StatusCode::NOT_FOUND.into_response()
                     } else {
                         StatusCode::FORBIDDEN.into_response()
-                    });
+                    };
                 }
                 // Anything outside the scoped families: reads are governed by the
                 // token's `scopes`; mutations fail closed here so a resource-scoped
@@ -451,7 +457,7 @@ pub async fn require_session_auth(
                             "require_session_auth: access token {} blocked non-scoped mutation on {}",
                             principal.token_id, path
                         );
-                        return Err(StatusCode::FORBIDDEN.into_response());
+                        return StatusCode::FORBIDDEN.into_response();
                     }
                 }
             }
@@ -490,11 +496,11 @@ pub async fn require_session_auth(
                 .extensions_mut()
                 .insert(crate::auth_manager::pat::PatResourceScope(regex));
         }
-        return Ok(next.run(request).await);
+        return next.run(request).await;
     }
 
     warn!("require_session_auth: invalid/expired session for {}", path);
-    Err(StatusCode::UNAUTHORIZED.into_response())
+    StatusCode::UNAUTHORIZED.into_response()
 }
 
 fn terms_required_response() -> Response {

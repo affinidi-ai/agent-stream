@@ -202,6 +202,16 @@ export interface DropContext {
   onCreated?: (newNodeId: string) => void;
 }
 
+/** Popover text for a node that needs attention: `lead` + bold `emphasis` + `detail`. */
+export interface NodeAttention {
+  nodeId: string;
+  title: string;
+  lead: string;
+  emphasis: string;
+  detail: string;
+  actionLabel: string;
+}
+
 export interface SurfaceCanvasProps {
   surfaceName: string;
   protocol: string;
@@ -214,6 +224,17 @@ export interface SurfaceCanvasProps {
    * omit it.
    */
   llmProviders?: SurfaceContextLlmProvider[];
+  /**
+   * Warning text per node id (e.g. a node whose saved configuration uses a
+   * deprecated model), drawn as a dashed amber ring with the text as its tooltip.
+   */
+  nodeBadges?: Record<string, string>;
+  /**
+   * Popover drawn above one node that needs attention, until it is closed or
+   * the node is selected. Its action calls `onNodeAttentionAction`.
+   */
+  nodeAttention?: NodeAttention | null;
+  onNodeAttentionAction?: (nodeId: string) => void;
   /**
    * Cross-surface dependency targets this builder's nodes may reference by
    * id (e.g. the IDE editor's live LLM-Surface list). Feeds broken-link
@@ -884,6 +905,9 @@ const SurfaceCanvas: React.FC<SurfaceCanvasProps> = ({
   protocol,
   nodes,
   llmProviders,
+  nodeBadges,
+  nodeAttention,
+  onNodeAttentionAction,
   availableSurfaces,
   onNodeClick,
   onCanvasClick,
@@ -5375,6 +5399,123 @@ const SurfaceCanvas: React.FC<SurfaceCanvasProps> = ({
       svg.select(`[data-node-id="${selectedNodeId}"]`).classed('node-single-selected', true);
     }
   }, [selectedNodeId, nodes]);
+
+  // ─── Warning rings and attention popover ────────────────────────────
+  // Draw `nodeBadges` as a dashed amber ring around each listed node, and
+  // `nodeAttention` as a popover above its node, after the main rebuild so
+  // recreated node groups get them back. The popover stays hidden once
+  // closed, and while its node is selected (its panel is open).
+  const [closedAttention, setClosedAttention] = useState<string | null>(null);
+  const attentionKey = nodeAttention ? `${nodeAttention.nodeId}:${nodeAttention.emphasis}` : null;
+  useEffect(() => {
+    if (!svgRef.current) return;
+    const svg = d3.select(svgRef.current);
+    svg.selectAll('.node-lifecycle-badge').remove();
+    svg.selectAll('.node-attention-popover').remove();
+    for (const [nodeId, text] of Object.entries(nodeBadges ?? {})) {
+      const nodeG = svg.select<SVGGElement>(`[data-node-id="${nodeId}"]`);
+      if (nodeG.empty()) continue;
+      const datum = nodeG.datum() as D3Node | undefined;
+      const r = datum?.radius ?? 30;
+      const isRect = datum ? getShapeKind(datum.type).kind === 'rect' : false;
+      const ring = isRect
+        ? nodeG
+            .insert('rect', '.node-label')
+            .attr('x', -(r + 9))
+            .attr('y', -(r + 9))
+            .attr('width', r * 2 + 18)
+            .attr('height', r * 2 + 18)
+            .attr('rx', 14)
+            .attr('ry', 14)
+        : nodeG.insert('circle', '.node-label').attr('r', r + 9);
+      ring
+        .attr('class', 'node-lifecycle-badge')
+        .attr('data-testid', `node-lifecycle-badge-${nodeId}`)
+        .attr('fill', 'none')
+        .attr('stroke', '#f5b400')
+        .attr('stroke-width', 2.5)
+        .attr('stroke-dasharray', '6 4')
+        .attr('pointer-events', 'none')
+        .append('title')
+        .text(text);
+    }
+
+    if (!nodeAttention || attentionKey === closedAttention) return;
+    if (selectedNodeId === nodeAttention.nodeId) return;
+    const nodeG = svg.select<SVGGElement>(`[data-node-id="${nodeAttention.nodeId}"]`);
+    if (nodeG.empty()) return;
+    const r = (nodeG.datum() as D3Node | undefined)?.radius ?? 30;
+    const width = 300;
+    const height = 180;
+    const fo = nodeG
+      .append('foreignObject')
+      .attr('class', 'node-attention-popover')
+      .attr('x', -width / 2)
+      .attr('y', -(r + 22 + height))
+      .attr('width', width)
+      .attr('height', height)
+      .style('overflow', 'visible')
+      .attr('pointer-events', 'none');
+    const card = fo
+      .append('xhtml:div')
+      .attr('class', 'node-attention-popover-frame')
+      .append('div')
+      .attr('class', 'node-attention-popover-card')
+      .attr('role', 'dialog')
+      .attr('aria-labelledby', 'node-attention-popover-title')
+      .attr('data-testid', `node-attention-popover-${nodeAttention.nodeId}`)
+      .on('mousedown pointerdown touchstart dblclick', (event: Event) => event.stopPropagation())
+      .on('click', (event: Event) => event.stopPropagation());
+    card
+      .append('button')
+      .attr('type', 'button')
+      .attr('class', 'btn-close node-attention-popover-close')
+      .attr('aria-label', 'Close')
+      .attr('data-testid', 'node-attention-popover-close-button')
+      .on('click', (event: Event) => {
+        event.stopPropagation();
+        setClosedAttention(attentionKey);
+      });
+    const title = card
+      .append('h6')
+      .attr('id', 'node-attention-popover-title')
+      .attr('class', 'node-attention-popover-title');
+    title.append('i').attr('class', 'fas fa-triangle-exclamation me-2').attr('aria-hidden', 'true');
+    title.append('span').text(nodeAttention.title);
+    const body = card.append('p').attr('class', 'node-attention-popover-body');
+    body.append('span').text(nodeAttention.lead);
+    body.append('strong').text(nodeAttention.emphasis);
+    body.append('span').text(nodeAttention.detail);
+    card
+      .append('div')
+      .attr('class', 'node-attention-popover-actions')
+      .append('button')
+      .attr('type', 'button')
+      .attr('class', 'btn btn-primary btn-sm')
+      .attr('data-testid', 'node-attention-popover-open-button')
+      .text(nodeAttention.actionLabel)
+      .on('click', (event: Event) => {
+        event.stopPropagation();
+        onNodeAttentionAction?.(nodeAttention.nodeId);
+      });
+  }, [
+    nodeBadges,
+    nodes,
+    nodeAttention,
+    attentionKey,
+    closedAttention,
+    selectedNodeId,
+    onNodeAttentionAction,
+    // Every trigger of the full rebuild above, which clears the SVG: this
+    // effect runs after it in the same commit and draws on the fresh nodes.
+    structureKey,
+    surfaceName,
+    protocol,
+    onNodeClick,
+    onCanvasClick,
+    sizeKey,
+    decorationKey,
+  ]);
 
   // ─── Externally-controlled multi-selection sync ─────────────────────
   // When the parent updates `multiSelectedIds` (e.g. the user unticked

@@ -281,8 +281,9 @@ flowchart LR
 A periodic evaluator ([`src/drift/evaluator.rs`](../src/drift/evaluator.rs)) re-judges
 every drift-monitored Surface every five minutes over the trailing hour.
 
-- On entering `drift`, `drift.detected` fires. Its `new_state` carries `surface_id`,
-  `surface_name`, `status`, `window_seconds`, the headline `dimension`, `baseline`,
+- On entering `drift`, `drift.detected` fires. Its `new_state` carries `event_id`,
+  `occurred_at` (see [`INTEGRATIONS.md`](INTEGRATIONS.md#event-id-and-occurrence-time)),
+  `surface_id`, `surface_name`, `status`, `window_seconds`, the headline `dimension`, `baseline`,
   `current`, and `delta`, and `dimensions`: every evaluated dimension with `id`,
   `label`, `unit`, `status`, `baseline`, `current`, and `delta` (an unmeasured value
   is `null`, never `0`).
@@ -347,7 +348,7 @@ All routes are in [`src/identity/handlers/drift.rs`](../src/identity/handlers/dr
 | `GET /v1/drift/sessions?surface_id=` | `drift.view` | Captured sessions, newest first. |
 | `POST /v1/drift/eval/run?surface_id=&target_surface_id=&variant=` | `drift.manage` | Start a replay; target and Variant default to the source. |
 | `POST /v1/drift/eval/cancel?run_id=` | `drift.manage` | Cancel an in-flight run. |
-| `GET /v1/drift/runs?surface_id=&limit=` | `drift.view` | Run history, newest first. With `surface_id`: that Surface's runs, in-flight first. Without it: the most recent `limit` (default 25, 1 to 200) across all Surfaces. |
+| `GET /v1/drift/runs?surface_id=&limit=&status=` | `drift.view` | Run history, newest first. With `surface_id`: that Surface's runs, in-flight first. Without it: the most recent `limit` (default 25, 1 to 200) across all Surfaces. `status` keeps only the listed statuses, comma-separated (see [Runs](#runs)); an unknown status is `400`. `status=pending,running` answers from the runs in flight without reading the stored history, and across all Surfaces it applies before `limit`, so a long run is never pushed out by newer finished ones. |
 | `GET /v1/drift/runs/{id}` | `drift.view` | One run, live while in flight. |
 
 `surface_id` is validated as a Surface id (`[A-Za-z0-9_-]`, length-capped). The API
