@@ -356,9 +356,10 @@ fn refuse_ide_vp_evidence(pipe: &PipeConfig) -> Result<(), AppError> {
 }
 
 /// Refuse an IDE Surface that forwards its callers' own Anthropic credential
-/// without Anthropic pass-through, or behind caller authentication that reads
+/// without Anthropic pass-through, behind caller authentication that reads
 /// the headers the credential travels in or does not authenticate callers at
-/// all (see [`crate::pipes::anthropic_passthrough::forwarding_front_door_reason`]).
+/// all, or while it publishes a sign-in bootstrap (see
+/// [`crate::pipes::anthropic_passthrough::forwarding_front_door_reason`]).
 fn refuse_unguarded_credential_forwarding(pipe: &PipeConfig) -> Result<(), AppError> {
     let PipeType::IDECatalog { config } = &pipe.pipe_type else {
         return Ok(());
@@ -371,7 +372,7 @@ fn refuse_unguarded_credential_forwarding(pipe: &PipeConfig) -> Result<(), AppEr
             "Forwarding the caller's own credential needs Anthropic pass-through on".to_string(),
         ));
     }
-    match crate::pipes::anthropic_passthrough::forwarding_front_door_reason(pipe.source_auth.as_ref()) {
+    match crate::pipes::anthropic_passthrough::forwarding_front_door_reason(pipe) {
         Some(reason) => Err(AppError::InvalidInput(format!(
             "This IDE Surface cannot forward its callers' own credential: {reason}"
         ))),
@@ -2629,6 +2630,14 @@ mod ide_catalog_validation_tests {
         refused(&surface(true, None), "it does not authenticate its callers");
         refused(&surface(true, Some(api_key_in("x-api-key"))), "reads x-api-key or Authorization");
         assert!(refuse_unguarded_credential_forwarding(&surface(true, Some(api_key_in("X-Agent-Stream-Key")))).is_ok());
+        let mut bootstrapped = surface(true, Some(api_key_in("X-Agent-Stream-Key")));
+        if let PipeType::IDECatalog { config } = &mut bootstrapped.pipe_type {
+            config.client_auth = Some(
+                serde_json::from_value(serde_json::json!({ "oauth_identifier_id": "ide-front-door" }))
+                    .expect("a client auth config"),
+            );
+        }
+        refused(&bootstrapped, "publishes a sign-in bootstrap");
 
         let (_, plain) = ide_surface(Vec::new());
         assert!(refuse_unguarded_credential_forwarding(&plain).is_ok(), "nothing to check without forwarding");

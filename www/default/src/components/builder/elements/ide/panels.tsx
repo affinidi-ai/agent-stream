@@ -443,7 +443,7 @@ export const IdeCatalogPanel: React.FC<ConfigPanelProps> = ({
         Send the caller&apos;s <code>x-api-key</code> or <code>Authorization</code> upstream in
         place of the LLM Surface&apos;s stored key, so the provider bills each caller and Member and
         Team budgets do not apply. Needs Caller Context that reads neither header, such as mTLS or
-        an API key in its own header.
+        an API key in its own header, and no client sign-in bootstrap.
       </p>
       {config?.anthropic_passthrough === true && config?.forward_caller_credential === true && (
         <div

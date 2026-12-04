@@ -326,8 +326,9 @@ its place, so the provider meters and bills each caller on their own key or sign
 - The IDE Surface's source auth must read neither `x-api-key` nor `Authorization`: use
   mTLS, an API key in its own header, or a JWT read from its own `token_header`. JWT
   sign-in on `Authorization`, and so the bootstrap sign-in and the VS Code extension, cannot
-  be used. Saving refuses forwarding without pass-through, without source auth, or with
-  source auth that reads either header. To record each developer against their own Member,
+  be used. Saving refuses forwarding without pass-through, without source auth, with source
+  auth that reads either header, or with `client_auth` set, since a client that follows the
+  bootstrap sends its sign-in token in `Authorization`. To record each developer against their own Member,
   give each a front-door credential of their own: a managed API key per developer
   (`api_key_provider`), whose key id is an `api_key` identifier on their Member, or a
   certificate bound by `email_san`. Every key of an `api_key` secret authenticates as that
@@ -338,12 +339,14 @@ its place, so the provider meters and bills each caller on their own key or sign
 - Only the member's own upstream is sent the credential. Saving refuses a member that
   stores no key (no API key, no `upstream_headers`) unless it calls Anthropic's own API
   (provider type `anthropic`): such an upstream may not check the credential, so any value
-  would make its calls the caller's, billing nothing whatever their price. A request that reaches such a member after a later edit, that a Variant, routing rule or
-  canary split sends to another upstream, or whose front door, after an edit on disk, reads
-  either header, is refused with 400 `passthrough_not_supported` rather than sent the stored
-  key. Saving does not check a Variant's upstream: a Catalogue member that names a Variant
-  on another upstream refuses every request, and an LLM Surface that splits traffic to
-  another upstream refuses that share. The reason is logged, not told to the caller.
+  would make its calls the caller's, billing nothing whatever their price. A request that
+  reaches such a member after a later edit, that a Variant, routing rule or canary split
+  sends to another upstream, or whose front door, after an edit on disk, reads either
+  header or publishes a bootstrap, is refused with 400 `passthrough_not_supported` rather
+  than sent the stored key. Saving does not check a Variant's upstream: a Catalogue member
+  that names a Variant on another upstream refuses every request, and an LLM Surface that
+  splits traffic to another upstream refuses that share. The reason is logged, not told to
+  the caller.
 - A request that carries neither header, or carries a front-door credential in it (with or
   without its scheme, any key of an API-key front door's secret, or any active managed key
   issued for an API Key Provider front door's `agent_id`), is refused with 401

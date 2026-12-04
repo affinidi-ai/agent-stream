@@ -2174,6 +2174,9 @@ async fn handle_chat_completions_inner(
         &_pipe.pipe_type,
         crate::pipes::PipeType::IDECatalog { config } if config.forwards_caller_credential()
     );
+    let forwarding_front_door_refusal = forward_credential
+        .then(|| crate::pipes::anthropic_passthrough::forwarding_front_door_reason(&_pipe))
+        .flatten();
     let ingress_skin = if passthrough_endpoint.is_some() {
         crate::pipes::ingress::IngressSchema::AnthropicMessages
     } else {
@@ -3281,13 +3284,12 @@ async fn handle_chat_completions_inner(
                     auth.as_ref()
                         .map(|auth| (auth, tenant.as_deref()))
                 });
-            let unsupported =
-                crate::pipes::anthropic_passthrough::forwarding_front_door_reason(front_door.map(|(auth, _)| auth))
-                    .or_else(|| {
-                        (!primary_upstream)
-                            .then_some("this request is routed to an upstream other than its LLM Surface's own")
-                    })
-                    .or_else(|| crate::pipes::anthropic_passthrough::forwarding_unsupported_reason(&resolved_pipe));
+            let unsupported = forwarding_front_door_refusal
+                .or_else(|| {
+                    (!primary_upstream)
+                        .then_some("this request is routed to an upstream other than its LLM Surface's own")
+                })
+                .or_else(|| crate::pipes::anthropic_passthrough::forwarding_unsupported_reason(&resolved_pipe));
             if let Some(reason) = unsupported {
                 warn!(pipe_id = %pipe_id, reason, "Anthropic pass-through cannot forward the caller's credential — returning 400");
                 return (

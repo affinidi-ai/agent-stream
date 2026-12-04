@@ -178,24 +178,31 @@ pub fn non_anthropic_credential_host(config: &PipeConfig) -> Option<String> {
     )
 }
 
-/// Why an IDE Surface whose caller authentication is `source_auth` cannot
-/// forward its callers' own Anthropic credential, or `None` when it can. The
-/// credential travels in `x-api-key` or `Authorization`, so the front door
-/// must authenticate the caller some other way (mTLS, or an API key in another
-/// header); and it must authenticate the caller at all, or anyone could use
-/// the Surface with any credential.
-pub fn forwarding_front_door_reason(
-    source_auth: Option<&crate::source_auth::SourceAuthConfig>
-) -> Option<&'static str> {
-    let Some(source_auth) = source_auth else {
+/// Why the IDE Surface `ide` cannot forward its callers' own Anthropic
+/// credential, or `None` when it can. The credential travels in `x-api-key` or
+/// `Authorization`, so the front door must authenticate the caller some other
+/// way (mTLS, or an API key in another header), and must authenticate the
+/// caller at all, or anyone could use the Surface with any credential. Nor may
+/// it publish a sign-in bootstrap (`client_auth`): a client that follows it
+/// sends its appliance sign-in token in `Authorization`, which would be
+/// forwarded as the caller's own credential.
+pub fn forwarding_front_door_reason(ide: &PipeConfig) -> Option<&'static str> {
+    let Some(source_auth) = ide.source_auth.as_ref() else {
         return Some("it does not authenticate its callers");
     };
-    ["x-api-key", "authorization"]
+    if ["x-api-key", "authorization"]
         .into_iter()
         .any(|header| source_auth.reads_header(header))
-        .then_some(
+    {
+        return Some(
             "its caller authentication reads x-api-key or Authorization, which carry the caller's own credential",
-        )
+        );
+    }
+    let publishes_sign_in = matches!(
+        &ide.pipe_type,
+        crate::pipes::PipeType::IDECatalog { config } if config.client_auth.is_some()
+    );
+    publishes_sign_in.then_some("it publishes a sign-in bootstrap, whose token clients send in Authorization")
 }
 
 /// Put the caller's `client` headers in place of the provider's own headers of
@@ -598,15 +605,34 @@ mod tests {
             "identity_binding": { "type": "fingerprint" }
         }));
 
-        assert_eq!(forwarding_front_door_reason(None), Some("it does not authenticate its callers"));
+        let front_door = |auth: Option<crate::source_auth::SourceAuthConfig>| {
+            let mut ide = ide_surface(true);
+            ide.source_auth = auth;
+            ide
+        };
+
+        assert_eq!(forwarding_front_door_reason(&front_door(None)), Some("it does not authenticate its callers"));
         for (label, refused) in
             [("x-api-key", api_key_in("X-API-Key")), ("authorization", api_key_in("Authorization")), ("jwt", jwt)]
         {
-            assert!(forwarding_front_door_reason(Some(&refused)).is_some(), "{label}");
+            assert!(forwarding_front_door_reason(&front_door(Some(refused))).is_some(), "{label}");
         }
-        for (label, accepted) in [("own header", api_key_in("X-Agent-Stream-Key")), ("mtls", mtls)] {
-            assert_eq!(forwarding_front_door_reason(Some(&accepted)), None, "{label}");
+        for (label, accepted) in [("own header", api_key_in("X-Agent-Stream-Key")), ("mtls", mtls.clone())] {
+            assert_eq!(forwarding_front_door_reason(&front_door(Some(accepted))), None, "{label}");
         }
+
+        let mut bootstrapped = front_door(Some(mtls));
+        if let crate::pipes::PipeType::IDECatalog { config } = &mut bootstrapped.pipe_type {
+            config.client_auth = Some(
+                serde_json::from_value(serde_json::json!({ "oauth_identifier_id": "ide-front-door" }))
+                    .expect("a client auth config"),
+            );
+        }
+        assert_eq!(
+            forwarding_front_door_reason(&bootstrapped),
+            Some("it publishes a sign-in bootstrap, whose token clients send in Authorization"),
+            "a client that follows the bootstrap sends its sign-in token in Authorization"
+        );
     }
 
     #[test]
