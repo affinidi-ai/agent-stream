@@ -516,13 +516,16 @@ Limits of project attribution:
 
 ## Personal keys
 
-With `personal_keys` on, a developer signs in once and the IDE Surface issues them a
-managed API key of their own ([`src/pipes/personal_keys.rs`](../src/pipes/personal_keys.rs)).
-The key authenticates as the identity their sign-in token named, so their Member, Teams and
-project attribution apply without an operator handing keys out. Together with
-[the caller's own credential](#the-callers-own-credential), a developer keeps their own
-Anthropic sign-in: Claude Code sends it in `Authorization`, which is sent upstream, and the
-personal key in its own header, which identifies them to Agent Stream.
+With `personal_keys` on, a developer signs in and the IDE Surface issues them a managed API
+key of their own ([`src/pipes/personal_keys.rs`](../src/pipes/personal_keys.rs)). The key
+authenticates as the identity their sign-in token named, so their Member, Teams and project
+attribution apply without an operator handing keys out. They sign in again for a new key
+before it expires.
+
+Personal keys cannot be combined with
+[forwarding the caller's own credential](#the-callers-own-credential): personal keys need
+`client_auth`, and forwarding refuses an IDE Surface that publishes a sign-in bootstrap, since
+a client that follows it sends its sign-in token in `Authorization`.
 
 ```json
 {
@@ -551,12 +554,15 @@ personal key in its own header, which identifies them to Agent Stream.
 | Field | Default | Notes |
 | --- | --- | --- |
 | `sign_in` | required | The check the sign-in token must pass: a JWT verification strategy and the accepted audiences, as for `jwt_bearer` source auth ([SOURCE_AUTH.md](SOURCE_AUTH.md)). |
-| `identity_claim` | `email` | The token claim that names the developer. Entra access tokens carry `email` only as an optional claim; `preferred_username` or `oid` work when Members are identified by them. |
+| `identity_claim` | `email` | The token claim that names the developer and that their Member is identified by. Pick one the identity provider verifies and the user cannot change, such as Entra's `oid`; Entra access tokens carry `email` only as an optional claim. With `email`, a token whose `email_verified` is present and not `true` is refused. A value shaped like a managed API key id (`askey_…`, `atgk_…`) is refused. |
 | `lifetime_days` | `30` | Days a key stays valid, 1 to 90. |
 
 Saving refuses personal keys without `client_auth`, which tells clients how to sign in, and
 unless the IDE Surface's source auth is `api_key_provider`, reading its key from a header,
-with `agent_id` set to the IDE Surface's own id, so a personal key opens no other Surface.
+with `agent_id` set to the IDE Surface's own id, so personal keys are kept apart from other
+Surfaces' keys. Another Surface whose `api_key_provider` names the IDE Surface's id as its
+`agent_id` shares those keys and accepts personal keys too, so do not point one at an IDE
+Surface that issues them.
 
 ### Issuing a key
 
@@ -567,8 +573,8 @@ Authorization: Bearer {sign-in token}
 
 ```json
 {
-  "key": "atgs_…",
-  "key_id": "atgk_…",
+  "key": "assec_…",
+  "key_id": "askey_…",
   "header": "X-Agent-Stream-Key",
   "identity": "dana@example.com",
   "expires_at": "2027-01-01T00:00:00Z",
@@ -585,35 +591,47 @@ Authorization: Bearer {sign-in token}
   refuses it with 400 and the dashboard offers no Rotate for it. The developer gets a new key
   by signing in again.
 - `header` names the header to send it in. `projects` lists the developer's Teams by name
-  when [project attribution](#project-attribution) is on.
-- Each new key removes the developer's older keys except the newest that is still valid, so
-  at most two are valid at once and a session still using the previous key keeps working
-  while a client renews.
+  when [project attribution](#project-attribution) is on; a request that names its project by
+  a Team name stops matching when the Team is renamed.
+- Each new key removes the developer's earlier keys except the newest that is still valid,
+  and every personal key on the Surface that has expired. So at most two of theirs are valid
+  at once, and the previous key keeps working while the developer switches to the new one.
+  Revoked keys stay listed until an operator deletes them.
 - The path takes no other credential: it does not run the IDE Surface's source auth, policies
   or rate limit. Who may sign in is decided by the identity provider and the JWT
   verification strategy.
 - Refusals: 404 `not_found` (the Surface issues no personal keys), 401 `sign_in_failed` (no
   sign-in token, or one that does not verify), 403 `sign_in_refused` (the token names no one
-  in `identity_claim`, or the developer's Member is disabled), 503
-  `personal_keys_unavailable`.
+  in `identity_claim`, names them with an unverified email, or the developer's Member is
+  disabled), 503 `personal_keys_unavailable` (the Surface cannot take keys, its personal key
+  settings are not valid, the sign-in cannot be checked because its JWT verification
+  strategy is missing or its key set cannot be fetched, the API key store is unavailable, or
+  the appliance's API key limit is reached; the reason is logged).
 - Each key issued, and each refused sign-in, is logged to the `security_audit` target
-  (`personal_key_issued`, `personal_key_refused`); the key itself is never logged.
+  (`personal_key_issued`, with how many of the developer's own keys it superseded, and
+  `personal_key_refused`); the key itself is never logged. A sign-in that cannot be checked
+  is logged as an error, not as a refusal.
 
 ### Identity on requests
 
 A personal key authenticates as the identity it was issued to rather than its key id
-([SOURCE_AUTH.md](SOURCE_AUTH.md#api-key)). A member LLM Surface whose
-`team_attribution` reads `{ "type": "api_key" }` therefore resolves the Member whose
-identifier is that value, for example their email. A key an operator creates keeps
-authenticating as its key id.
+([SOURCE_AUTH.md](SOURCE_AUTH.md#api-key)). A Catalogue member whose `team_attribution`
+lists `{ "type": "api_key" }` among its `caller_identity_sources` therefore resolves the
+Member whose identifier is that value, for example their email. A key an operator creates
+authenticates as its key id.
 
 To stop a developer:
 
-- Disable their Member. No new key is issued to them, and member LLM Surfaces that
-  attribute usage to Teams refuse their requests at once with 403.
-- Revoke or delete their keys with the IDE Surface's API keys. While their sign-in still
-  works they can sign in for another key, so disable the Member or their account at the
-  identity provider as well.
+- Disable, do not delete, their Member. No new key is issued to them, and Catalogue members
+  that attribute usage to Teams refuse their requests at once with 403. A developer with no
+  Member, or a deleted one, is still issued a key.
+- Revoke their keys with the IDE Surface's API keys: Catalogue members that do not attribute
+  usage to Teams serve a valid key until it expires. While their sign-in still works they can
+  sign in for another key, so disable the Member or their account at the identity provider
+  as well.
+
+Turning personal keys off stops new keys; the keys already issued stay valid until they
+expire or are revoked.
 
 ## Model discovery
 
@@ -778,6 +796,12 @@ A client such as the [VS Code extension](#vs-code-extension):
 
 A client that ignores `upstreams` still works for every model without a slot.
 
+When the bootstrap carries `personal_key_path`, the IDE Surface authenticates callers with
+[personal keys](#personal-keys) instead. A client then sends the sign-in token only to
+`POST {endpoint}{personal_key_path}`, sends the returned `key` in the returned `header` on
+discovery and dispatch, and signs in again for a new key before `expires_at`; an expired key
+is refused with 401 `source_authentication_failed`.
+
 ## OAuth Identifiers
 
 An OAuth Identifier ([`src/oauth_identifiers/models.rs`](../src/oauth_identifiers/models.rs))
@@ -856,6 +880,8 @@ refreshed by VS Code's Microsoft account provider.
   with Entra only.
 - **Fixed paths.** `models_path` and `chat_path` are always `/v1/models` and
   `/v1/chat/completions`.
+- **The VS Code extension's chat does not use personal keys.** It sends its sign-in token on
+  discovery and dispatch, so it cannot use an IDE Surface with personal keys on.
 - **Model Policies apply at dispatch only.** Discovery may list a model a Model
   Policy then refuses.
 - **Anthropic pass-through runs no content stage.** Members that need Prompt Guard, a

@@ -125,7 +125,8 @@ body before the pipeline runs, and the response is converted back. See
 
 **Policy, source authentication, and credentials fail closed.** A Surface that declares
 source authentication is never served unauthenticated on its own Access Point, apart from the
-read-only GETs listed in [`docs/SOURCE_AUTH.md`](docs/SOURCE_AUTH.md) (when it is dispatched from
+read-only GETs and the personal-key `POST`, which checks a sign-in token instead, listed in
+[`docs/SOURCE_AUTH.md`](docs/SOURCE_AUTH.md) (when it is dispatched from
 an IDE Surface, the IDE Surface's source authentication applies instead),
 a policy that cannot be evaluated denies, and a secret a Surface references is sent only
 after its tenancy check passes. Choosing where a stored secret is sent needs `secrets.view`,

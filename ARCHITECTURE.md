@@ -211,9 +211,10 @@ Catalogue member LLM Surface:
 5. Continue as a request to the Catalogue member LLM Surface, from the Router and Variant stage on. The Catalogue member's source auth is skipped; the identity authenticated at the IDE Surface is carried in.
 6. With Anthropic pass-through on, an Anthropic Messages request leaves after the member's usage limits and model allow-list. It goes upstream with the caller's body (only `model` replaced) through `execute_anthropic_passthrough`, and its answer is relayed and metered unchanged; none of the content stages runs. See [`docs/IDE_SURFACES.md`](docs/IDE_SURFACES.md#anthropic-pass-through).
 
-`POST {route}/v1/personal-key` on an IDE Surface with personal keys on is answered before
-the front door: it verifies the developer's sign-in token and issues them a managed API key
-that authenticates as the identity it names
+`POST {route}/v1/personal-key` is answered before the front door on every Surface. On an
+IDE Surface with personal keys on, it verifies the developer's sign-in token and issues them
+a managed API key that authenticates as the identity it names; any other Surface answers it
+404 `not_found`
 ([`src/pipes/personal_keys.rs`](src/pipes/personal_keys.rs); see
 [`docs/IDE_SURFACES.md`](docs/IDE_SURFACES.md#personal-keys)).
 
@@ -301,7 +302,7 @@ Breaking one of these is a correctness bug, not a style question.
 | The appliance-wide policy runs before the Surface policy on every path that reaches a provider, deny-overrides and fail-closed. | A Surface owner could opt out of appliance policy. |
 | A missing, broken, or wrong-package policy denies. | A malformed policy would silently allow traffic. |
 | The Variant is resolved before source auth, and a Variant can carry its own source auth, policy, and guards. | Each enabled Variant is a separately reachable entry point; a Variant with weaker settings is weaker in fact. |
-| A Surface that declares source authentication is never served unauthenticated on its own Access Point, apart from the read-only `health`, `v1/models` and `.well-known/agent-stream` GETs listed in [`docs/SOURCE_AUTH.md`](docs/SOURCE_AUTH.md); when it is dispatched from an IDE Surface, the IDE Surface's source authentication applies instead. If the middleware failed to start, the request is refused with 503. | Callers would reach providers on the operator's credentials. |
+| A Surface that declares source authentication is never served unauthenticated on its own Access Point, apart from the read-only `health`, `v1/models` and `.well-known/agent-stream` GETs and the `v1/personal-key` POST, which checks a sign-in token instead, listed in [`docs/SOURCE_AUTH.md`](docs/SOURCE_AUTH.md); when it is dispatched from an IDE Surface, the IDE Surface's source authentication applies instead. If the middleware failed to start, the request is refused with 503. | Callers would reach providers on the operator's credentials. |
 | The front-door caller credential is never forwarded upstream. | The caller's credential would leak to a provider or target. |
 | Request-side guards run before any model sees the prompt: Prompt Guard, then Expert Witness, then Judge and Decider, then the provider. | Raw sensitive data would reach third-party classifiers or models. |
 | Streaming is used only when no response-side stage is configured. | Jury and response guard verdicts would be bypassed on streamed answers. |

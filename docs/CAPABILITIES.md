@@ -122,7 +122,7 @@ at the IDE Surface carried in.
   caller's Teams, in `X-Agent-Stream-Project`, and its usage counts against that Team only,
   so each project's cost reads on its own. See
   [`IDE_SURFACES.md`](IDE_SURFACES.md#project-attribution).
-- With **personal keys** on, a developer signs in once and the IDE Surface issues them an
+- With **personal keys** on, a developer signs in and the IDE Surface issues them an
   API key of their own that identifies them on every request, so their Member, Teams and
   projects apply without an operator handing keys out. See
   [`IDE_SURFACES.md`](IDE_SURFACES.md#personal-keys).

@@ -63,7 +63,11 @@ Each automatic model list install and each guard refusal logs a `WARN` event
 `llm_catalog_auto_install` with `outcome` (`installed` or
 `retirement_guard`), `version_id`, `publication_sequence`, `catalog_sha256` and
 `actor_id` `system:auto-install`
-([PROVIDERS_AND_CREDENTIALS.md](PROVIDERS_AND_CREDENTIALS.md#update-check)). An `oidc.json` that opts out of the
+([PROVIDERS_AND_CREDENTIALS.md](PROVIDERS_AND_CREDENTIALS.md#update-check)). Each [personal key](IDE_SURFACES.md#issuing-a-key) an IDE Surface issues logs an `INFO` event
+`personal_key_issued` with `pipe_id`, `key_id`, `identity` and `superseded` (how many of the
+developer's own earlier keys it removed), and each refused
+sign-in a `WARN` event `personal_key_refused` with `pipe_id` and the `reason`, `claim` or
+`identity` it was refused on, never the key. An `oidc.json` that opts out of the
 tenant binding with `allow_any_account` logs a `WARN` event `oidc_tenant_binding_disabled` with
 `issuer` and `unmapped` at startup. At startup it also
 logs one `stored_secret_binding` line per stored secret binding (see

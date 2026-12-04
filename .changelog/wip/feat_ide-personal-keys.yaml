@@ -10,19 +10,23 @@ changes:
         issues a managed API key of their own. The key authenticates as the identity the
         token names, for example their email, rather than its key id, so their Member, Teams
         and project attribution apply without an operator creating and handing out keys.
+        The sign-in must list an accepted audience, and an unverified email is refused.
         Keys expire after 1 to 90 days (30 by default), each new key leaves at most one
-        earlier key valid, a disabled Member is refused a key, and keys are listed, revoked
-        and deleted with the Surface's other API keys. The bootstrap document publishes
-        personal_key_path while the setting is on. Off by default.
+        earlier key valid and removes expired personal keys, a disabled Member is refused a
+        key, and a sign-in the appliance cannot check, for example because the identity
+        provider's key set is unreachable, answers 503 rather than asking the developer to
+        sign in again. Keys are listed, revoked and deleted with the Surface's other API
+        keys. The bootstrap document publishes personal_key_path while the setting is on.
+        Off by default.
     - timestamp: '2026-12-02T05:45:00.000Z'
       title: Mark personal keys in the API key lists and refuse to rotate them
       description: >-
         The dashboard's API key lists and key page mark a key an IDE Surface issued at
         sign-in as Personal, show when each key expires, and show an active key past its
-        expiry as Expired rather than Active. A personal key can no longer be rotated:
-        rotating it handed its new secret to whoever rotated it and stopped it naming the
-        developer, so the rotate API refuses it with 400 and the dashboard offers no Rotate
-        for it. The developer gets a new key by signing in again.
+        expiry as Expired rather than Active. A personal key cannot be rotated: rotating it
+        would hand its new secret to whoever rotated it and stop it naming the developer, so
+        the rotate API refuses it with 400 and the dashboard offers no Rotate for it. The
+        developer gets a new key by signing in again.
   changed: []
   fixed: []
   removed: []
