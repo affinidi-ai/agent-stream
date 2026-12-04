@@ -99,7 +99,7 @@ in_case() { # name, command...
         GIT_CONFIG_NOSYSTEM=1 STUB_LOG="${TEMP_DIR}/${name}.log" "$@"
 }
 
-run_case() { # name, make target, expected exit status, VAR=value settings...
+run_case() { # name, make target, expected make exit status (2 when the recipe fails), VAR=value settings...
     local name=$1 target=$2 want=$3 rc=0
     shift 3
     echo "▶ ${name}"
@@ -133,13 +133,13 @@ ran hooks-ok "pre-commit install"
 said hooks-ok "✅ Git hooks installed!"
 
 setup_case hooks-no-pre-commit brew rustup cargo python3
-run_case hooks-no-pre-commit install-git-hooks 1
+run_case hooks-no-pre-commit install-git-hooks 2
 said hooks-no-pre-commit "pre-commit not found. Install it: brew install pre-commit"
 not_said hooks-no-pre-commit "Git hooks installed!"
 
 setup_case hooks-path-local "${all_stubs[@]}"
 in_case hooks-path-local git -C "${TEMP_DIR}/hooks-path-local/repo" config core.hooksPath .githooks
-run_case hooks-path-local install-git-hooks 1
+run_case hooks-path-local install-git-hooks 2
 not_ran hooks-path-local "pre-commit install"
 said hooks-path-local "core.hooksPath is set to '.githooks'."
 said hooks-path-local "It is set in your local config."
@@ -149,14 +149,14 @@ not_said hooks-path-local "Git hooks installed!"
 
 setup_case hooks-path-global "${all_stubs[@]}"
 in_case hooks-path-global git config --global core.hooksPath /shared/hooks
-run_case hooks-path-global install-git-hooks 1
+run_case hooks-path-global install-git-hooks 2
 not_ran hooks-path-global "pre-commit install"
 said hooks-path-global "It is set in your global config."
 said hooks-path-global "git config --global core.hooksPath '/shared/hooks'"
 
 setup_case hooks-path-empty "${all_stubs[@]}"
 in_case hooks-path-empty git -C "${TEMP_DIR}/hooks-path-empty/repo" config core.hooksPath ''
-run_case hooks-path-empty install-git-hooks 1
+run_case hooks-path-empty install-git-hooks 2
 not_ran hooks-path-empty "pre-commit install"
 said hooks-path-empty "core.hooksPath is set to ''."
 
@@ -213,7 +213,7 @@ said deps-rust-fails "Rust build dependencies were NOT fully installed"
 
 setup_case deps-hooks-refused "${all_stubs[@]}"
 in_case deps-hooks-refused git -C "${TEMP_DIR}/deps-hooks-refused/repo" config core.hooksPath .githooks
-run_case deps-hooks-refused install-deps 1
+run_case deps-hooks-refused install-deps 2
 not_ran deps-hooks-refused "pre-commit install"
 said deps-hooks-refused "Git hooks were NOT installed; see the error above."
 said deps-hooks-refused "This repo's pre-commit checks, gitleaks included, will not run locally."
