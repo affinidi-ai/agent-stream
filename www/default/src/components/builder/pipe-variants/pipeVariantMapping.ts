@@ -10,6 +10,7 @@ import {
   documentInputFromCanvas,
   imageInputFromCanvas,
   realtimeFromCanvas,
+  routerEnabledFromCanvas,
   storedProviderUrl,
 } from '../../../pages/EditPipePage/pipeMappingHelpers';
 import { applySnapshotToFormData, snapshotFromFormData } from './pipeVariantSnapshot';
@@ -179,21 +180,44 @@ const canvasNodes = (canvas: unknown): CanvasNodes | null => {
   return Array.isArray(nodes) ? nodes : null;
 };
 
+const isCanvasObject = (canvas: unknown): canvas is object =>
+  typeof canvas === 'object' && canvas !== null && !Array.isArray(canvas);
+
 /**
  * A Variant's saved canvas plus the base nodes for blocks it never overrides,
  * so a Variant saved before such a block was added to the base still shows it.
+ * A canvas object without a `nodes` array gets the inherited nodes as its list.
  */
 function withInheritedNodes(variantCanvas: unknown, baseCanvas: unknown): unknown {
-  const nodes = canvasNodes(variantCanvas);
   const baseNodes = canvasNodes(baseCanvas);
-  if (!nodes || !baseNodes) return variantCanvas;
+  if (!baseNodes || !isCanvasObject(variantCanvas)) return variantCanvas;
+  const nodes = canvasNodes(variantCanvas) ?? [];
   const present = new Set(nodes.map(node => node?.type));
   const missing = baseNodes.filter(
     node => node?.type && INHERITED_NODE_TYPES.has(node.type) && !present.has(node.type)
   );
-  return missing.length > 0
-    ? { ...(variantCanvas as object), nodes: [...nodes, ...missing] }
-    : variantCanvas;
+  return missing.length > 0 ? { ...variantCanvas, nodes: [...nodes, ...missing] } : variantCanvas;
+}
+
+/**
+ * `canvas` with its Router node's enable flag set to `source`'s. Variants never
+ * override `routing_rules`, so the flag is shared: a toggle on any canvas must
+ * reach the base canvas, which save reads it from. Unchanged when either canvas
+ * has no Router node.
+ */
+export function withRouterEnabledFrom(canvas: unknown, source: unknown): unknown {
+  const enabled = routerEnabledFromCanvas(source);
+  const nodes = canvasNodes(canvas);
+  if (enabled === null || !nodes || !isCanvasObject(canvas)) return canvas;
+  let changed = false;
+  const next = nodes.map(node => {
+    if (node?.type !== 'pipe-router') return node;
+    const config = (node as { config?: Record<string, unknown> }).config ?? {};
+    if ((config.enabled !== false) === enabled) return node;
+    changed = true;
+    return { ...node, config: { ...config, enabled } };
+  });
+  return changed ? { ...canvas, nodes: next } : canvas;
 }
 
 /** Strip a provider's version prefix from a wire `endpoint_path`. */
