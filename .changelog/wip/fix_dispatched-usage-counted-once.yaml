@@ -35,6 +35,20 @@ changes:
         Dashboard totals and spend reports and in this month's Team and Member budget bars.
         Alert thresholds set against the doubled connection counts may need lowering.
         Enforced budgets were never affected.
+    - timestamp: '2026-12-04T10:48:04.000Z'
+      title: Record a refused call that already incurred spend as one failed call
+      description: >-
+        A call refused after a model call had run, such as a Judge block, was recorded as
+        two failed connections, one with the spend it incurred and one empty, so the
+        Surface's request count and error rate showed it twice. It is now recorded once,
+        with its spend.
+    - timestamp: '2026-12-04T10:48:04.000Z'
+      title: Show response-cache hits and refused calls' spend on the IDE Surface
+      description: >-
+        A response-cache hit and the spend of a call refused after a model call had run
+        were recorded on the member LLM Surface only, so the IDE Surface that dispatched
+        them showed less traffic and cost than its members. Both now appear in the IDE
+        Surface's own Monitoring and activity log, without adding to any total.
   removed: []
   security: []
   breaking: []

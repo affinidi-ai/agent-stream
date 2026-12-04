@@ -957,9 +957,12 @@ impl MetricsStore {
     /// Record a response-cache hit as successful pipe traffic at `$0` provider
     /// spend, tagged `cache_hit` with the avoided cost, so dashboards show the
     /// hit as activity and can total cumulative savings. No upstream call ran.
+    /// An IDE Surface's copy of a hit its member served passes
+    /// [`Reach::FrontDoor`].
     #[allow(clippy::too_many_arguments)]
-    pub async fn record_pipe_cache_hit(
+    pub fn record_pipe_cache_hit(
         &self,
+        reach: Reach,
         pipe_id: String,
         pipe_name: Option<String>,
         provider: String,
@@ -995,7 +998,7 @@ impl MetricsStore {
         );
         metric.cache_saved_tokens = Some(saved_tokens);
         let ops_samples = crate::metrics::ops_telemetry::samples_for_connection(&metric);
-        self.commit_pipe_metric(metric, ops_samples, Reach::Appliance);
+        self.commit_pipe_metric(metric, ops_samples, reach);
     }
 
     /// Record the terminal metrics for a **streamed** pipe execution.

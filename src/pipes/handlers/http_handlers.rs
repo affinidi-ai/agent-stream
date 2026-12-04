@@ -292,6 +292,10 @@ async fn surface_usage_limit_block_reason(
         .await
 }
 
+/// Record the usage a refused or failed execution incurred: the member
+/// Surface's usage series, budget and failed connection with its tokens and
+/// cost, plus the dispatching IDE Surface's copy when `front_door` names one.
+/// The failed connection recorded here is the call's only one.
 async fn record_rejected_execution_usage(
     state: &PipeHandlerState,
     pipe_id: &str,
@@ -299,6 +303,7 @@ async fn record_rejected_execution_usage(
     usage: &crate::pipes::executor::RejectedExecutionUsage,
     member_id: Option<&str>,
     team_ids: &[String],
+    front_door: Option<&(String, String)>,
 ) {
     record_surface_llm_usage(pipe_id, usage.llm.cost, usage.llm.total_tokens()).await;
     // The surface's monthly cost budget meters the main-LLM stage, so a blocked
@@ -320,38 +325,58 @@ async fn record_rejected_execution_usage(
         team_ids,
     )
     .await;
-    state
-        .global_metrics_store
-        .record_pipe_execution(
-            pipe_id.to_string(),
-            Some(pipe.name.clone()),
-            "rejected".to_string(),
-            "rejected".to_string(),
-            crate::metrics::ConnectionStatus::Failed,
-            0,
-            None,
-            None,
-            usage.llm.input_tokens + usage.judge.input_tokens + usage.jury.input_tokens + usage.decider.input_tokens,
-            usage.llm.output_tokens
-                + usage.judge.output_tokens
-                + usage.jury.output_tokens
-                + usage.decider.output_tokens,
-            usage.total_cost(),
-            crate::observability::request_context::trace_id(),
-            None,
-            None,
-            0,
-            0,
-            0,
-            Some(crate::metrics::PipeStageUsage {
-                llm: usage.llm.into(),
-                judge: usage.judge.into(),
-                jury: usage.jury.into(),
-                decider: usage.decider.into(),
-                key_source: usage.key_source(),
-            }),
+    if let Some((ide_id, _)) = front_door {
+        crate::telemetry::record_front_door_execution(
+            ide_id,
+            &usage.llm,
+            &usage.judge,
+            &usage.jury,
+            &usage.decider,
+            usage.key_source(),
         )
         .await;
+    }
+    let record_failed = |reach: crate::metrics::store::Reach, id: &str, name: &str| {
+        state
+            .global_metrics_store
+            .record_pipe_execution_reaching(
+                reach,
+                id.to_string(),
+                Some(name.to_string()),
+                "rejected".to_string(),
+                "rejected".to_string(),
+                crate::metrics::ConnectionStatus::Failed,
+                0,
+                None,
+                None,
+                usage.llm.input_tokens
+                    + usage.judge.input_tokens
+                    + usage.jury.input_tokens
+                    + usage.decider.input_tokens,
+                usage.llm.output_tokens
+                    + usage.judge.output_tokens
+                    + usage.jury.output_tokens
+                    + usage.decider.output_tokens,
+                usage.total_cost(),
+                crate::observability::request_context::trace_id(),
+                None,
+                None,
+                0,
+                0,
+                0,
+                Some(crate::metrics::PipeStageUsage {
+                    llm: usage.llm.into(),
+                    judge: usage.judge.into(),
+                    jury: usage.jury.into(),
+                    decider: usage.decider.into(),
+                    key_source: usage.key_source(),
+                }),
+            );
+    };
+    record_failed(crate::metrics::store::Reach::Appliance, pipe_id, &pipe.name);
+    if let Some((ide_id, ide_name)) = front_door {
+        record_failed(crate::metrics::store::Reach::FrontDoor, ide_id, ide_name);
+    }
 }
 
 /// Build the `x-agent-stream-*` observability response headers exposing the
@@ -3560,36 +3585,51 @@ async fn handle_chat_completions_inner(
                 .await;
 
             if _pipe.enable_metrics {
+                let record = crate::pipes::executor::ExecutionMetrics {
+                    provider: hit_provider.clone(),
+                    model: hit_model.clone(),
+                    trace_id: hit_trace.clone(),
+                    request_bytes: cache_req_bytes,
+                    response_bytes: cache_resp_bytes,
+                    cache_hit: true,
+                    cache_saved_cost: hit.saved_cost,
+                    ..Default::default()
+                };
+                let record_hit = |reach: crate::metrics::store::Reach, id: &str, name: &str| {
+                    state
+                        .global_metrics_store
+                        .record_pipe_cache_hit(
+                            reach,
+                            id.to_string(),
+                            Some(name.to_string()),
+                            hit_provider.clone(),
+                            hit_model.clone(),
+                            0,
+                            cache_req_bytes,
+                            cache_resp_bytes,
+                            hit.saved_cost,
+                            hit.saved_input_tokens + hit.saved_output_tokens,
+                            Some(hit_trace.clone()),
+                        );
+                };
                 if let Some(store) = &state.metrics_store {
-                    let record = crate::pipes::executor::ExecutionMetrics {
-                        provider: hit_provider.clone(),
-                        model: hit_model.clone(),
-                        trace_id: hit_trace.clone(),
-                        request_bytes: cache_req_bytes,
-                        response_bytes: cache_resp_bytes,
-                        cache_hit: true,
-                        cache_saved_cost: hit.saved_cost,
-                        ..Default::default()
-                    };
                     let _ = store
                         .record_execution(&pipe_id, &record)
                         .await;
                 }
-                state
-                    .global_metrics_store
-                    .record_pipe_cache_hit(
-                        pipe_id.clone(),
-                        Some(pipe_name.clone()),
-                        hit_provider.clone(),
-                        hit_model.clone(),
-                        0,
-                        cache_req_bytes,
-                        cache_resp_bytes,
-                        hit.saved_cost,
-                        hit.saved_input_tokens + hit.saved_output_tokens,
-                        Some(hit_trace.clone()),
-                    )
-                    .await;
+                record_hit(crate::metrics::store::Reach::Appliance, &pipe_id, &pipe_name);
+                // The IDE Surface that dispatched the request shows the hit in
+                // its own Monitoring and activity log, as it does a served call.
+                if let Some((ide_id, ide_name)) = &front_door_attribution {
+                    if let Some(store) = &state.metrics_store {
+                        let _ = store
+                            .record_execution(ide_id, &record)
+                            .await;
+                    }
+                    record_hit(crate::metrics::store::Reach::FrontDoor, ide_id, ide_name);
+                    let zero = crate::pipes::config::StageUsage::default();
+                    crate::telemetry::record_front_door_execution(ide_id, &zero, &zero, &zero, &zero, None).await;
+                }
                 let (member_id, team_ids) = match &team_ctx {
                     Some(ctx) => (
                         Some(ctx.member_id.clone()),
@@ -3862,7 +3902,9 @@ async fn handle_chat_completions_inner(
     // Execute the request with parameter overrides and path suffix
     // Pass client authorization header for API key policy enforcement
     let task_id = format!("pipe-{}", pipe_id);
-    let record_failure = || {
+    // `usage_recorded`: `record_rejected_execution_usage` already recorded the
+    // failed connection with the usage it incurred, so no empty one is added.
+    let record_failure = |usage_recorded: bool| {
         // Reflect the failed request in the surface's monitored task (activity,
         // last-activity, error count) so the Tasks view mirrors reality
         // regardless of the metrics toggle. Fire-and-forget to keep it off the
@@ -3876,7 +3918,7 @@ async fn handle_chat_completions_inner(
                     .await;
             });
         }
-        if _pipe.enable_metrics {
+        if _pipe.enable_metrics && !usage_recorded {
             crate::pipes::metrics::spawn_pipe_failure_metric(
                 state
                     .global_metrics_store
@@ -4414,7 +4456,16 @@ async fn handle_chat_completions_inner(
                     ),
                     None => (None, Vec::new()),
                 };
-                record_rejected_execution_usage(&state, &pipe_id, &_pipe, usage, member_id.as_deref(), &team_ids).await;
+                record_rejected_execution_usage(
+                    &state,
+                    &pipe_id,
+                    &_pipe,
+                    usage,
+                    member_id.as_deref(),
+                    &team_ids,
+                    front_door_attribution.as_ref(),
+                )
+                .await;
                 if let Some(ctx) = &team_ctx {
                     crate::teams::record_team_usage(
                         ctx,
@@ -4431,10 +4482,9 @@ async fn handle_chat_completions_inner(
             // A prompt-guard rejection is a failed request from the caller's
             // point of view (they get a 4xx and no response), so it must land in
             // the surface's traffic + error-rate charts alongside rate-limit and
-            // circuit-breaker failures. Also mirrors onto the IDE Surface front
-            // door via the closure's `spawn_front_door_failure_metric` call
-            // (IDE dual-attribution).
-            record_failure();
+            // circuit-breaker failures, and on the IDE Surface that dispatched
+            // it. With incurred usage, the record above already did both.
+            record_failure(usage.is_some());
 
             // Signed governance record for the blocked interaction: the prompt
             // and the rejecting stage (with its evaluated content and verdict),
@@ -4538,7 +4588,7 @@ async fn handle_chat_completions_inner(
         }
         Err(crate::pipes::executor::PipeError::RateLimitExceeded(msg)) => {
             error!("[PIPE:{}] Rate limit exceeded: {}", pipe_id, msg);
-            record_failure();
+            record_failure(false);
             capture_governance_failure(
                 governance_active,
                 governance_policy,
@@ -4571,7 +4621,7 @@ async fn handle_chat_completions_inner(
         }
         Err(crate::pipes::executor::PipeError::CircuitBreakerOpen(msg)) => {
             error!("[PIPE:{}] Circuit breaker open: {}", pipe_id, msg);
-            record_failure();
+            record_failure(false);
             capture_governance_failure(
                 governance_active,
                 governance_policy,
@@ -4617,8 +4667,16 @@ async fn handle_chat_completions_inner(
                     ),
                     None => (None, Vec::new()),
                 };
-                record_rejected_execution_usage(&state, &pipe_id, &_pipe, &incurred, member_id.as_deref(), &team_ids)
-                    .await;
+                record_rejected_execution_usage(
+                    &state,
+                    &pipe_id,
+                    &_pipe,
+                    &incurred,
+                    member_id.as_deref(),
+                    &team_ids,
+                    front_door_attribution.as_ref(),
+                )
+                .await;
                 if let Some(ctx) = &team_ctx {
                     crate::teams::record_team_usage(ctx, incurred.total_billed_cost(), incurred.total_tokens()).await;
                 }
@@ -4652,7 +4710,7 @@ async fn handle_chat_completions_inner(
             }
             let error_details = format!("{:?}", e);
             error!("[PIPE:{}] Execution failed: {:?}", pipe_id, e);
-            record_failure();
+            record_failure(!incurred.is_empty());
             capture_governance_failure_with_metrics(
                 governance_active,
                 governance_policy,
@@ -4913,7 +4971,9 @@ async fn stream_chat_completion(
     let counts_tokens = passthrough
         .as_ref()
         .is_some_and(|call| call.endpoint == crate::pipes::anthropic_passthrough::PassthroughEndpoint::CountTokens);
-    let record_failure = || {
+    // `usage_recorded`: `record_rejected_execution_usage` already recorded the
+    // failed connection with the usage it incurred, so no empty one is added.
+    let record_failure = |usage_recorded: bool| {
         if counts_tokens {
             return;
         }
@@ -4951,7 +5011,7 @@ async fn stream_chat_completion(
                     .await;
             });
         }
-        if pipe.enable_metrics {
+        if pipe.enable_metrics && !usage_recorded {
             crate::pipes::metrics::spawn_pipe_failure_metric(
                 state
                     .global_metrics_store
@@ -5067,7 +5127,16 @@ async fn stream_chat_completion(
                     ),
                     None => (None, Vec::new()),
                 };
-                record_rejected_execution_usage(state, pipe_id, pipe, usage, member_id.as_deref(), &team_ids).await;
+                record_rejected_execution_usage(
+                    state,
+                    pipe_id,
+                    pipe,
+                    usage,
+                    member_id.as_deref(),
+                    &team_ids,
+                    front_door_fail.as_ref(),
+                )
+                .await;
                 // Attribute the consumed stage spend (Judge/Decider/LLM) to the
                 // caller's member/team, mirroring the buffered rejection path —
                 // a streaming-eligible Judge-only surface reaches this arm, so
@@ -5088,10 +5157,10 @@ async fn stream_chat_completion(
             // A prompt-guard rejection is a failed request from the caller's
             // point of view (they get a 4xx and no SSE stream), so it must land
             // in the surface's traffic + error-rate charts alongside rate-limit
-            // and circuit-breaker failures. Also mirrors onto the IDE Surface
-            // front door via the closure's `spawn_front_door_failure_metric`
-            // call (IDE dual-attribution).
-            record_failure();
+            // and circuit-breaker failures, and on the IDE Surface that
+            // dispatched it. With incurred usage, the record above already did
+            // both.
+            record_failure(usage.is_some());
 
             // Signed governance record for the blocked streamed interaction.
             let gov_block_stage = rejection
@@ -5184,7 +5253,7 @@ async fn stream_chat_completion(
         }
         Err(crate::pipes::executor::PipeError::RateLimitExceeded(msg)) => {
             error!("[PIPE:{}] Rate limit exceeded (stream): {}", pipe_id, msg);
-            record_failure();
+            record_failure(false);
             capture_governance_failure(
                 governance_stream_active,
                 governance_policy,
@@ -5211,7 +5280,7 @@ async fn stream_chat_completion(
         }
         Err(crate::pipes::executor::PipeError::CircuitBreakerOpen(msg)) => {
             error!("[PIPE:{}] Circuit breaker open (stream): {}", pipe_id, msg);
-            record_failure();
+            record_failure(false);
             capture_governance_failure(
                 governance_stream_active,
                 governance_policy,
@@ -5243,6 +5312,7 @@ async fn stream_chat_completion(
                 other => (None, other),
             };
             let failure_metrics = rejected_record_metrics(incurred_usage.as_deref(), resolved_pipe);
+            let usage_recorded = incurred_usage.is_some();
             if let Some(usage) = incurred_usage {
                 let (member_id, team_ids) = match &team_ctx {
                     Some(ctx) => (
@@ -5254,7 +5324,16 @@ async fn stream_chat_completion(
                     ),
                     None => (None, Vec::new()),
                 };
-                record_rejected_execution_usage(state, pipe_id, pipe, &usage, member_id.as_deref(), &team_ids).await;
+                record_rejected_execution_usage(
+                    state,
+                    pipe_id,
+                    pipe,
+                    &usage,
+                    member_id.as_deref(),
+                    &team_ids,
+                    front_door_fail.as_ref(),
+                )
+                .await;
                 if let Some(ctx) = &team_ctx {
                     crate::teams::record_team_usage(
                         ctx,
@@ -5295,7 +5374,7 @@ async fn stream_chat_completion(
                 return refused.response;
             }
             error!("[PIPE:{}] Streaming execution failed: {:?}", pipe_id, e);
-            record_failure();
+            record_failure(usage_recorded);
             capture_governance_failure_with_metrics(
                 governance_stream_active,
                 governance_policy,
@@ -5339,7 +5418,7 @@ async fn stream_chat_completion(
         let status = upstream.response.status();
         if !status.is_success() {
             warn!("[PIPE:{}] Anthropic pass-through upstream answered HTTP {}", pipe_id, status);
-            record_failure();
+            record_failure(false);
             capture_governance_failure(
                 governance_stream_active,
                 governance_policy,
