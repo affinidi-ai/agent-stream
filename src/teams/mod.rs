@@ -7,12 +7,14 @@
 //! - [`attribution`]    — surface opt-in config ([`attribution::TeamAttributionConfig`]).
 //! - [`usage_tracker`]  — cross-surface monthly team/member usage buckets.
 //! - [`call_budget`]    - the budgets each platform-key model call is checked against.
+//! - [`project`]        - a request naming one of its caller's Teams as its project.
 
 pub mod attribution;
 pub mod call_budget;
 pub mod caller_identity;
 pub mod gate;
 pub mod migration;
+pub mod project;
 pub mod rate_limiter;
 pub mod store;
 pub mod types;

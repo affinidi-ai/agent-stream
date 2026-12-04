@@ -128,7 +128,9 @@ It does nothing when `team_attribution` is absent or disabled. Otherwise, in ord
    has none and the anonymous Team is enabled.
 3. **Access.** Refuse a disabled Member (`403 member_not_permitted`), a caller in no
    enabled Team (`403 team_required`), or a caller in none of `allowed_teams`
-   (`403 team_not_permitted`).
+   (`403 team_not_permitted`). A request that names a project narrows the Teams to that
+   one, which must itself be permitted; otherwise it is refused with
+   `403 project_not_permitted`. See [Project attribution](#project-attribution).
 4. **Model allow-list.** Refuse a requested `model` not in the Member's
    `allowed_models` (`403 model_not_allowed`). On a request an IDE Surface dispatched,
    the model checked is the one the member LLM Surface runs (after its Variant and
@@ -169,6 +171,25 @@ mTLS principal) resolves to (`model_scope_allows`), refusing with
 `403 model_not_allowed`. With no identity, no Member store, or no matching Member, the
 request is allowed: the allow-list governs registered Members only, and source auth
 and policy decide whether an unrecognised caller reaches the Surface.
+
+### Project attribution
+
+On an IDE Surface with `project_attribution` on, a request names the project it is for in
+the `X-Agent-Stream-Project` header: one of the caller's own enabled Teams, by id or by a
+name that matches exactly one of them, ignoring case
+([`src/teams/project.rs`](../src/teams/project.rs)). The team gate then keeps that one
+Team: its caps and budgets are the only Team ones checked, and the request's usage, spend
+and token counts are recorded against that Team alone, in the usage series, the Team
+usage view and the spend report. A Member on several projects is charged only to the one
+each request names.
+
+The caller's other Teams neither see nor cap such a request, so a developer in several
+Teams can name whichever one still has budget left. The Member's own budget, token cap and
+rate limits apply to every request as before: set them to bound each developer's total.
+The per-Member rows of a Team's usage view are each Member's usage across all their
+Teams, not within the project alone. See
+[IDE_SURFACES.md](IDE_SURFACES.md#project-attribution) for the setting, its refusals and
+naming the project from a client.
 
 ## Budgets
 

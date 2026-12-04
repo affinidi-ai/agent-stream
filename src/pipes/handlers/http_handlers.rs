@@ -2251,6 +2251,10 @@ async fn handle_chat_completions_inner(
     // dispatched request: no credential it reads is ever sent upstream as the
     // caller's provider key.
     let front_door_auth = front_door_dispatch.then(|| (_pipe.source_auth.clone(), _pipe.tenant_id.clone()));
+    // The project an IDE Surface with project attribution attributes this
+    // request to (see `crate::teams::project`): one of the caller's Teams,
+    // which the member's team gate narrows the request's usage to.
+    let mut project: Option<String> = None;
     let (pipe_id, variant_alias, _pipe, front_door_identity): (
         String,
         Option<String>,
@@ -2468,6 +2472,42 @@ async fn handle_chat_completions_inner(
                     })),
                 )
                     .into_response();
+            }
+        }
+
+        // ── Project attribution ──
+        // Read once the caller is authenticated and admitted, so the project
+        // header is never examined for a caller the front door refused.
+        if let Some(attribution) = config.project_attribution() {
+            match crate::teams::project::requested_project(&headers) {
+                Ok(Some(named)) => project = Some(named),
+                Ok(None) if attribution.required => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({
+                            "error": {
+                                "message": "This IDE Surface attributes every request to a project: name one of your Teams in the X-Agent-Stream-Project header",
+                                "type": "invalid_request_error",
+                                "code": "project_required"
+                            }
+                        })),
+                    )
+                        .into_response();
+                }
+                Ok(None) => {}
+                Err(invalid) => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({
+                            "error": {
+                                "message": invalid.message(),
+                                "type": "invalid_request_error",
+                                "code": "project_invalid"
+                            }
+                        })),
+                    )
+                        .into_response();
+                }
             }
         }
 
@@ -2950,6 +2990,7 @@ async fn handle_chat_completions_inner(
         caller_identity.as_ref(),
         &payload,
         gated_model.as_deref(),
+        project.as_deref(),
     )
     .await
     {
@@ -2971,6 +3012,28 @@ async fn handle_chat_completions_inner(
         crate::teams::TeamGateDecision::Allow(ctx) => Some(ctx),
         crate::teams::TeamGateDecision::Skip => None,
     };
+    // A project is recorded through the member's team gate; a member that does
+    // not attribute usage to Teams would drop it, so the request is refused.
+    if project.is_some() && team_ctx.is_none() {
+        warn!(pipe_id = %pipe_id, "Project named but the member Surface attributes no usage to Teams — returning 400");
+        let body = serde_json::json!({
+            "error": {
+                "message": "This model's LLM Surface does not attribute usage to Teams, so the project cannot be recorded; ask your administrator to turn on team attribution for it",
+                "type": "invalid_request_error",
+                "code": "project_attribution_unavailable"
+            }
+        });
+        record_front_door_block(
+            &state,
+            &_pipe,
+            &resolved_pipe,
+            &payload,
+            "team_gate",
+            "project_attribution_unavailable",
+            &body,
+        );
+        return (StatusCode::BAD_REQUEST, Json(body)).into_response();
+    }
     if let Some(team) = &team_ctx {
         crate::observability::request_context::update(|ctx| {
             ctx.usage
@@ -4228,16 +4291,6 @@ async fn handle_chat_completions_inner(
             if _pipe.enable_metrics
                 && let Some(front_door) = front_door_attribution.clone()
             {
-                let (member_id_fd, team_ids_fd) = match &team_ctx {
-                    Some(ctx) => (
-                        Some(ctx.member_id.clone()),
-                        ctx.teams
-                            .iter()
-                            .map(|t| t.id.clone())
-                            .collect::<Vec<_>>(),
-                    ),
-                    None => (None, Vec::new()),
-                };
                 let member_pipe_id_fd = pipe_id.clone();
                 let metrics_fd = metrics.clone();
                 let metrics_store_fd = state.metrics_store.clone();
@@ -4249,8 +4302,6 @@ async fn handle_chat_completions_inner(
                         front_door,
                         member_pipe_id_fd,
                         metrics_fd,
-                        member_id_fd,
-                        team_ids_fd,
                         metrics_store_fd,
                         global_metrics_fd,
                     )
@@ -4446,7 +4497,8 @@ async fn handle_chat_completions_inner(
                 // dispatched this request (when applicable), so its own
                 // Rejection breakdown/timeline registers the block even though
                 // the guard ran on a member surface. Matches the success
-                // mirror's dual-attribution.
+                // mirror's dual-attribution, leaving the Member and Team
+                // series to the member's record.
                 let front_door_rej = front_door_attribution
                     .as_ref()
                     .map(|(id, _)| id.clone());
@@ -4460,14 +4512,7 @@ async fn handle_chat_completions_inner(
                     )
                     .await;
                     if let Some(ide_id) = front_door_rej {
-                        crate::telemetry::record_rejection(
-                            &ide_id,
-                            stage_label,
-                            &categories,
-                            member_id.as_deref(),
-                            &team_ids,
-                        )
-                        .await;
+                        crate::telemetry::record_rejection(&ide_id, stage_label, &categories, None, &[]).await;
                     }
                 });
             }
@@ -4749,13 +4794,12 @@ fn capture_governance_failure(
 /// latency, throughput), the activity log, and a `[PIPE:{ide}]`-prefixed
 /// completion line stating which member surface actually served the request.
 /// Cost is the same `metrics.cost` the member records, so it matches exactly.
-#[allow(clippy::too_many_arguments)]
+/// The caller's Member and Team series are left to the member's own record, so
+/// a dispatched call counts once in them and in the spend report.
 async fn mirror_front_door_execution(
     front_door: (String, String),
     member_pipe_id: String,
     metrics: crate::pipes::executor::ExecutionMetrics,
-    member_id: Option<String>,
-    team_ids: Vec<String>,
     metrics_store: Option<Arc<MetricsStore>>,
     global_metrics: Arc<crate::metrics::MetricsStore>,
 ) {
@@ -4778,8 +4822,8 @@ async fn mirror_front_door_execution(
         &metrics.jury_usage,
         &metrics.decider_usage,
         metrics.key_source,
-        member_id.as_deref(),
-        &team_ids,
+        None,
+        &[],
     )
     .await;
 
@@ -5113,7 +5157,8 @@ async fn stream_chat_completion(
                 // dispatched this streamed request (when applicable), so its
                 // own Rejection breakdown/timeline registers the block even
                 // though the guard ran on a member surface. Matches the
-                // success mirror's dual-attribution.
+                // success mirror's dual-attribution, leaving the Member and
+                // Team series to the member's record.
                 let front_door_rej = front_door_fail
                     .as_ref()
                     .map(|(id, _)| id.clone());
@@ -5127,14 +5172,7 @@ async fn stream_chat_completion(
                     )
                     .await;
                     if let Some(ide_id) = front_door_rej {
-                        crate::telemetry::record_rejection(
-                            &ide_id,
-                            stage_label,
-                            &categories,
-                            member_id.as_deref(),
-                            &team_ids,
-                        )
-                        .await;
+                        crate::telemetry::record_rejection(&ide_id, stage_label, &categories, None, &[]).await;
                     }
                 });
             }

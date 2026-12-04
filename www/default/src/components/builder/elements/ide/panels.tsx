@@ -459,6 +459,67 @@ export const IdeCatalogPanel: React.FC<ConfigPanelProps> = ({
           callers outside their budgets.
         </div>
       )}
+
+      <hr className="my-3" />
+      <div className="form-check form-switch mb-1">
+        <input
+          className="form-check-input"
+          type="checkbox"
+          role="switch"
+          id="ide-catalog-project-attribution"
+          data-testid="ide-catalog-project-attribution-toggle"
+          checked={config?.project_attribution === true}
+          onChange={e =>
+            updateFields(
+              e.target.checked
+                ? { project_attribution: true }
+                : { project_attribution: false, project_required: false }
+            )
+          }
+        />
+        <label className="form-check-label" htmlFor="ide-catalog-project-attribution">
+          Project attribution
+        </label>
+      </div>
+      <p className="text-muted small mb-2">
+        Count each request&apos;s usage against the project it names in{' '}
+        <code>X-Agent-Stream-Project</code>: one of the caller&apos;s Teams, by id or name, instead
+        of every Team they belong to. Every LLM Surface listed must have{' '}
+        <strong>Surface use contributes to team quotas</strong> on.
+      </p>
+      {config?.project_attribution === true && (
+        <div
+          className="alert alert-warning py-2 mb-2"
+          role="note"
+          data-testid="ide-catalog-project-attribution-warning"
+          style={{ fontSize: '11px' }}
+        >
+          <i className="fas fa-exclamation-triangle me-1" />A request that names a project is
+          charged to that Team alone and checked against its budget and limits only, so the
+          caller&apos;s other Teams neither see nor cap it. The Member&apos;s own budget and caps
+          still apply: set them to bound what each developer spends in total.
+        </div>
+      )}
+      <div className="form-check form-switch mb-1 ms-3">
+        <input
+          className="form-check-input"
+          type="checkbox"
+          role="switch"
+          id="ide-catalog-project-required"
+          data-testid="ide-catalog-project-required-toggle"
+          checked={config?.project_attribution === true && config?.project_required === true}
+          disabled={config?.project_attribution !== true}
+          onChange={e => updateField('project_required', e.target.checked)}
+        />
+        <label className="form-check-label" htmlFor="ide-catalog-project-required">
+          Require every request to name a project
+        </label>
+      </div>
+      <p className="text-muted small mb-0 ms-3">
+        A request without the header is refused with 400 <code>project_required</code>, so clients
+        that cannot send custom headers, including the Agent Stream VS Code extension, cannot use
+        this Surface.
+      </p>
     </div>
   );
 };

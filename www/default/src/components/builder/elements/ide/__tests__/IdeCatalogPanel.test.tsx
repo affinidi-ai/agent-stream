@@ -82,3 +82,51 @@ describe('IdeCatalogPanel — Anthropic pass-through', () => {
     expect(updateFields).toHaveBeenCalledWith({ anthropic_passthrough: true });
   });
 });
+
+describe('IdeCatalogPanel — project attribution', () => {
+  const projectToggles = () => ({
+    attribution: screen.getByTestId('ide-catalog-project-attribution-toggle') as HTMLInputElement,
+    required: screen.getByTestId('ide-catalog-project-required-toggle') as HTMLInputElement,
+  });
+
+  it('disables and unchecks the required switch while project attribution is off', () => {
+    renderPanel({ project_attribution: false, project_required: true });
+    const { required } = projectToggles();
+
+    expect(required.disabled).toBe(true);
+    expect(required.checked).toBe(false);
+    expect(screen.queryByTestId('ide-catalog-project-attribution-warning')).toBeNull();
+  });
+
+  it('warns that other Teams do not cap a request once project attribution is on', () => {
+    const { updateField } = renderPanel({ project_attribution: true });
+    const { required } = projectToggles();
+
+    expect(required.disabled).toBe(false);
+    expect(screen.getByTestId('ide-catalog-project-attribution-warning').textContent).toContain(
+      'other Teams neither see nor cap it'
+    );
+
+    fireEvent.click(required);
+    expect(updateField).toHaveBeenCalledWith('project_required', true);
+  });
+
+  it('turning project attribution off also clears the required switch', () => {
+    const { updateFields } = renderPanel({ project_attribution: true, project_required: true });
+
+    fireEvent.click(projectToggles().attribution);
+
+    expect(updateFields).toHaveBeenCalledWith({
+      project_attribution: false,
+      project_required: false,
+    });
+  });
+
+  it('turning project attribution on leaves the required switch as it was', () => {
+    const { updateFields } = renderPanel({ project_attribution: false });
+
+    fireEvent.click(projectToggles().attribution);
+
+    expect(updateFields).toHaveBeenCalledWith({ project_attribution: true });
+  });
+});

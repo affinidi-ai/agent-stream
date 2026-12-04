@@ -311,6 +311,21 @@ async fn validate_ide_catalog(
                 }
             }
         }
+        // A Variant cannot override `team_attribution`, so the base Surface's
+        // setting is the one a dispatched request's team gate reads.
+        if config
+            .project_attribution()
+            .is_some()
+            && !member_pipe
+                .team_attribution
+                .as_ref()
+                .is_some_and(|attribution| attribution.enabled)
+        {
+            return Err(AppError::InvalidInput(format!(
+                "IDE catalog member '{}' must attribute usage to Teams for project attribution: turn on \"Surface use contributes to team quotas\" on its LLM Surface",
+                member.pipe_id
+            )));
+        }
     }
     Ok(())
 }
@@ -2405,6 +2420,7 @@ mod ide_catalog_validation_tests {
             members,
             client_auth: None,
             anthropic_passthrough: None,
+            project_attribution: None,
         }
     }
 
@@ -2504,6 +2520,44 @@ mod ide_catalog_validation_tests {
                 "{accepted}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn project_attribution_needs_every_member_to_attribute_usage_to_teams() {
+        let mut attributed = llm_pipe("attributed");
+        attributed.team_attribution = Some(
+            serde_json::from_value(serde_json::json!({
+                "enabled": true,
+                "caller_identity_sources": [{ "type": "header", "name": "X-Caller-Email" }]
+            }))
+            .expect("a team attribution config"),
+        );
+        let (store, _dir) = store_with(vec![attributed, llm_pipe("unattributed")]).await;
+        let projects = |members| IdeCatalogConfig {
+            project_attribution: Some(crate::pipes::catalog::ProjectAttributionConfig {
+                enabled: true,
+                required: false,
+            }),
+            ..catalog(members)
+        };
+
+        assert!(
+            validate(&projects(vec![member("attributed", None)]), &store)
+                .await
+                .is_ok()
+        );
+        let refused = validate(&projects(vec![member("attributed", None), member("unattributed", None)]), &store).await;
+        assert!(
+            matches!(&refused, Err(AppError::InvalidInput(message))
+                if message.contains("'unattributed' must attribute usage to Teams")),
+            "{refused:?}"
+        );
+        assert!(
+            validate(&catalog(vec![member("unattributed", None)]), &store)
+                .await
+                .is_ok(),
+            "without project attribution any LLM Surface may be listed"
+        );
     }
 
     #[tokio::test]
@@ -2861,6 +2915,7 @@ mod ide_catalog_validation_tests {
                     members,
                     client_auth: None,
                     anthropic_passthrough: None,
+                    project_attribution: None,
                 },
             },
         );

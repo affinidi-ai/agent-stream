@@ -90,7 +90,7 @@ scripts work is in [`docs/development/DEVELOPMENT.md`](docs/development/DEVELOPM
 - **Unreadable audit rows:** both dashboard audit views show `UnreadableAuditRowsNotice` when an audit page reports `unreadable_rows`, and nothing otherwise. Details are in [`www/default/AGENTS.md`](www/default/AGENTS.md).
 - **Delete confirmation:** `DeleteButton` can show a visible notice during its confirm step (`confirmNotice`, in a `role="status"` region that stays mounted). Wording that says what deleting a user does comes from `www/default/src/utils/userDelete.ts` and follows the user's sign-in method and the delete outcome; a deleted user's kept record shows a `DELETED` badge and has no delete button. Details are in [`www/default/AGENTS.md`](www/default/AGENTS.md).
 
-- **IDE Surface dispatch settings** (Anthropic pass-through) live on the Catalogue panel,
+- **IDE Surface dispatch settings** (Anthropic pass-through, project attribution) live on the Catalogue panel,
   not the Access Point; details in [`www/default/AGENTS.md`](www/default/AGENTS.md).
 
 For frontend work under `www/default/`, use the scoped instructions at

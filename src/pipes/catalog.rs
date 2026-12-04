@@ -61,6 +61,25 @@ pub struct IdeCatalogConfig {
     /// as on any other Surface.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anthropic_passthrough: Option<AnthropicPassthroughConfig>,
+
+    /// Project attribution on dispatch (see [`ProjectAttributionConfig`]).
+    /// Absent, a request counts against every Team of its caller, as on any
+    /// Surface.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_attribution: Option<ProjectAttributionConfig>,
+}
+
+/// Opt-in attribution of each request to one project: a Team of the caller's
+/// that the request names in [`crate::teams::project::PROJECT_HEADER`]. The
+/// request's usage, caps and budgets then count that Team only.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ProjectAttributionConfig {
+    #[serde(default)]
+    pub enabled: bool,
+
+    /// Refuse a request that names no project.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub required: bool,
 }
 
 /// Opt-in pass-through of Anthropic Messages requests: a request in that
@@ -85,6 +104,13 @@ impl IdeCatalogConfig {
         self.anthropic_passthrough
             .as_ref()
             .is_some_and(|passthrough| passthrough.enabled)
+    }
+
+    /// The project attribution in force, when it is on.
+    pub fn project_attribution(&self) -> Option<&ProjectAttributionConfig> {
+        self.project_attribution
+            .as_ref()
+            .filter(|attribution| attribution.enabled)
     }
 
     /// Whether the caller's own Anthropic credential is sent upstream (see
@@ -768,6 +794,39 @@ mod tests {
         assert!(!empty.anthropic_passthrough_enabled());
     }
 
+    #[test]
+    fn project_attribution_is_in_force_only_when_enabled() {
+        let on: IdeCatalogConfig =
+            serde_json::from_value(serde_json::json!({ "project_attribution": { "enabled": true, "required": true } }))
+                .expect("a catalogue with project attribution on");
+        assert!(
+            on.project_attribution()
+                .is_some_and(|attribution| attribution.required)
+        );
+
+        let off: IdeCatalogConfig =
+            serde_json::from_value(serde_json::json!({ "project_attribution": { "required": true } }))
+                .expect("a catalogue with project attribution off");
+        assert!(
+            off.project_attribution()
+                .is_none()
+        );
+
+        let absent: IdeCatalogConfig =
+            serde_json::from_value(serde_json::json!({})).expect("a catalogue without the setting");
+        assert!(
+            absent
+                .project_attribution()
+                .is_none()
+        );
+        assert!(
+            serde_json::to_value(&absent)
+                .expect("serialises")
+                .get("project_attribution")
+                .is_none()
+        );
+    }
+
     /// A minimal exposed catalogue member for tests.
     fn member_lit(
         pipe_id: &str,
@@ -876,6 +935,7 @@ mod tests {
             ],
             client_auth: None,
             anthropic_passthrough: None,
+            project_attribution: None,
         };
         let err = cfg.validate().unwrap_err();
         assert!(err.contains("duplicate entry"), "got: {err}");
@@ -917,6 +977,7 @@ mod tests {
             ],
             client_auth: None,
             anthropic_passthrough: None,
+            project_attribution: None,
         };
         let err = dup.validate().unwrap_err();
         assert!(err.contains("duplicate entry"), "got: {err}");
@@ -938,6 +999,7 @@ mod tests {
             }],
             client_auth: None,
             anthropic_passthrough: None,
+            project_attribution: None,
         };
         assert!(
             blank
@@ -982,6 +1044,7 @@ mod tests {
             ],
             client_auth: None,
             anthropic_passthrough: None,
+            project_attribution: None,
         };
         assert!(cfg.validate().is_ok());
     }
@@ -1011,6 +1074,7 @@ mod tests {
             }],
             client_auth: None,
             anthropic_passthrough: None,
+            project_attribution: None,
         };
         let json = serde_json::to_string(&cfg).unwrap();
         let back: IdeCatalogConfig = serde_json::from_str(&json).unwrap();
@@ -1105,6 +1169,7 @@ mod tests {
                 oauth_identifier_id: None,
             }),
             anthropic_passthrough: None,
+            project_attribution: None,
         };
         assert!(
             cfg.validate()
@@ -1149,6 +1214,7 @@ mod tests {
                 oauth_identifier_id: None,
             }),
             anthropic_passthrough: None,
+            project_attribution: None,
         };
         let json = serde_json::to_string(&cfg).unwrap();
         assert!(json.contains("client_auth"), "json was: {json}");
@@ -1441,6 +1507,7 @@ mod tests {
             members: vec![member],
             client_auth: None,
             anthropic_passthrough: None,
+            project_attribution: None,
         };
         let slots = cfg.synthesized_upstreams();
         assert_eq!(slots.len(), 1, "one synthesized slot from the member profile");
@@ -1463,6 +1530,7 @@ mod tests {
             members: vec![a, b],
             client_auth: None,
             anthropic_passthrough: None,
+            project_attribution: None,
         };
         let slots = cfg.synthesized_upstreams();
         assert_eq!(slots.len(), 1, "two members sharing a profile yield one slot");

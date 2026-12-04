@@ -102,6 +102,11 @@ export interface IdeConfigLike {
        * `IdeCatalogConfig::anthropic_passthrough` in `catalog.rs`.
        */
       anthropic_passthrough?: { enabled?: boolean; forward_caller_credential?: boolean } | null;
+      /**
+       * Attribution of each request to the project (one of the caller's Teams)
+       * it names. Mirrors `IdeCatalogConfig::project_attribution` in `catalog.rs`.
+       */
+      project_attribution?: { enabled?: boolean; required?: boolean } | null;
     };
     [k: string]: unknown;
   };
@@ -174,6 +179,8 @@ export function nodesFromIde(
       anthropic_passthrough: config?.pipe_type?.config?.anthropic_passthrough?.enabled === true,
       forward_caller_credential:
         config?.pipe_type?.config?.anthropic_passthrough?.forward_caller_credential === true,
+      project_attribution: config?.pipe_type?.config?.project_attribution?.enabled === true,
+      project_required: config?.pipe_type?.config?.project_attribution?.required === true,
     },
   };
 
@@ -612,15 +619,22 @@ export interface IdeDispatchChange {
   anthropic_passthrough: boolean;
   /** Send the caller's own Anthropic credential upstream; only with pass-through. */
   forward_caller_credential: boolean;
+  /** Attribute each request to the project (one of the caller's Teams) it names. */
+  project_attribution: boolean;
+  /** Refuse a request that names no project; only with project attribution. */
+  project_required: boolean;
 }
 
 export function readIdeDispatch(nodes: CanvasNode[]): IdeDispatchChange {
   const catalog = nodes.find(n => n.id === 'ide-catalog');
   const anthropicPassthrough = catalog?.config?.anthropic_passthrough === true;
+  const projectAttribution = catalog?.config?.project_attribution === true;
   return {
     anthropic_passthrough: anthropicPassthrough,
     forward_caller_credential:
       anthropicPassthrough && catalog?.config?.forward_caller_credential === true,
+    project_attribution: projectAttribution,
+    project_required: projectAttribution && catalog?.config?.project_required === true,
   };
 }
 
