@@ -18,6 +18,23 @@ async fn checked_connection(config: &Value) -> Result<redis::ConnectionInfo> {
     Ok(destinations::redis(redis_url).await?)
 }
 
+/// `error` from Redis, `what` naming the step: transient when the connection
+/// could not be made (`connecting`) or the command timed out; permanent
+/// otherwise.
+fn redis_failure(
+    error: redis::RedisError,
+    what: &'static str,
+    connecting: bool,
+) -> anyhow::Error {
+    let transient = error.is_timeout() || (connecting && error.is_io_error());
+    let error = anyhow::Error::new(error).context(what);
+    if transient {
+        crate::integrations::delivery::transient(error)
+    } else {
+        error
+    }
+}
+
 #[async_trait]
 impl StreamPublisher for RedisPublisher {
     async fn publish(
@@ -38,7 +55,7 @@ impl StreamPublisher for RedisPublisher {
         let mut con = client
             .get_multiplexed_async_connection()
             .await
-            .context("Failed to connect to Redis")?;
+            .map_err(|e| redis_failure(e, "Failed to connect to Redis", true))?;
 
         // Convert event payload to Redis Stream items (field-value pairs)
         let event_json = serde_json::to_string(event).context("Failed to serialize event payload")?;
@@ -48,7 +65,7 @@ impl StreamPublisher for RedisPublisher {
         let _stream_id: String = con
             .xadd(topic, "*", &[("data", event_json.as_str())])
             .await
-            .context("Failed to add event to Redis Stream")?;
+            .map_err(|e| redis_failure(e, "Failed to add event to Redis Stream", false))?;
 
         info!("Successfully published event to Redis Stream '{}'", topic);
         Ok(())
@@ -82,5 +99,33 @@ impl StreamPublisher for RedisPublisher {
 
         info!("Test event sent to Redis Stream '{}' successfully", topic);
         Ok(format!("Test event sent to Redis Stream '{}' successfully", topic))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::integrations::delivery::{Failure, failure_of};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn a_refused_redis_connection_is_transient_and_a_refused_destination_is_not() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.local_addr())
+            .expect("a free loopback port")
+            .port();
+        let _allowed = crate::url_validation::test_service_endpoints::allow(&[format!("http://127.0.0.1:{port}")]);
+        let deliver = |redis_url: String| async move {
+            RedisPublisher
+                .publish("events", &json!({}), &json!({ "redis_url": redis_url }), "integration-1")
+                .await
+                .expect_err("nothing accepts the delivery")
+        };
+
+        let refused = deliver(format!("redis://127.0.0.1:{port}")).await;
+        assert_eq!(failure_of(&refused), Failure::Transient { retry_after: None }, "{refused:#}");
+
+        let internal = deliver("redis://169.254.169.254:6379".to_string()).await;
+        assert_eq!(failure_of(&internal), Failure::Permanent, "{internal:#}");
     }
 }

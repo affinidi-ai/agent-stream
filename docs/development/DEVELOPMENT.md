@@ -345,7 +345,7 @@ inner loop:
 
 ```bash
 make check
-cargo test --bin agent-stream "<module name>"
+make test-module test="<module name>"
 ```
 
 ### Full Local Preflight
@@ -411,7 +411,7 @@ checks expected before a pull request.
 
 | Target                                            | What it does                                                                                                                                                                 |
 | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `test-unit`, `test-policies`                      | Run `cargo test --lib`; the library target (`src/lib.rs`) is empty, so these run no tests. Use `make test test=<name>` or `cargo test --bin agent-stream "<module>"` instead |
+| `test-unit`, `test-policies`                      | Run `cargo test --lib`; the library target (`src/lib.rs`) is empty, so these run no tests. Use `make test-module test=<module>` instead                                       |
 | `pre-commit-rust`, `pre-commit-node`              | Format and lint with autofix; fail if any file changed                                                                                                                       |
 | `pre-commit-rust-test`                            | Run the Rust test suite                                                                                                                                                      |
 | `node-ci`, `cargo-build-ci`                       | Run the frontend checks, or build every Rust target and feature as CI does                                                                                                   |

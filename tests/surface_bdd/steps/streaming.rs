@@ -85,6 +85,44 @@ async fn caller_requests_streamed_chat_completion(
     send_streaming_chat_prompt(world, &route, DEFAULT_CALLER_PROMPT).await;
 }
 
+#[when(expr = "the caller requests a streamed chat completion from LLM Surface {string} with a traceparent set")]
+async fn caller_requests_streamed_chat_completion_with_traceparent(
+    world: &mut SurfaceWorld,
+    surface_name: String,
+) {
+    let route = route_for_surface(world, &surface_name);
+    let traceparent = new_caller_traceparent(world);
+    send_streaming_chat_prompt_with_headers(
+        world,
+        &route,
+        DEFAULT_CALLER_PROMPT,
+        [("traceparent", traceparent.as_str())],
+    )
+    .await;
+}
+
+#[when(
+    expr = "the caller requests a streamed chat completion from LLM Surface {string} with a traceparent, a tracestate and a gateway trace id set"
+)]
+async fn caller_requests_streamed_chat_completion_with_trace_headers(
+    world: &mut SurfaceWorld,
+    surface_name: String,
+) {
+    let route = route_for_surface(world, &surface_name);
+    let [traceparent, tracestate, gateway_trace_id] = new_caller_trace_headers(world);
+    send_streaming_chat_prompt_with_headers(
+        world,
+        &route,
+        DEFAULT_CALLER_PROMPT,
+        [
+            (traceparent.0, traceparent.1.as_str()),
+            (tracestate.0, tracestate.1.as_str()),
+            (gateway_trace_id.0, gateway_trace_id.1.as_str()),
+        ],
+    )
+    .await;
+}
+
 #[when(expr = "the caller requests a streamed chat completion with usage switched off from LLM Surface {string}")]
 async fn caller_requests_streamed_chat_completion_without_usage(
     world: &mut SurfaceWorld,

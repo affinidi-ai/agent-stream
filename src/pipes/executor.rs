@@ -1429,6 +1429,7 @@ impl PipeExecutor {
         agent_identity: Option<String>,
         conversation_id: Option<String>,
     ) -> Result<(Value, ExecutionMetrics), PipeError> {
+        let trace_id = Some(trace_id.unwrap_or_else(crate::observability::request_context::trace_id_or_mint));
         let server_tools = self
             .config
             .server_tools
@@ -1492,7 +1493,7 @@ impl PipeExecutor {
             pipe.id = %self.config.id,
             pipe.name = %self.config.name,
             pipe.type = pipe_type_str,
-            trace_id = %trace_id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+            trace_id = %trace_id.clone().unwrap_or_else(crate::observability::request_context::trace_id_or_mint),
             correlation_id = ?correlation_id,
             agent.identity = ?agent_identity,
         );
@@ -2514,6 +2515,13 @@ impl PipeExecutor {
 
         let response = request
             .send()
+            .instrument(crate::observability::provider_call::provider_call_span(
+                crate::observability::provider_call::ProviderCall::ChatStream,
+                provider.provider_type_str(),
+                &model,
+                &endpoint,
+                None,
+            ))
             .await
             .map_err(|e| PipeError::RequestFailed(e.to_string()).with_incurred_usage(judge_usage, decider_usage))?;
 
@@ -2940,6 +2948,13 @@ impl PipeExecutor {
 
         let response = request
             .send()
+            .instrument(crate::observability::provider_call::provider_call_span(
+                crate::observability::provider_call::ProviderCall::Binary,
+                provider.provider_type_str(),
+                &model,
+                &endpoint,
+                None,
+            ))
             .await
             .map_err(|e| PipeError::RequestFailed(e.to_string()))?;
 
@@ -3114,6 +3129,13 @@ impl PipeExecutor {
 
         let response = request
             .send()
+            .instrument(crate::observability::provider_call::provider_call_span(
+                crate::observability::provider_call::ProviderCall::Upload,
+                provider.provider_type_str(),
+                provider.get_model(),
+                &endpoint,
+                None,
+            ))
             .await
             .map_err(|e| PipeError::RequestFailed(e.to_string()))?;
 
@@ -3272,6 +3294,13 @@ impl PipeExecutor {
 
         let response = request
             .send()
+            .instrument(crate::observability::provider_call::provider_call_span(
+                crate::observability::provider_call::ProviderCall::Get,
+                provider.provider_type_str(),
+                provider.get_model(),
+                &endpoint,
+                None,
+            ))
             .await
             .map_err(|e| PipeError::RequestFailed(e.to_string()))?;
 
@@ -4291,7 +4320,7 @@ impl PipeExecutor {
     ) -> Result<(Value, ExecutionMetrics), PipeError> {
         let start = Instant::now();
         let _request_start = std::time::SystemTime::now();
-        let trace_id = trace_id.unwrap_or_else(|| format!("pipe-{}", uuid::Uuid::new_v4()));
+        let trace_id = trace_id.unwrap_or_else(crate::observability::request_context::trace_id_or_mint);
 
         // ── Prompt guard (request) ──
         // Runs before routing and validation so the Decider and Judge both
@@ -5141,15 +5170,14 @@ impl PipeExecutor {
             let llm_call_timer = Instant::now();
 
             // ── Send request to LLM provider ──
-            let llm_span = tracing::info_span!(
-                "llm.provider.request",
-                otel.name = "LLM Provider Request",
-                llm.provider = %provider_str,
-                llm.model = %model,
-                llm.endpoint = %endpoint,
-                trace_id = %trace_id,
-                jury.attempt = jury_attempt,
+            let llm_span = crate::observability::provider_call::provider_call_span(
+                crate::observability::provider_call::ProviderCall::Chat,
+                provider_str,
+                &model,
+                &endpoint,
+                Some(&trace_id),
             );
+            llm_span.record("jury.attempt", jury_attempt);
 
             let (response_body, response_bytes) = match async {
                 let response = request
@@ -6343,8 +6371,14 @@ impl PipeExecutor {
             request = request.header(name.as_str(), value.as_str());
         }
 
-        let response = request
-            .send()
+        let provider_span = crate::observability::provider_call::provider_call_span(
+            crate::observability::provider_call::ProviderCall::CopilotConversation,
+            "m365_copilot",
+            "",
+            &url,
+            None,
+        );
+        let response = tracing::Instrument::instrument(request.send(), provider_span)
             .await
             .map_err(|e| PipeError::RequestFailed(e.to_string()))?;
         if !response.status().is_success() {
@@ -6978,6 +7012,13 @@ impl PipeExecutor {
 
             let response = req
                 .send()
+                .instrument(crate::observability::provider_call::provider_call_span(
+                    crate::observability::provider_call::ProviderCall::Candidate,
+                    &provider_str,
+                    &model_ran,
+                    &endpoint,
+                    None,
+                ))
                 .await
                 .map_err(|e| {
                     if e.is_timeout() {
@@ -8060,6 +8101,117 @@ mod tests {
             .unwrap(),
         );
         config
+    }
+
+    fn trace_surface(upstream_url: &str) -> PipeConfig {
+        PipeConfig::new(
+            "p-trace".to_string(),
+            "Trace".to_string(),
+            crate::pipes::PipeType::LLM {
+                provider: Box::new(
+                    serde_json::from_value(serde_json::json!({
+                        "type": "openai", "provider_type": "openai", "model": "gpt-4o", "base_url": upstream_url
+                    }))
+                    .unwrap(),
+                ),
+                endpoint_path: None,
+            },
+        )
+    }
+
+    /// Every trace id a log line names after `trace_id=`.
+    fn logged_trace_ids(logs: &str) -> std::collections::BTreeSet<&str> {
+        logs.match_indices("trace_id=")
+            .filter_map(|(at, field)| logs.get(at + field.len()..at + field.len() + 32))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn an_execution_outside_a_request_logs_and_records_one_trace_id() {
+        let upstream = crate::pipes::test_upstreams::CaptureUpstream::answering("hello").await;
+        let _allowed = crate::url_validation::test_service_endpoints::allow(std::slice::from_ref(&upstream.url));
+        let config = trace_surface(&upstream.url);
+        let request = serde_json::json!({ "messages": [{ "role": "user", "content": "hi" }] });
+
+        let executor = PipeExecutor::new(&config);
+        let outside_a_request = executor.execute(request.clone(), None, None, None, None);
+        let (logs, minted) = crate::observability::log_capture::capture_logs(outside_a_request).await;
+        let (_, minted) = minted.expect("the execution is answered");
+        assert_eq!(logged_trace_ids(&logs), std::collections::BTreeSet::from([minted.trace_id.as_str()]), "{logs}");
+
+        let request_trace_id = "4bf92f3577b34da6a3ce929d0e0e4736";
+        let with_a_trace_id = executor.execute(request, None, Some(request_trace_id.to_string()), None, None);
+        let (logs, continued) = crate::observability::log_capture::capture_logs(with_a_trace_id).await;
+        let (_, continued) = continued.expect("the execution is answered");
+        assert_eq!(continued.trace_id, request_trace_id);
+        assert_eq!(logged_trace_ids(&logs), std::collections::BTreeSet::from([request_trace_id]), "{logs}");
+    }
+
+    #[tokio::test]
+    async fn an_execution_outside_a_request_mints_a_32_hex_trace_id() {
+        let upstream = crate::pipes::test_upstreams::CaptureUpstream::answering("hello").await;
+        let _allowed = crate::url_validation::test_service_endpoints::allow(std::slice::from_ref(&upstream.url));
+        let config = trace_surface(&upstream.url);
+        let request = serde_json::json!({ "messages": [{ "role": "user", "content": "hi" }] });
+
+        let (_, minted) = PipeExecutor::new(&config)
+            .execute(request.clone(), None, None, None, None)
+            .await
+            .expect("the execution is answered");
+        assert!(
+            crate::observability::trace_context::tests::is_written_trace_id(&minted.trace_id),
+            "{}",
+            minted.trace_id
+        );
+
+        let request_trace_id = "4bf92f3577b34da6a3ce929d0e0e4736";
+        let (_, continued) = PipeExecutor::new(&config)
+            .execute(request, None, Some(request_trace_id.to_string()), None, None)
+            .await
+            .expect("the execution is answered");
+        assert_eq!(continued.trace_id, request_trace_id, "a request's trace id is kept");
+    }
+
+    use crate::observability::log_capture::{attribute, provider_calls_in};
+
+    #[tokio::test]
+    async fn a_provider_call_is_exported_by_default_as_a_child_of_the_request_span() {
+        let upstream = crate::pipes::test_upstreams::CaptureUpstream::answering("hello").await;
+        let _allowed = crate::url_validation::test_service_endpoints::allow(std::slice::from_ref(&upstream.url));
+        let config = trace_surface(&upstream.url);
+        let request = serde_json::json!({ "messages": [{ "role": "user", "content": "hi" }] });
+        let request_trace_id = "4bf92f3577b34da6a3ce929d0e0e4736";
+
+        let executor = PipeExecutor::new(&config);
+        let (answered, provider_calls, request_span_id) =
+            provider_calls_in(executor.execute(request, None, Some(request_trace_id.to_string()), None, None)).await;
+        answered.expect("the execution is answered");
+
+        assert_eq!(
+            provider_calls.len(),
+            1,
+            "one provider call is exported by the time the call returns, while its connection is still pooled: {provider_calls:#?}"
+        );
+        assert_eq!(provider_calls[0].parent_span_id, request_span_id);
+        assert_eq!(attribute(&provider_calls[0], "trace_id").as_deref(), Some(request_trace_id));
+        assert_eq!(attribute(&provider_calls[0], "llm.call").as_deref(), Some("chat"));
+    }
+
+    #[tokio::test]
+    async fn a_streamed_provider_call_is_exported_by_default_as_a_child_of_the_request_span() {
+        let upstream = crate::pipes::test_upstreams::CaptureUpstream::answering("hello").await;
+        let _allowed = crate::url_validation::test_service_endpoints::allow(std::slice::from_ref(&upstream.url));
+        let config = trace_surface(&upstream.url);
+        let request = serde_json::json!({ "messages": [{ "role": "user", "content": "hi" }] });
+
+        let executor = PipeExecutor::new(&config);
+        let (streamed, provider_calls, request_span_id) =
+            provider_calls_in(executor.execute_streaming(request, None, CallerCredentials::default(), None)).await;
+        assert!(streamed.is_ok(), "the provider answers");
+
+        assert_eq!(provider_calls.len(), 1, "one provider call is exported: {provider_calls:#?}");
+        assert_eq!(provider_calls[0].parent_span_id, request_span_id);
+        assert_eq!(attribute(&provider_calls[0], "llm.call").as_deref(), Some("chat_stream"));
     }
 
     fn usage(
@@ -10710,6 +10862,72 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_judge_model_call_is_exported_by_default_as_a_child_of_the_request_span() {
+            let judge_upstream = CaptureUpstream::answering(r#"{"decision":"approve"}"#).await;
+            let _allowed = allow(&[&judge_upstream]);
+            let llm_judge = judge(target(&judge_upstream.url, Some("judge-tunnel")));
+            let (secrets, request) = (surface_secrets(), request());
+
+            let (judged, provider_calls, request_span_id) =
+                provider_calls_in(crate::pipes::judge_jury::execute_judge("p-targets", &llm_judge, &request, &secrets))
+                    .await;
+            judged.expect("the Judge approves");
+
+            assert_eq!(provider_calls.len(), 1, "one provider call is exported: {provider_calls:#?}");
+            assert_eq!(provider_calls[0].parent_span_id, request_span_id);
+            assert_eq!(attribute(&provider_calls[0], "llm.call").as_deref(), Some("judge_jury"));
+        }
+
+        #[tokio::test]
+        async fn a_moderation_call_is_exported_by_default_as_a_child_of_the_request_span() {
+            let judge_upstream = CaptureUpstream::answering("unused").await;
+            let _allowed = allow(&[&judge_upstream]);
+            let mut moderation = judge(target(&judge_upstream.url, Some("judge-tunnel")));
+            moderation.mode = crate::pipes::judge_jury::JudgeMode::Moderation;
+            let (secrets, request) = (surface_secrets(), request());
+
+            // The capture answer is not a moderation result, so the verdict is
+            // an error; the call was still made.
+            let (_, provider_calls, request_span_id) = provider_calls_in(crate::pipes::judge_jury::execute_judge(
+                "p-targets",
+                &moderation,
+                &request,
+                &secrets,
+            ))
+            .await;
+
+            assert_eq!(provider_calls.len(), 1, "one provider call is exported: {provider_calls:#?}");
+            assert_eq!(provider_calls[0].parent_span_id, request_span_id);
+            assert_eq!(attribute(&provider_calls[0], "llm.call").as_deref(), Some("moderation"));
+        }
+
+        #[tokio::test]
+        async fn with_module_spans_exported_only_the_provider_call_spans_name_the_endpoint() {
+            let judge_upstream = CaptureUpstream::answering(r#"{"decision":"approve"}"#).await;
+            let _allowed = allow(&[&judge_upstream]);
+            let llm_judge = judge(target(&judge_upstream.url, Some("judge-tunnel")));
+            let mut moderation = llm_judge.clone();
+            moderation.mode = crate::pipes::judge_jury::JudgeMode::Moderation;
+            let (secrets, request) = (surface_secrets(), request());
+
+            let (spans, _) = crate::observability::log_capture::capture_exported_spans_of(
+                vec!["agent-stream".to_string(), "agent_stream".to_string()],
+                async {
+                    let _ = crate::pipes::judge_jury::execute_judge("p-targets", &llm_judge, &request, &secrets).await;
+                    let _ = crate::pipes::judge_jury::execute_judge("p-targets", &moderation, &request, &secrets).await;
+                },
+            )
+            .await;
+
+            let naming_the_endpoint: Vec<_> = spans
+                .iter()
+                .filter(|span| attribute(span, "llm.endpoint").is_some())
+                .map(|span| span.name.to_string())
+                .collect();
+            assert_eq!(naming_the_endpoint, ["LLM Provider Request", "LLM Provider Request"]);
+        }
+
+        #[tokio::test]
         async fn a_routed_decider_sends_the_router_and_the_candidate_only_their_own_headers() {
             let base = CaptureUpstream::answering("from the base").await;
             let router = CaptureUpstream::answering(r#"{"candidate":"own"}"#).await;
@@ -10834,6 +11052,106 @@ mod tests {
             assert_eq!(err.to_string(), crate::pipes::request_shaping::BEDROCK_URL_SOURCE_UNSUPPORTED);
             assert_eq!(chosen.requests(), 0, "nothing is sent to Bedrock");
             assert_eq!(base.requests(), 0);
+        }
+
+        #[tokio::test]
+        async fn binary_upload_and_get_calls_are_exported_by_default_as_children_of_the_request_span() {
+            let base = CaptureUpstream::answering("bytes").await;
+            let _allowed = test_service_endpoints::allow(&[
+                format!("{}/v1/audio/speech", base.url),
+                format!("{}/v1/files", base.url),
+            ]);
+            let config = surface(&base.url);
+            let executor = PipeExecutor::new_with_secrets(&config, Some(store()));
+
+            let ((), provider_calls, request_span_id) = provider_calls_in(async {
+                executor
+                    .execute_binary(
+                        json!({ "model": "tts-1", "input": "hi" }),
+                        Some("/v1/audio/speech".to_string()),
+                        CallerCredentials::default(),
+                    )
+                    .await
+                    .expect("the speech call is answered");
+                executor
+                    .execute_upload(
+                        Some("/v1/files".to_string()),
+                        "multipart/form-data; boundary=x".to_string(),
+                        b"--x--".to_vec(),
+                        CallerCredentials::default(),
+                    )
+                    .await
+                    .expect("the upload is answered");
+                executor
+                    .execute_get(Some("/v1/files".to_string()), CallerCredentials::default())
+                    .await
+                    .expect("the listing is answered");
+            })
+            .await;
+
+            let calls: Vec<_> = provider_calls
+                .iter()
+                .map(|span| attribute(span, "llm.call").unwrap_or_default())
+                .collect();
+            assert_eq!(calls, ["binary", "upload", "get"]);
+            for span in &provider_calls {
+                assert_eq!(span.parent_span_id, request_span_id);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_copilot_conversation_creation_is_exported_by_default_as_a_child_of_the_request_span() {
+            let graph = CaptureUpstream::replying(vec![json!({ "id": "conversation-1" })]).await;
+            let _allowed = test_service_endpoints::allow(&[format!("{}/beta/copilot/conversations", graph.url)]);
+            let executor = PipeExecutor::new_with_secrets(&surface(&graph.url), Some(store()));
+
+            let (conversation, provider_calls, request_span_id) =
+                provider_calls_in(executor.create_copilot_conversation(&graph.url, &[], false)).await;
+
+            assert_eq!(conversation.expect("the conversation is created"), "conversation-1");
+            let calls: Vec<_> = provider_calls
+                .iter()
+                .map(|span| attribute(span, "llm.call").unwrap_or_default())
+                .collect();
+            assert_eq!(calls, ["copilot_conversation"]);
+            assert_eq!(provider_calls[0].parent_span_id, request_span_id);
+        }
+
+        #[tokio::test]
+        async fn each_mirror_candidate_call_is_exported_by_default_as_a_child_of_the_request_span() {
+            let base = CaptureUpstream::answering("from the base").await;
+            let first = CaptureUpstream::answering("first answer").await;
+            let second = CaptureUpstream::answering("second answer").await;
+            let _allowed = allow(&[&base, &first, &second]);
+            let mut config = surface(&base.url);
+            config.decider = Some(crate::pipes::judge_jury::DeciderConfig {
+                enabled: true,
+                strategy: crate::pipes::judge_jury::DeciderStrategy::Mirror,
+                llm: None,
+                system_prompt: String::new(),
+                candidates: vec![
+                    candidate("first", target(&first.url, Some("candidate-tunnel"))),
+                    candidate("second", target(&second.url, Some("candidate-2-tunnel"))),
+                ],
+                default_candidate_id: None,
+                mirror: crate::pipes::judge_jury::MirrorConfig {
+                    mode: crate::pipes::judge_jury::MirrorMode::Collect,
+                    ..Default::default()
+                },
+                disable_thinking: None,
+            });
+
+            let (mirrored, provider_calls, request_span_id) = provider_calls_in(run(&config)).await;
+            mirrored.expect("the mirror answers");
+
+            let candidate_calls: Vec<_> = provider_calls
+                .iter()
+                .filter(|span| attribute(span, "llm.call").as_deref() == Some("candidate"))
+                .collect();
+            assert_eq!(candidate_calls.len(), 2, "each candidate call is exported: {provider_calls:#?}");
+            for span in candidate_calls {
+                assert_eq!(span.parent_span_id, request_span_id);
+            }
         }
 
         #[tokio::test]

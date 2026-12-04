@@ -73,7 +73,10 @@ export interface AuditCaller {
 
 export interface AuditEntry {
   id?: string;
-  timestamp: string;
+  /** The record's event id; a record written before records carried one has none */
+  event_id?: string;
+  /** When the recorded event happened (RFC 3339) */
+  occurred_at: string;
   /** Raw event field — a string for unit variants, object for struct variants */
   event: AuditEventField;
   caller?: AuditCaller;
@@ -107,6 +110,8 @@ export interface AuditResponse {
   page: number;
   limit: number;
   category_counts?: Record<string, number>;
+  /** Rows the server could not read for this page; absent when every row was read. */
+  unreadable_rows?: number;
 }
 
 export interface WorkloadIntent {

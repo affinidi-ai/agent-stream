@@ -234,7 +234,7 @@ async fn provider_did_not_receive_header(
         !requests[0]
             .headers
             .contains_key(&header_name.to_ascii_lowercase()),
-        "expected source credential header {header_name:?} to be stripped, got {:?}",
+        "expected header {header_name:?} not to reach the provider, got {:?}",
         requests[0].headers
     );
 }

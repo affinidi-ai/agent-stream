@@ -1240,6 +1240,8 @@ pub async fn run_axum_proxy(
     // + connection pool instead of 7 separate ones — saves ~200-400 MB RSS).
     crate::gateways::did_cache::init_shared_resolver().await?;
 
+    crate::integrations::limit_in_flight_deliveries(bootstrap_config.max_in_flight_integration_deliveries);
+
     // Get metrics retention minutes from settings (overrides config value if present)
     let metrics_retention_minutes = settings_store.get_metrics_retention_minutes();
 

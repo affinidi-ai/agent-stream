@@ -146,8 +146,14 @@ async fn detect_text(
         req = req.bearer_auth(key);
     }
 
-    let resp = req
-        .send()
+    let provider_span = crate::observability::provider_call::provider_call_span(
+        crate::observability::provider_call::ProviderCall::PiiDetection,
+        &config.provider_type,
+        &config.model,
+        &config.resolved_endpoint_url(),
+        None,
+    );
+    let resp = tracing::Instrument::instrument(req.send(), provider_span)
         .await
         .map_err(|e| format!("detection request failed: {e}"))?;
     let status = resp.status();
@@ -391,6 +397,29 @@ fn parse_entities(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_detection_call_is_exported_by_default_as_a_child_of_the_request_span() {
+        let upstream = crate::pipes::test_upstreams::CaptureUpstream::answering(r#"{"entities":[]}"#).await;
+        let _allowed = crate::url_validation::test_service_endpoints::allow(std::slice::from_ref(&upstream.url));
+        let config: LlmPiiConfig = serde_json::from_value(json!({
+            "endpoint_url": upstream.url, "model": "pii-model", "cache_detection": false
+        }))
+        .unwrap();
+        let (client, body) =
+            (reqwest::Client::new(), json!({ "messages": [{ "role": "user", "content": "John Smith lives here" }] }));
+
+        let (detected, provider_calls, request_span_id) =
+            crate::observability::log_capture::provider_calls_in(detect(&client, &config, None, &body)).await;
+        detected.expect("the detector answers");
+
+        assert_eq!(provider_calls.len(), 1, "one provider call is exported: {provider_calls:#?}");
+        assert_eq!(provider_calls[0].parent_span_id, request_span_id);
+        assert_eq!(
+            crate::observability::log_capture::attribute(&provider_calls[0], "llm.call").as_deref(),
+            Some("pii_detection")
+        );
+    }
 
     #[test]
     fn request_text_concatenates_string_and_multimodal() {

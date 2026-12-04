@@ -87,6 +87,7 @@ scripts work is in [`docs/development/DEVELOPMENT.md`](docs/development/DEVELOPM
 
 - **Every user-visible change** needs a changelog fragment — see rule 3.
 - **Dashboard UI (`www/default/src/**`)** follows the existing dashboard design conventions: reuse the shared shell components, tokens, and dark theme already in the tree; keep page entry files orchestration-focused and extract sections, hooks, helpers, and local types as pages grow.
+- **Unreadable audit rows:** both dashboard audit views show `UnreadableAuditRowsNotice` when an audit page reports `unreadable_rows`, and nothing otherwise. Details are in [`www/default/AGENTS.md`](www/default/AGENTS.md).
 - **Delete confirmation:** `DeleteButton` can show a visible notice during its confirm step (`confirmNotice`, in a `role="status"` region that stays mounted). Wording that says what deleting a user does comes from `www/default/src/utils/userDelete.ts` and follows the user's sign-in method and the delete outcome; a deleted user's kept record shows a `DELETED` badge and has no delete button. Details are in [`www/default/AGENTS.md`](www/default/AGENTS.md).
 
 - **IDE Surface dispatch settings** (Anthropic pass-through, project attribution) live on the Catalogue panel,
@@ -188,7 +189,7 @@ Do not summarise these here. Update the owning document in the same change as th
 ### Commands to run
 
 1. compile check: `cargo test --no-run 2>&1 | grep -E "^error\[E|^warning|^\s*-->|Finished"`
-2. module tests: `cargo test --bin agent-stream "<module name>"`
+2. module tests: `make test-module test="<module name>"`
 
 `make test` and the other test targets prepare the test environment they need through
 `make config-test`. Run `make config-test` once before invoking `cargo test` directly.
@@ -218,3 +219,4 @@ Do not summarise these here. Update the owning document in the same change as th
 4. `make test`
 5. `make license-check` and `make audit` if dependencies changed
 6. `make lint-bdd-gherkin` if `.feature` files or step bindings changed
+7. `make lint-changelog`

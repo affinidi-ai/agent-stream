@@ -432,6 +432,7 @@ Cost, key sources, and metering live in `pipes/`; see
 | [`backup_restore/`](src/backup_restore/) | Storage backup and restore | [`ENCRYPTION_AT_REST.md`](docs/ENCRYPTION_AT_REST.md) |
 | [`export/`](src/export/) | Redacted, encrypted storage export | [`DEVELOPMENT.md`](docs/development/DEVELOPMENT.md#storage-export-and-backup) |
 | [`component_tests/`](src/component_tests/) | Cross-module tests that need no Docker | [`TESTING.md`](docs/development/TESTING.md) |
+| [`gate.rs`](src/gate.rs) | `Gate`, a request gate's decision: continue, or deny for a reason the handler renders as its response | Source only |
 | [`main.rs`](src/main.rs) | Entry point and module declarations | [Startup](#startup) |
 
 `src/apikeys/` and `src/notifications/` are not declared in `main.rs` and are not

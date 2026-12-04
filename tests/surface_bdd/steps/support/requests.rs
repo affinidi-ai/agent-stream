@@ -269,12 +269,21 @@ pub(crate) async fn send_streaming_chat_prompt(
     route: &str,
     prompt: &str,
 ) {
+    send_streaming_chat_prompt_with_headers(world, route, prompt, []).await;
+}
+
+pub(crate) async fn send_streaming_chat_prompt_with_headers<const N: usize>(
+    world: &mut SurfaceWorld,
+    route: &str,
+    prompt: &str,
+    headers: [(&str, &str); N],
+) {
     let path = format!("{}/v1/chat/completions", route.trim_end_matches('/'));
     let mut body = chat_completion_body(prompt);
     body["stream"] = json!(true);
     let response = world
         .admin_client()
-        .post_caller_json(&path, body)
+        .post_caller_json_with_headers(&path, body, headers)
         .await;
     world.last_caller_prompt = Some(prompt.to_string());
     world.caller_response = Some(response);
@@ -368,12 +377,21 @@ pub(crate) async fn send_chat_prompt(
     route: &str,
     prompt: &str,
 ) {
+    send_chat_prompt_with_headers(world, route, prompt, []).await;
+}
+
+pub(crate) async fn send_chat_prompt_with_headers<const N: usize>(
+    world: &mut SurfaceWorld,
+    route: &str,
+    prompt: &str,
+    headers: [(&str, &str); N],
+) {
     let path = format!("{}/v1/chat/completions", route.trim_end_matches('/'));
     let body = chat_completion_body(prompt);
 
     let response = world
         .admin_client()
-        .post_caller_json(&path, body)
+        .post_caller_json_with_headers(&path, body, headers)
         .await;
     world.last_caller_prompt = Some(prompt.to_string());
     world.caller_response = Some(response);

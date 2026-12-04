@@ -558,6 +558,111 @@ describe('Stream credentials', () => {
     expect(screen.queryByText(STREAM_KEEP_SAVED_HINT)).toBeNull();
   });
 
+  describe('Kafka security settings', () => {
+    const KAFKA = { platform: 'kafka', topic: 't', brokers: 'b:9092' };
+
+    const mountKafka = (configuration: Record<string, string> = KAFKA) => {
+      const onChange = jest.fn();
+      inRouter(
+        <StreamIntegrationForm
+          configuration={{ ...KAFKA, ...configuration }}
+          content={{}}
+          onConfigurationChange={onChange}
+          onContentChange={jest.fn()}
+        />
+      );
+      return { onChange };
+    };
+
+    const secretsRequested = () => waitFor(() => expect(mockGet).toHaveBeenCalledWith('/secrets/'));
+
+    const optionValues = (testId: string) =>
+      Array.from((screen.getByTestId(testId) as HTMLSelectElement).options).map(
+        option => option.value
+      );
+
+    it('offers the four security protocols and, for SASL, the three mechanisms', async () => {
+      mountKafka();
+      await secretsRequested();
+
+      expect(optionValues('stream-kafka-security-protocol')).toEqual([
+        'plaintext',
+        'ssl',
+        'sasl_plaintext',
+        'sasl_ssl',
+      ]);
+      expect(screen.getByTestId('stream-kafka-security-protocol')).toHaveValue('plaintext');
+      expect(screen.queryByTestId('stream-kafka-sasl-mechanism')).toBeNull();
+
+      fireEvent.change(screen.getByTestId('stream-kafka-security-protocol'), {
+        target: { value: 'sasl_ssl' },
+      });
+      expect(optionValues('stream-kafka-sasl-mechanism')).toEqual([
+        'PLAIN',
+        'SCRAM-SHA-256',
+        'SCRAM-SHA-512',
+      ]);
+      await waitForSecrets();
+      const password = screen.getByTestId('stream-sasl-password-secret');
+      expect(password.tagName).toBe('SELECT');
+      expect(password).toBeRequired();
+    });
+
+    it('saves the protocol, the mechanism and the password only as a secret reference', async () => {
+      const { onChange } = mountKafka();
+      await secretsRequested();
+
+      fireEvent.change(screen.getByTestId('stream-kafka-security-protocol'), {
+        target: { value: 'sasl_ssl' },
+      });
+      await waitForSecrets();
+      fireEvent.change(screen.getByTestId('stream-kafka-sasl-mechanism'), {
+        target: { value: 'SCRAM-SHA-512' },
+      });
+      fireEvent.change(screen.getByTestId('stream-sasl-username-input'), {
+        target: { value: 'svc' },
+      });
+      fireEvent.change(screen.getByTestId('stream-sasl-password-secret'), {
+        target: { value: 'api-token' },
+      });
+
+      expect(lastCall<Record<string, unknown>>(onChange)).toEqual({
+        ...KAFKA,
+        security_protocol: 'sasl_ssl',
+        sasl_mechanism: 'SCRAM-SHA-512',
+        sasl_username: 'svc',
+        sasl_password_secret_id: 'api-token',
+      });
+    });
+
+    it('sends no SASL setting for a protocol without SASL', async () => {
+      const { onChange } = mountKafka({
+        sasl_username: 'svc',
+        sasl_password_secret_id: 'api-token',
+      });
+      await secretsRequested();
+
+      fireEvent.change(screen.getByTestId('stream-kafka-security-protocol'), {
+        target: { value: 'ssl' },
+      });
+
+      expect(lastCall<Record<string, unknown>>(onChange)).toEqual({
+        ...KAFKA,
+        security_protocol: 'ssl',
+      });
+      expect(screen.queryByTestId('stream-sasl-password-secret')).toBeNull();
+    });
+
+    it('reads an older auth_type sasl integration as SASL_PLAINTEXT with PLAIN', async () => {
+      mountKafka({ auth_type: 'sasl', sasl_username: 'u' });
+      await waitForSecrets();
+
+      expect(screen.getByTestId('stream-kafka-security-protocol')).toHaveValue('sasl_plaintext');
+      expect(screen.getByTestId('stream-kafka-sasl-mechanism')).toHaveValue('PLAIN');
+      expect(screen.getByTestId('stream-sasl-username-input')).toHaveValue('u');
+    });
+  });
+
   it('uses the AWS credential chain for Kinesis instead of key pickers', async () => {
     const onChange = jest.fn();
     inRouter(

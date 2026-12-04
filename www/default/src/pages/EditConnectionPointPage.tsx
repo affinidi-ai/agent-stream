@@ -323,6 +323,7 @@ const EditConnectionPointPage: React.FC = () => {
       GATEWAY: gatewayData?.name || 'Gateway Name',
       GATEWAY_ID: connectionPoint?.gateway_id || 'gw_123456',
       TIMESTAMP: now.toISOString(),
+      OCCURRED_AT: now.toISOString(),
       MESSAGE_ID: `msg_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
     };
   };

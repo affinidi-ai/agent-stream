@@ -16,7 +16,6 @@ describe('auditPayloadTemplate', () => {
       appliance_id: '${APPLIANCE_ID}', // eslint-disable-line no-template-curly-in-string
       event_type: '${EVENT_TYPE}', // eslint-disable-line no-template-curly-in-string
       category: '${AUDIT_CATEGORY}', // eslint-disable-line no-template-curly-in-string
-      timestamp: '${TIMESTAMP}', // eslint-disable-line no-template-curly-in-string
       trace_id: '${AUDIT_TRACE_ID}', // eslint-disable-line no-template-curly-in-string
       surface_id: '${AUDIT_SURFACE_ID}', // eslint-disable-line no-template-curly-in-string
       record: '${AUDIT_RECORD}', // eslint-disable-line no-template-curly-in-string

@@ -14,7 +14,6 @@ const AUDIT_PAYLOAD_TEMPLATE: Readonly<Record<string, string>> = {
   appliance_id: variable('APPLIANCE_ID'),
   event_type: variable('EVENT_TYPE'),
   category: variable('AUDIT_CATEGORY'),
-  timestamp: variable('TIMESTAMP'),
   trace_id: variable('AUDIT_TRACE_ID'),
   surface_id: variable('AUDIT_SURFACE_ID'),
   record: variable('AUDIT_RECORD'),

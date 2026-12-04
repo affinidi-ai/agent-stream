@@ -39,6 +39,11 @@ websocket_require_auth = true
 # Each buffered message uses ~8KB memory
 websocket_broadcast_buffer = 500
 
+# Surface event deliveries to integrations running at once, retries included
+# (at least 1, default 1024). An event raised while all of them run is dropped
+# and counted in agent_stream_integration_deliveries_dropped_total.
+max_in_flight_integration_deliveries = 1024
+
 # How long to keep metrics in minutes (default: 360 = 6 hours, max: 10080 = 7 days)
 # This value is overridden by settings stored in _storage/settings/settings.json
 metrics_retention_minutes = 360

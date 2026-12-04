@@ -27,6 +27,8 @@ const CATALOGUE: RuntimeVariablesResponse = {
       ['OLD_STATE', 'Old State'],
       ['NEW_STATE', 'New State'],
       ['EVENT_TYPE', 'Event Type'],
+      ['EVENT_ID', 'Event ID'],
+      ['OCCURRED_AT', 'Occurred At'],
       ['TIMESTAMP', 'Timestamp'],
       ['SERVER_NAME', 'Server Name'],
       ['SERVER_DOMAIN', 'Server Domain'],
@@ -86,12 +88,15 @@ describe('buildIntegrationSamples', () => {
     expect(used.filter(variable => !offered.has(variable))).toEqual([]);
   });
 
+  it.each(CATEGORIES)('never uses the deprecated TIMESTAMP in a %s sample', name => {
+    expect(placeholders(buildIntegrationSamples(CATALOGUE, name))).not.toContain('TIMESTAMP');
+  });
+
   it('builds a connection point payload from its own variables', () => {
     const { webhook } = buildIntegrationSamples(CATALOGUE, 'connection_point');
     expect(webhook).toEqual({
       appliance_id: '${APPLIANCE_ID}',
       event_type: '${EVENT_TYPE}',
-      timestamp: '${TIMESTAMP}',
       server: '${SERVER_NAME}',
       message_id: '${MESSAGE_ID}',
       state: { old: '${OLD_STATE}', new: '${NEW_STATE}' },
@@ -106,7 +111,6 @@ describe('buildIntegrationSamples', () => {
     expect(Object.keys(webhook)).toEqual([
       'appliance_id',
       'event_type',
-      'timestamp',
       'server',
       'message_id',
       'state',
@@ -151,9 +155,10 @@ describe('buildIntegrationSamples', () => {
     expect(email.body).toContain('Connection Point\nConnection Point ID: ${CP_ID}');
     expect(email.body).toContain('Old State: ${OLD_STATE}');
     expect(email.body).toContain('Appliance ID: ${APPLIANCE_ID}');
+    expect(email.body).toContain('Occurred At: ${OCCURRED_AT}');
     expect(slack.text).toBe(
       [
-        '*${EVENT_TYPE}* on ${SERVER_NAME} at ${TIMESTAMP}',
+        '*${EVENT_TYPE}* on ${SERVER_NAME} at ${OCCURRED_AT}',
         '• *Connection Point ID:* ${CP_ID}',
         '• *Connection Point Name:* ${CP_NAME}',
         '• *Connection Point Description:* ${CP_DESCRIPTION}',
@@ -186,7 +191,6 @@ describe('buildIntegrationSamples', () => {
     expect(Object.keys(webhook)).toEqual([
       'appliance_id',
       'event_type',
-      'timestamp',
       'server',
       'message_id',
       'state',

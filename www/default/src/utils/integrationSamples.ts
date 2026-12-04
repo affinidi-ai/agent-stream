@@ -24,13 +24,22 @@ export interface IntegrationSamples {
 const GENERAL_CATEGORY = 'general';
 
 /** General variables summarising the event, in display order. */
-const SUMMARY_VARIABLES = ['APPLIANCE_ID', 'EVENT_TYPE', 'TIMESTAMP', 'SERVER_NAME', 'MESSAGE_ID'];
+const SUMMARY_VARIABLES = [
+  'APPLIANCE_ID',
+  'EVENT_TYPE',
+  'OCCURRED_AT',
+  'SERVER_NAME',
+  'MESSAGE_ID',
+];
 
-/** JSON keys for the summary variables in Stream/Webhook payloads. */
+/**
+ * JSON keys for the summary variables in Stream/Webhook payloads. OCCURRED_AT
+ * has none: the appliance sets every Stream and Webhook delivery's top-level
+ * `event_id` and `occurred_at` and sends no top-level `timestamp`.
+ */
 const SUMMARY_KEYS: Record<string, string> = {
   APPLIANCE_ID: 'appliance_id',
   EVENT_TYPE: 'event_type',
-  TIMESTAMP: 'timestamp',
   SERVER_NAME: 'server',
   MESSAGE_ID: 'message_id',
 };
@@ -66,7 +75,7 @@ export function buildIntegrationSamples(
   const has = (name: string) => generalByName.has(name);
 
   const payload: Record<string, unknown> = Object.fromEntries(
-    summary.map(v => [SUMMARY_KEYS[v.name], placeholder(v.name)])
+    summary.filter(v => SUMMARY_KEYS[v.name]).map(v => [SUMMARY_KEYS[v.name], placeholder(v.name)])
   );
   if (state.length > 0) {
     payload.state = Object.fromEntries(
@@ -94,7 +103,7 @@ export function buildIntegrationSamples(
   const headline = [
     `*${title}*`,
     has('SERVER_NAME') ? ` on ${placeholder('SERVER_NAME')}` : '',
-    has('TIMESTAMP') ? ` at ${placeholder('TIMESTAMP')}` : '',
+    has('OCCURRED_AT') ? ` at ${placeholder('OCCURRED_AT')}` : '',
   ].join('');
 
   return {

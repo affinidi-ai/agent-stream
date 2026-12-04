@@ -5,4 +5,5 @@ pub mod jwt;
 pub mod mock_affinidi_well;
 pub mod mock_llm;
 pub mod ports;
+pub mod redis_stream;
 pub mod tags;

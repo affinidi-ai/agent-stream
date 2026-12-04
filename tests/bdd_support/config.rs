@@ -158,6 +158,24 @@ pub fn prompt_guard_definitions_with_unusable(key: &str) -> String {
     serde_json::to_string_pretty(&definitions).expect("prompt guard definitions should serialize")
 }
 
+/// The exact endpoints the appliance may reach on loopback: each provider's,
+/// then each other loopback endpoint, such as an integration destination or
+/// a model list source.
+pub fn endpoint_allowlist(
+    provider_base_urls: &[String],
+    other_endpoints: &[String],
+) -> String {
+    std::iter::once(provider_endpoint_allowlist(provider_base_urls))
+        .chain(
+            other_endpoints
+                .iter()
+                .cloned(),
+        )
+        .filter(|entry| !entry.is_empty())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 /// Point the appliance at `refresh_url` for model list updates, with a
 /// built-in catalogue the published model lists extend.
 pub fn write_model_list_source(
@@ -227,7 +245,13 @@ fn write_network_config(
             "external_origin": external_url
         },
         "integration": {
-            "types": [],
+            "types": [
+                {
+                    "enum_value": "stream",
+                    "name": "Stream",
+                    "description": "Stream events to Kafka, Kinesis, Pulsar, or Redis Streams"
+                }
+            ],
             "categories": []
         },
         "cors": ["*"],
@@ -274,7 +298,8 @@ fn write_network_config(
             { "id": "governed-chat-two", "name": "Governed Chat Two", "prefix": "/governed-chat-two" },
             { "id": "private-chat", "name": "Private Chat", "prefix": "/private-chat" },
             { "id": "ordinary-chat", "name": "Ordinary Chat", "prefix": "/ordinary-chat" },
-            { "id": "accounted-chat", "name": "Accounted Chat", "prefix": "/accounted-chat" }
+            { "id": "accounted-chat", "name": "Accounted Chat", "prefix": "/accounted-chat" },
+            { "id": "traced-chat", "name": "Traced Chat", "prefix": "/traced-chat" }
         ],
         "routes": {
             "identity": { "type": "identity_api", "prefix": "/" }
