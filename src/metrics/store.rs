@@ -86,12 +86,14 @@ impl TimeBucketAccum {
 
 /// How far a pipe record reaches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Reach {
-    /// The surface's own series, the appliance-wide `ops:all` series and the
-    /// Prometheus connection counters.
+pub enum Reach {
+    /// The surface's own series, the appliance-wide `ops:all` series, the
+    /// Prometheus connection counters, and the appliance-wide totals and
+    /// exports read from the in-memory connection list.
     Appliance,
     /// The surface's own series only: an IDE Surface's copy of a call it
     /// dispatched, which the member LLM Surface's record counts appliance-wide.
+    /// The copy is tagged [`ConnectionMetric::front_door`].
     FrontDoor,
 }
 
@@ -102,10 +104,11 @@ impl Reach {
     ) -> Vec<(String, crate::metrics::ops_telemetry::OpsSample)> {
         match self {
             Self::Appliance => samples,
-            Self::FrontDoor => samples
-                .into_iter()
-                .filter(|(key, _)| key != crate::metrics::ops_telemetry::OPS_ALL_KEY)
-                .collect(),
+            Self::FrontDoor => {
+                let mut samples = samples;
+                samples.retain(|(key, _)| key != crate::metrics::ops_telemetry::OPS_ALL_KEY);
+                samples
+            }
         }
     }
 }
@@ -746,6 +749,7 @@ impl MetricsStore {
             cache_hit: false,
             cache_saved_cost: None,
             cache_saved_tokens: None,
+            front_door: false,
         };
 
         let ops_samples = crate::metrics::ops_telemetry::samples_for_connection(&metric);
@@ -898,58 +902,10 @@ impl MetricsStore {
         );
     }
 
-    /// Record an IDE Surface's copy of a call it dispatched to a member LLM
-    /// Surface, under the IDE Surface's own id: its summary, activity and
-    /// operational series. The member's record already counts the call in the
-    /// appliance-wide series and the Prometheus connection counters, so this
-    /// copy does not.
+    /// [`Self::record_pipe_execution`] with its [`Reach`]: an IDE Surface's
+    /// copy of a call it dispatched passes [`Reach::FrontDoor`].
     #[allow(clippy::too_many_arguments)]
-    pub async fn record_front_door_execution(
-        &self,
-        pipe_id: String,
-        pipe_name: Option<String>,
-        provider: String,
-        model: String,
-        status: ConnectionStatus,
-        latency_ms: u64,
-        pipe_gateway_processing_ms: Option<u64>,
-        pipe_target_processing_ms: Option<u64>,
-        input_tokens: u64,
-        output_tokens: u64,
-        cost: f64,
-        trace_id: Option<String>,
-        correlation_id: Option<String>,
-        agent_identity: Option<String>,
-        request_bytes: u64,
-        response_bytes: u64,
-        retry_count: u32,
-        stage_usage: Option<crate::metrics::PipeStageUsage>,
-    ) {
-        self.record_pipe_execution_reaching(
-            Reach::FrontDoor,
-            pipe_id,
-            pipe_name,
-            provider,
-            model,
-            status,
-            latency_ms,
-            pipe_gateway_processing_ms,
-            pipe_target_processing_ms,
-            input_tokens,
-            output_tokens,
-            cost,
-            trace_id,
-            correlation_id,
-            agent_identity,
-            request_bytes,
-            response_bytes,
-            retry_count,
-            stage_usage,
-        );
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn record_pipe_execution_reaching(
+    pub fn record_pipe_execution_reaching(
         &self,
         reach: Reach,
         pipe_id: String,
@@ -1098,53 +1054,11 @@ impl MetricsStore {
         );
     }
 
-    /// Record the terminal metrics of a streamed call an IDE Surface dispatched,
-    /// under the IDE Surface's own id, like
-    /// [`Self::record_front_door_execution`]: the member's record already
-    /// counts the call appliance-wide.
+    /// [`Self::record_pipe_stream_completion`] with its [`Reach`]: an IDE
+    /// Surface's copy of a streamed call it dispatched passes
+    /// [`Reach::FrontDoor`].
     #[allow(clippy::too_many_arguments)]
-    pub async fn record_front_door_stream_completion(
-        &self,
-        pipe_id: String,
-        pipe_name: Option<String>,
-        provider: String,
-        model: String,
-        status: ConnectionStatus,
-        latency_ms: u64,
-        input_tokens: u64,
-        output_tokens: u64,
-        cost: f64,
-        request_bytes: u64,
-        response_bytes: u64,
-        stage_usage: Option<crate::metrics::PipeStageUsage>,
-        flushed_request_bytes: u64,
-        flushed_response_bytes: u64,
-        flushed_input_tokens: u64,
-        flushed_output_tokens: u64,
-    ) {
-        self.record_stream_completion_reaching(
-            Reach::FrontDoor,
-            pipe_id,
-            pipe_name,
-            provider,
-            model,
-            status,
-            latency_ms,
-            input_tokens,
-            output_tokens,
-            cost,
-            request_bytes,
-            response_bytes,
-            stage_usage,
-            flushed_request_bytes,
-            flushed_response_bytes,
-            flushed_input_tokens,
-            flushed_output_tokens,
-        );
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn record_stream_completion_reaching(
+    pub fn record_stream_completion_reaching(
         &self,
         reach: Reach,
         pipe_id: String,
@@ -1273,6 +1187,7 @@ impl MetricsStore {
             cache_hit,
             cache_saved_cost,
             cache_saved_tokens: None,
+            front_door: false,
         }
     }
 
@@ -1283,10 +1198,11 @@ impl MetricsStore {
     /// Prometheus counters (see [`Reach`]).
     fn commit_pipe_metric(
         &self,
-        metric: ConnectionMetric,
+        mut metric: ConnectionMetric,
         ops_samples: Vec<(String, crate::metrics::ops_telemetry::OpsSample)>,
         reach: Reach,
     ) {
+        metric.front_door = reach == Reach::FrontDoor;
         let status = metric.status;
         let latency_ms = metric.latency_ms;
         let request_bytes = metric
@@ -1338,8 +1254,9 @@ impl MetricsStore {
         let mut time_buckets: HashMap<String, TimeBucketAccum> = HashMap::new();
 
         for conn in connections.iter() {
-            // Skip connections outside window
-            if conn.timestamp < window_start {
+            // Skip connections outside window, and IDE Surface copies the
+            // member's record already counts
+            if conn.timestamp < window_start || conn.front_door {
                 continue;
             }
 
@@ -1526,8 +1443,9 @@ impl MetricsStore {
 
         // Populate buckets with actual connection data
         for conn in connections.iter() {
-            // Skip connections outside window
-            if conn.timestamp < window_start {
+            // Skip connections outside window, and IDE Surface copies the
+            // member's record already counts
+            if conn.timestamp < window_start || conn.front_door {
                 continue;
             }
 
@@ -2325,7 +2243,11 @@ impl MetricsStore {
 
     /// Refresh scalar metrics cache (called internally when cache is stale)
     async fn refresh_scalar_metrics_cache(&self) {
-        let connections = self.connections.read().await;
+        let guard = self.connections.read().await;
+        let connections: Vec<&ConnectionMetric> = guard
+            .iter()
+            .filter(|conn| !conn.front_door)
+            .collect();
 
         // Get configurable windows from settings
         let conn_window_minutes = if let Some(ref store) = self.settings_store {
@@ -2417,7 +2339,8 @@ impl MetricsStore {
             None
         };
 
-        drop(connections); // Release lock before updating cache
+        drop(connections);
+        drop(guard); // Release lock before updating cache
 
         // Update all cached values
         *self
@@ -2613,7 +2536,7 @@ impl MetricsStore {
                         .as_ref()
                         .is_some_and(|hash| hash == did)
                 });
-                channel_match && identity_match
+                !conn.front_door && channel_match && identity_match
             })
             .collect();
 
@@ -3357,6 +3280,7 @@ impl MetricsStore {
                 cache_hit: conn.cache_hit,
                 cache_saved_cost: conn.cache_saved_cost,
                 cache_saved_tokens: conn.cache_saved_tokens,
+                front_door: conn.front_door,
             });
         }
 
@@ -3469,6 +3393,7 @@ impl MetricsStore {
                                             cache_hit: point.cache_hit,
                                             cache_saved_cost: point.cache_saved_cost,
                                             cache_saved_tokens: point.cache_saved_tokens,
+                                            front_door: point.front_door,
                                         });
                                     }
                                 }
@@ -3661,6 +3586,7 @@ impl MetricsStore {
                 cache_hit: conn.cache_hit,
                 cache_saved_cost: conn.cache_saved_cost,
                 cache_saved_tokens: conn.cache_saved_tokens,
+                front_door: conn.front_door,
             });
         }
 
@@ -4318,49 +4244,124 @@ mod tests {
         assert_eq!(ops_keys(&Reach::Appliance.ops_samples(samples)), vec!["ops:all", "ops:surface:ide1"]);
     }
 
-    #[tokio::test]
-    async fn a_front_door_copy_still_lands_in_its_own_surface_stats() {
-        let store = MetricsStore::new(100);
-        store
-            .record_front_door_execution(
-                "ide-x".to_string(),
-                Some("IDE X".to_string()),
-                "anthropic".to_string(),
-                "claude-haiku-4-5".to_string(),
-                ConnectionStatus::Success,
-                5,
-                None,
-                None,
-                7,
-                3,
-                0.02,
-                Some("trace".to_string()),
-                None,
-                None,
-                10,
-                20,
-                0,
-                None,
-            )
-            .await;
+    fn record_success(
+        store: &MetricsStore,
+        reach: Reach,
+        pipe_id: &str,
+    ) {
+        store.record_pipe_execution_reaching(
+            reach,
+            pipe_id.to_string(),
+            Some(pipe_id.to_uppercase()),
+            "anthropic".to_string(),
+            "claude-haiku-4-5".to_string(),
+            ConnectionStatus::Success,
+            5,
+            None,
+            None,
+            7,
+            3,
+            0.02,
+            Some("trace".to_string()),
+            None,
+            None,
+            10,
+            20,
+            0,
+            None,
+        );
+    }
+
+    async fn wait_for_connections(
+        store: &MetricsStore,
+        expected: usize,
+    ) {
         for _ in 0..200 {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            let landed = store
+            if store
                 .connections
                 .read()
                 .await
-                .iter()
-                .any(|c| c.pipe_id.as_deref() == Some("ide-x"));
-            if landed {
-                break;
+                .len()
+                >= expected
+            {
+                return;
             }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-        let stats = store.get_pipe_stats().await;
-        let ide = stats
+        panic!("{expected} connections never landed");
+    }
+
+    #[tokio::test]
+    async fn a_front_door_copy_counts_on_its_surface_but_not_appliance_wide() {
+        let store = MetricsStore::new(100);
+        record_success(&store, Reach::Appliance, "member");
+        record_success(&store, Reach::FrontDoor, "ide-x");
+        wait_for_connections(&store, 2).await;
+
+        let tagged: Vec<(Option<String>, bool)> = store
+            .connections
+            .read()
+            .await
             .iter()
-            .find(|s| s.pipe_id == "ide-x")
-            .expect("the IDE Surface keeps its own stats");
-        assert_eq!((ide.total_requests, ide.total_input_tokens, ide.total_output_tokens), (1, 7, 3));
+            .map(|c| (c.pipe_id.clone(), c.front_door))
+            .collect();
+        assert!(tagged.contains(&(Some("member".to_string()), false)));
+        assert!(tagged.contains(&(Some("ide-x".to_string()), true)));
+
+        let stats = store.get_pipe_stats().await;
+        for id in ["member", "ide-x"] {
+            let surface = stats
+                .iter()
+                .find(|s| s.pipe_id == id)
+                .unwrap_or_else(|| panic!("{id} keeps its own stats"));
+            assert_eq!((surface.total_requests, surface.total_input_tokens, surface.total_output_tokens), (1, 7, 3));
+        }
+
+        assert_eq!(
+            store
+                .get_total_connections()
+                .await,
+            1
+        );
+        let appliance: usize = store
+            .get_time_series(1)
+            .await
+            .iter()
+            .map(|p| p.count)
+            .sum();
+        assert_eq!(appliance, 1);
+        let unfiltered: usize = store
+            .get_filtered_time_series(60, None, None, None, None)
+            .await
+            .iter()
+            .map(|p| p.count)
+            .sum();
+        assert_eq!(unfiltered, 1);
+        let ide_only: usize = store
+            .get_filtered_time_series(60, None, None, None, Some("ide-x"))
+            .await
+            .iter()
+            .map(|p| p.count)
+            .sum();
+        assert_eq!(ide_only, 1);
+    }
+
+    #[test]
+    fn front_door_reach_drops_only_the_appliance_wide_ops_sample() {
+        let all = crate::metrics::ops_telemetry::OPS_ALL_KEY.to_string();
+        let samples = vec![
+            (all.clone(), crate::metrics::ops_telemetry::OpsSample::default()),
+            ("ops:surface:ide-x".to_string(), crate::metrics::ops_telemetry::OpsSample::default()),
+        ];
+        let keys = |reach: Reach| -> Vec<String> {
+            reach
+                .ops_samples(samples.clone())
+                .into_iter()
+                .map(|(key, _)| key)
+                .collect()
+        };
+        assert_eq!(keys(Reach::Appliance), vec![all, "ops:surface:ide-x".to_string()]);
+        assert_eq!(keys(Reach::FrontDoor), vec!["ops:surface:ide-x".to_string()]);
     }
 
     #[tokio::test]

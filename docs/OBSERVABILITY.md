@@ -223,6 +223,12 @@ dashboard, bounded by `metrics_retention_minutes` in `config.toml` (default 360)
 aggregates cached for `metrics_cache_ttl_seconds` (default 1). `POST /api/v1/metrics/truncate`
 drops old entries.
 
+A call an IDE Surface dispatched has a second connection record, the IDE Surface's copy,
+tagged `front_door`. It counts in that Surface's own stats and per-Surface charts only:
+the appliance-wide totals and charts, Prometheus, OpenTelemetry and CloudWatch count the
+member LLM Surface's record, so each call once
+([IDE_SURFACES.md](IDE_SURFACES.md#attribution-to-the-ide-surface)).
+
 `GET /api/v1/version` is public and returns `{"version": ...}`, the version of the running
 build. Readiness and liveness probes are in
 [`CONFIGURATION_RELOAD.md`](CONFIGURATION_RELOAD.md#server-mode).

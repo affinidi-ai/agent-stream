@@ -18,6 +18,9 @@ Feature: IDE Surface project attribution
     And team "payments" accounting reports 10 total tokens
     And team "search" accounting reports 0 total tokens
     And the spend report attributes 10 tokens to team "payments"
+    And LLM Surface "alpha-chat" telemetry reports 10 total tokens
+    And IDE Surface "developer-tools" telemetry reports 10 total tokens
+    And the spend report counts 10 tokens across every Surface
 
   Scenario: A streamed request's usage counts once against the project it names
     Given provider "bravo" can stream chat completion "Hello from bravo"
@@ -34,6 +37,8 @@ Feature: IDE Surface project attribution
     Then the caller receives an OpenAI-compatible event stream containing "Hello from bravo"
     And the spend report attributes 10 tokens to team "payments"
     And the spend report attributes 0 tokens to team "search"
+    And IDE Surface "developer-tools" telemetry reports 10 total tokens
+    And the spend report counts 10 tokens across every Surface
 
   Scenario: A caller cannot charge a project they are not part of
     Given provider "bravo" can return chat completions

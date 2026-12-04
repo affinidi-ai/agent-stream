@@ -99,7 +99,24 @@ async fn telemetry_reports_total_tokens(
     surface_name: String,
     expected_tokens: u64,
 ) {
-    let stats = pipe_stats(world, &surface_name, expected_tokens).await;
+    assert_surface_total_tokens(world, &surface_name, expected_tokens).await;
+}
+
+#[then(expr = "IDE Surface {string} telemetry reports {int} total tokens")]
+async fn ide_surface_telemetry_reports_total_tokens(
+    world: &mut SurfaceWorld,
+    surface_name: String,
+    expected_tokens: u64,
+) {
+    assert_surface_total_tokens(world, &surface_name, expected_tokens).await;
+}
+
+async fn assert_surface_total_tokens(
+    world: &SurfaceWorld,
+    surface_name: &str,
+    expected_tokens: u64,
+) {
+    let stats = pipe_stats(world, surface_name, expected_tokens).await;
     let actual = stats["total_input_tokens"]
         .as_u64()
         .unwrap_or(0)
@@ -125,20 +142,50 @@ async fn spend_report_attributes_tokens_to_team(
     expected_tokens: u64,
     team_name: String,
 ) {
-    let mut tokens = spend_report_team_tokens(world, &team_name).await;
-    for _ in 0..30 {
-        if tokens >= expected_tokens {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        tokens = spend_report_team_tokens(world, &team_name).await;
-    }
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    let settled = spend_report_team_tokens(world, &team_name).await;
+    let team_id = world
+        .team_ids
+        .get(&team_name)
+        .unwrap_or_else(|| panic!("team {team_name:?} should have an id"))
+        .clone();
+    let settled = settled_spend_report_tokens(
+        world,
+        expected_tokens,
+        |report| {
+            report["rows"]
+                .as_array()
+                .and_then(|rows| {
+                    rows.iter()
+                        .find(|row| row["id"] == *team_id)
+                })
+                .and_then(|row| row["tokens"].as_u64())
+                .unwrap_or(0)
+        },
+        "team",
+    )
+    .await;
     assert_eq!(
         settled, expected_tokens,
         "expected the spend report to attribute {expected_tokens} tokens to team {team_name:?}"
     );
+}
+
+#[then(expr = "the spend report counts {int} tokens across every Surface")]
+async fn spend_report_counts_tokens_across_surfaces(
+    world: &mut SurfaceWorld,
+    expected_tokens: u64,
+) {
+    let settled = settled_spend_report_tokens(
+        world,
+        expected_tokens,
+        |report| {
+            report["total_tokens"]
+                .as_u64()
+                .unwrap_or(0)
+        },
+        "surface",
+    )
+    .await;
+    assert_eq!(settled, expected_tokens, "expected the spend report's Surface total to count each call once");
 }
 
 #[then(expr = "member {string} accounting reports {int} total tokens for team {string}")]
@@ -223,31 +270,38 @@ async fn pipe_stats(
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
-    panic!("telemetry for LLM Surface {surface_name:?} did not become available");
+    panic!("telemetry for Surface {surface_name:?} did not become available");
 }
 
-async fn spend_report_team_tokens(
+async fn settled_spend_report_tokens(
     world: &SurfaceWorld,
-    team_name: &str,
+    expected_tokens: u64,
+    tokens_in: impl Fn(&serde_json::Value) -> u64,
+    scope: &str,
 ) -> u64 {
-    let team_id = world
-        .team_ids
-        .get(team_name)
-        .unwrap_or_else(|| panic!("team {team_name:?} should have an id"));
+    let mut tokens = tokens_in(&spend_report(world, scope).await);
+    for _ in 0..30 {
+        if tokens >= expected_tokens {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        tokens = tokens_in(&spend_report(world, scope).await);
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    tokens_in(&spend_report(world, scope).await)
+}
+
+async fn spend_report(
+    world: &SurfaceWorld,
+    scope: &str,
+) -> serde_json::Value {
     let now = chrono::Utc::now().timestamp();
     let response = world
         .admin_client()
-        .get_admin_json(&format!("/v1/spend-report?from={}&to={}&scope=team", now - 3600, now + 3600))
+        .get_admin_json(&format!("/v1/spend-report?from={}&to={}&scope={scope}", now - 3600, now + 3600))
         .await;
     assert_eq!(response.status, 200, "expected the spend report to succeed: {}", response.text);
-    response.body["rows"]
-        .as_array()
-        .and_then(|rows| {
-            rows.iter()
-                .find(|row| row["id"] == *team_id)
-        })
-        .and_then(|row| row["tokens"].as_u64())
-        .unwrap_or(0)
+    response.body
 }
 
 async fn team_usage_report(

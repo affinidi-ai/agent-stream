@@ -20,16 +20,21 @@ changes:
         tokens, so its cost can be checked against the provider's prices.
   fixed:
     - timestamp: '2026-12-02T05:39:32.000Z'
-      title: Count each call an IDE Surface dispatches once in every usage total
+      title: Count each IDE-dispatched call once in Dashboard totals and streamed usage
       description: >-
         A call an IDE Surface dispatched to a member LLM Surface was recorded for both
         Surfaces. A streamed call added both records to the caller's Member and Team usage
         series, so the spend report showed most IDE traffic, which streams, at twice its
         spend and tokens. Every dispatched call, failure and guardrail rejection also added
-        both records to the appliance-wide spend, operational and rejection series and the
-        Prometheus connection counters, so the Dashboard totals showed it twice. The IDE
-        Surface's copy now feeds only its own series, so it still shows its traffic while
-        every total counts the call once. Enforced budgets were not affected.
+        both records to the appliance-wide spend, operational and rejection series, the
+        Dashboard's appliance-wide totals and charts, the Prometheus connection counters
+        and the OpenTelemetry and CloudWatch exports, and the spend report's Surface totals
+        added the IDE Surface's row to its members' rows. The IDE Surface's copy now counts
+        only in its own figures, so it still shows its traffic while every total counts the
+        call once. Usage recorded before upgrading keeps the double count, in earlier
+        Dashboard totals and spend reports and in this month's Team and Member budget bars.
+        Alert thresholds set against the doubled connection counts may need lowering.
+        Enforced budgets were never affected.
   removed: []
   security: []
   breaking: []

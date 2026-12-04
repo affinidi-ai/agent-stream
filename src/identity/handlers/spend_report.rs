@@ -131,6 +131,10 @@ pub struct SpendRow {
     /// (`client`, `customer`, `platform`). Requests recorded before key sources
     /// were counted carry none, so these can sum to less than `requests`.
     pub requests_by_key_source: KeySourceCounts,
+    /// Whether the row counts in the report's totals. An IDE Surface's row
+    /// repeats the calls its member LLM Surfaces served, so it does not.
+    #[serde(skip)]
+    pub in_totals: bool,
 }
 
 /// The JSON report envelope.
@@ -165,6 +169,35 @@ struct Entity {
     id: String,
     label: String,
     key: String,
+    in_totals: bool,
+}
+
+/// The report's totals over the rows that count in them.
+#[derive(Debug, Default, PartialEq)]
+struct Totals {
+    cost_usd: f64,
+    billed_cost_usd: f64,
+    tokens: u64,
+    requests: u64,
+    requests_by_key_source: KeySourceCounts,
+}
+
+fn report_totals(rows: &[SpendRow]) -> Totals {
+    rows.iter()
+        .filter(|r| r.in_totals)
+        .fold(Totals::default(), |mut acc, r| {
+            acc.cost_usd += r.cost_usd;
+            acc.billed_cost_usd += r.billed_cost_usd;
+            acc.tokens = acc
+                .tokens
+                .saturating_add(r.tokens);
+            acc.requests = acc
+                .requests
+                .saturating_add(r.requests);
+            acc.requests_by_key_source
+                .add(r.requests_by_key_source);
+            acc
+        })
 }
 
 /// `GET /v1/spend-report` — chargeback / spend export over an arbitrary window.
@@ -229,6 +262,7 @@ pub async fn spend_report(
                 key: team_key(&team.id),
                 label: team.name,
                 id: team.id,
+                in_totals: true,
             });
         }
     }
@@ -247,6 +281,7 @@ pub async fn spend_report(
                 key: member_key(&member.id),
                 label: member.display_label(),
                 id: member.id,
+                in_totals: true,
             });
         }
     }
@@ -268,6 +303,7 @@ pub async fn spend_report(
             entities.push(Entity {
                 dimension: "surface",
                 key: surface_key(&pipe.id),
+                in_totals: !matches!(pipe.pipe_type, crate::pipes::config::PipeType::IDECatalog { .. }),
                 label: pipe.name,
                 id: pipe.id,
             });
@@ -318,6 +354,7 @@ pub async fn spend_report(
                 tokens,
                 requests,
                 requests_by_key_source: by_key_source,
+                in_totals: entity.in_totals,
             }
         })
         .filter(|r| r.requests > 0 || r.cost_usd > 0.0 || r.tokens > 0)
@@ -331,26 +368,7 @@ pub async fn spend_report(
             .then(b.tokens.cmp(&a.tokens))
     });
 
-    let total_cost_usd: f64 = rows
-        .iter()
-        .map(|r| r.cost_usd)
-        .sum();
-    let total_tokens: u64 = rows
-        .iter()
-        .fold(0u64, |acc, r| acc.saturating_add(r.tokens));
-    let total_requests: u64 = rows
-        .iter()
-        .fold(0u64, |acc, r| acc.saturating_add(r.requests));
-    let total_billed_cost_usd: f64 = rows
-        .iter()
-        .map(|r| r.billed_cost_usd)
-        .sum();
-    let total_requests_by_key_source = rows
-        .iter()
-        .fold(KeySourceCounts::default(), |mut acc, r| {
-            acc.add(r.requests_by_key_source);
-            acc
-        });
+    let totals = report_totals(&rows);
 
     match format {
         ReportFormat::Json => {
@@ -360,12 +378,12 @@ pub async fn spend_report(
                 scope: scope_label(scope),
                 currency: "USD",
                 generated_at: chrono::Utc::now().to_rfc3339(),
-                total_cost_usd,
-                total_catalog_cost_usd: total_cost_usd,
-                total_billed_cost_usd,
-                total_tokens,
-                total_requests,
-                total_requests_by_key_source,
+                total_cost_usd: totals.cost_usd,
+                total_catalog_cost_usd: totals.cost_usd,
+                total_billed_cost_usd: totals.billed_cost_usd,
+                total_tokens: totals.tokens,
+                total_requests: totals.requests,
+                total_requests_by_key_source: totals.requests_by_key_source,
                 rows,
             };
             Ok(axum::Json(report).into_response())
@@ -476,6 +494,7 @@ mod tests {
                     customer: 1,
                     platform: 1,
                 },
+                in_totals: true,
             },
             SpendRow {
                 dimension: "member",
@@ -487,6 +506,7 @@ mod tests {
                 tokens: 0,
                 requests: 1,
                 requests_by_key_source: KeySourceCounts::default(),
+                in_totals: true,
             },
         ];
         let csv = render_csv(&rows);
@@ -497,5 +517,64 @@ mod tests {
         );
         assert_eq!(lines[1], "team,t1,\"Platform, Inc\",12.500000,1000,3,2.500000,1,1,1");
         assert_eq!(lines[2], "member,m1,ada@example.com,0.000000,0,1,0.000000,0,0,0");
+    }
+
+    fn surface_row(
+        id: &str,
+        in_totals: bool,
+    ) -> SpendRow {
+        SpendRow {
+            dimension: "surface",
+            id: id.to_string(),
+            label: id.to_string(),
+            cost_usd: 2.0,
+            catalog_cost_usd: 2.0,
+            billed_cost_usd: 0.5,
+            tokens: 100,
+            requests: 1,
+            requests_by_key_source: KeySourceCounts {
+                client: 0,
+                customer: 0,
+                platform: 1,
+            },
+            in_totals,
+        }
+    }
+
+    #[test]
+    fn totals_leave_out_rows_that_repeat_other_rows() {
+        let rows = vec![surface_row("member-llm", true), surface_row("ide", false)];
+        assert_eq!(
+            report_totals(&rows),
+            Totals {
+                cost_usd: 2.0,
+                billed_cost_usd: 0.5,
+                tokens: 100,
+                requests: 1,
+                requests_by_key_source: KeySourceCounts {
+                    client: 0,
+                    customer: 0,
+                    platform: 1,
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn totals_add_every_counted_row() {
+        let rows = vec![surface_row("a", true), surface_row("b", true)];
+        let totals = report_totals(&rows);
+        assert_eq!((totals.cost_usd, totals.tokens, totals.requests), (4.0, 200, 2));
+        assert_eq!(report_totals(&[]), Totals::default());
+    }
+
+    #[test]
+    fn an_ide_surface_row_is_still_listed_and_serialized_without_the_flag() {
+        let json = serde_json::to_value(surface_row("ide", false)).unwrap();
+        assert_eq!(json["id"], "ide");
+        assert!(
+            json.get("in_totals")
+                .is_none()
+        );
     }
 }

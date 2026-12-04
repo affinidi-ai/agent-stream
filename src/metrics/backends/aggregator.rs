@@ -27,7 +27,10 @@ impl MetricsAggregator {
         let mut response_latency_count = 0usize;
         let mut unique_identities = std::collections::HashSet::new();
 
-        for conn in connections {
+        for conn in connections
+            .iter()
+            .filter(|conn| !conn.front_door)
+        {
             // Count by direction
             if conn.direction == ConnectionDirection::Request {
                 match conn.status {

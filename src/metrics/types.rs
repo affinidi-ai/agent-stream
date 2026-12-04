@@ -197,6 +197,11 @@ pub struct ConnectionMetric {
     /// upstream call would have consumed). `None` for non-cache metrics.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_saved_tokens: Option<u64>,
+    /// An IDE Surface's copy of a call it dispatched to a member LLM Surface.
+    /// It counts in the IDE Surface's own figures only: the member's record
+    /// counts the call in appliance-wide totals and exports.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub front_door: bool,
 }
 
 /// Hierarchical connection data point for storage efficiency
@@ -270,6 +275,9 @@ pub struct ConnectionDataPoint {
     /// See `ConnectionMetric::cache_saved_tokens`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_saved_tokens: Option<u64>,
+    /// See `ConnectionMetric::front_door`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub front_door: bool,
 }
 
 /// Rule validation data point

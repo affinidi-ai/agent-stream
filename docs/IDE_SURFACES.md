@@ -235,10 +235,13 @@ mirrored too. So the IDE Surface's own Monitoring and Logs show its traffic, and
 the cost recorded on it equals the member's cost for the same execution.
 
 The mirror feeds only the IDE Surface's own series (`surface:{ide}`, its stages,
-`ops:surface:{ide}` and `rejection:surface:{ide}:*`). The member's record is the one
-that counts the call in the appliance-wide series (`surfaces:all`, `ops:all`,
-`rejection:all:*`), the Prometheus connection counters, and the caller's Member and
-Team series, so each dispatched call is counted there, and in the spend report, once.
+`ops:surface:{ide}` and `rejection:surface:{ide}:*`), and its connection record is
+tagged `front_door`. The member's record is the one that counts the call in the
+appliance-wide series (`surfaces:all`, `ops:all`, `rejection:all:*`), the Dashboard's
+appliance-wide totals and charts, the Prometheus, OpenTelemetry and CloudWatch
+exports, and the caller's Member and Team series, so each dispatched call is counted
+there once. The spend report lists the IDE Surface's row but leaves it out of its
+totals.
 
 ## Anthropic pass-through
 

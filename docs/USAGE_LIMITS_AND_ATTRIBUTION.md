@@ -379,7 +379,10 @@ window in one batched read, drops entities with no activity, and sorts by spend.
 ```
 
 `cost_usd` (alias `catalog_cost_usd`) is catalog cost; `billed_cost_usd` is the part
-billed to the account. `requests_by_key_source` counts requests by the key their main
+billed to the account. An IDE Surface's row repeats the calls its member LLM Surfaces
+served, so it is listed but left out of the totals. With `scope=all`, the totals add
+every dimension, so a call counts once for its Team, once for its Member and once for
+its Surface. `requests_by_key_source` counts requests by the key their main
 call sent; requests recorded before key sources were counted carry none, so it can
 sum to less than `requests`.
 

@@ -77,6 +77,7 @@ pub fn build_hierarchical_metrics(
             cache_hit: conn.cache_hit,
             cache_saved_cost: conn.cache_saved_cost,
             cache_saved_tokens: conn.cache_saved_tokens,
+            front_door: conn.front_door,
         });
     }
 
@@ -160,6 +161,7 @@ pub fn flatten_hierarchical_metrics(data: &MetricsData) -> (Vec<ConnectionMetric
                                 cache_hit: dp.cache_hit,
                                 cache_saved_cost: dp.cache_saved_cost,
                                 cache_saved_tokens: dp.cache_saved_tokens,
+                                front_door: dp.front_door,
                             });
                         }
                     }

@@ -4840,34 +4840,33 @@ async fn mirror_front_door_execution(
     let total_tokens = metrics.total_tokens;
     let (input_tokens, output_tokens) = (metrics.input_tokens, metrics.output_tokens);
     let (cache_write_tokens, cache_read_tokens) = (metrics.cache_write_tokens, metrics.cached_tokens);
-    global_metrics
-        .record_front_door_execution(
-            ide_id.clone(),
-            Some(ide_name),
-            metrics.provider.clone(),
-            metrics.model.clone(),
-            crate::metrics::ConnectionStatus::Success,
-            metrics.latency_ms,
-            pipe_gateway_processing_ms,
-            pipe_target_processing_ms,
-            metrics.input_tokens,
-            metrics.output_tokens,
-            metrics.cost,
-            Some(metrics.trace_id.clone()),
-            metrics.correlation_id.clone(),
-            metrics.agent_identity.clone(),
-            metrics.request_bytes,
-            metrics.response_bytes,
-            metrics.retry_count,
-            Some(crate::metrics::PipeStageUsage {
-                llm: metrics.llm_usage.into(),
-                judge: metrics.judge_usage.into(),
-                jury: metrics.jury_usage.into(),
-                decider: metrics.decider_usage.into(),
-                key_source: metrics.key_source,
-            }),
-        )
-        .await;
+    global_metrics.record_pipe_execution_reaching(
+        crate::metrics::store::Reach::FrontDoor,
+        ide_id.clone(),
+        Some(ide_name),
+        metrics.provider.clone(),
+        metrics.model.clone(),
+        crate::metrics::ConnectionStatus::Success,
+        metrics.latency_ms,
+        pipe_gateway_processing_ms,
+        pipe_target_processing_ms,
+        metrics.input_tokens,
+        metrics.output_tokens,
+        metrics.cost,
+        Some(metrics.trace_id.clone()),
+        metrics.correlation_id.clone(),
+        metrics.agent_identity.clone(),
+        metrics.request_bytes,
+        metrics.response_bytes,
+        metrics.retry_count,
+        Some(crate::metrics::PipeStageUsage {
+            llm: metrics.llm_usage.into(),
+            judge: metrics.judge_usage.into(),
+            jury: metrics.jury_usage.into(),
+            decider: metrics.decider_usage.into(),
+            key_source: metrics.key_source,
+        }),
+    );
 
     info!(
         "[PIPE:{}] Dispatched request completed on member surface '{}' — {} tokens (input {}, output {}, cache write {}, cache read {}), ${:.6}",
@@ -5816,26 +5815,25 @@ async fn stream_chat_completion(
                     )
                     .await;
 
-                    global_metrics
-                        .record_front_door_stream_completion(
-                            ide_id.clone(),
-                            Some(ide_name.clone()),
-                            provider.clone(),
-                            model.clone(),
-                            status,
-                            latency_ms,
-                            input_tokens,
-                            output_tokens,
-                            cost,
-                            request_bytes,
-                            response_bytes,
-                            Some(stream_stage_usage.clone()),
-                            flushed_request_bytes,
-                            flushed_response_bytes,
-                            flushed_input_tokens,
-                            flushed_output_tokens,
-                        )
-                        .await;
+                    global_metrics.record_stream_completion_reaching(
+                        crate::metrics::store::Reach::FrontDoor,
+                        ide_id.clone(),
+                        Some(ide_name.clone()),
+                        provider.clone(),
+                        model.clone(),
+                        status,
+                        latency_ms,
+                        input_tokens,
+                        output_tokens,
+                        cost,
+                        request_bytes,
+                        response_bytes,
+                        Some(stream_stage_usage.clone()),
+                        flushed_request_bytes,
+                        flushed_response_bytes,
+                        flushed_input_tokens,
+                        flushed_output_tokens,
+                    );
 
                     info!(
                         "[PIPE:{}] Dispatched stream completed on member surface '{}' — {} tokens (input {}, output {}, cache write {} of which 1h {}, cache read {}), ${:.6}",
