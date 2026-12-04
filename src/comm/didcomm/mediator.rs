@@ -156,11 +156,10 @@ pub async fn trust_ping(
         Ok(result) => result,
     };
 
-    if let Err(e) = atm
-        .profile_remove(&alias)
-        .await
-    {
-        tracing::warn!("Failed to stop websocket for did {}: {:?}", mediator_did, e);
+    match tokio::time::timeout(timeout, atm.profile_remove(&alias)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => tracing::warn!("Failed to stop websocket for did {}: {:?}", mediator_did, e),
+        Err(_) => tracing::warn!("Timed out stopping websocket for did {}", mediator_did),
     }
 
     result

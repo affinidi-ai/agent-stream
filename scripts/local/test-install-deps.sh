@@ -73,8 +73,8 @@ case "$1 ${2-}" in
         exit "${PY_YAML:-1}"
         ;;
     "-m venv")
+        [ "${PY_VENV_EXIT:-0}" = 0 ] || exit "${PY_VENV_EXIT}"
         shift 2
-        [ "$1" != --clear ] || shift
         mkdir -p "$1/bin"
         cp "$0" "$1/bin/python3"
         ;;
@@ -251,6 +251,36 @@ run_case deps-pip-fails install-deps 0 PY_PIP=1 PY_VENV_YAML=1 PY_YAML=1
 said deps-pip-fails "Python dependencies were NOT installed; see the warning above."
 not_said deps-pip-fails "falls back to the python3 on PATH"
 not_said deps-pip-fails "✅ Dependencies installed!"
+
+own_venv() { # case, the python3 its .venv holds (stub: the stand-in; broken: one that cannot run)
+    local venv="${TEMP_DIR}/$1/repo/.venv"
+    mkdir -p "${venv}/bin" "${venv}/lib/own-package"
+    if [ "$2" = stub ]; then
+        cp "${stubs}/python3" "${venv}/bin/python3"
+    else
+        printf '#!/bin/bash\nexit 1\n' >"${venv}/bin/python3"
+        chmod +x "${venv}/bin/python3"
+    fi
+}
+
+venv_kept() { # case
+    [ -d "${TEMP_DIR}/$1/repo/.venv/lib/own-package" ] || fail "$1: the existing .venv lost its packages"
+}
+
+setup_case deps-own-venv "${all_stubs[@]}"
+own_venv deps-own-venv stub
+run_case deps-own-venv install-deps 0
+venv_kept deps-own-venv
+ran deps-own-venv "python3(venv) -m pip install --quiet PyYAML==6.0.2"
+said deps-own-venv "✅ Python dependencies installed!"
+
+setup_case deps-broken-venv "${all_stubs[@]}"
+own_venv deps-broken-venv broken
+run_case deps-broken-venv install-deps 0 PY_VENV_EXIT=1 PY_YAML=0
+venv_kept deps-broken-venv
+said deps-broken-venv ".venv has no working python3 and was left as it is, packages included."
+said deps-broken-venv "Remove it (rm -rf .venv) and re-run 'make install-python-deps' to rebuild it."
+said deps-broken-venv "'make lint-changelog' falls back to the python3 on PATH, which has PyYAML, so it still works."
 
 if [ "${failures}" -ne 0 ]; then
     echo "❌ install-deps and install-git-hooks: ${failures} check(s) failed" >&2

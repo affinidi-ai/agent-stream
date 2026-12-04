@@ -88,8 +88,8 @@ DEPS := jq pre-commit gitleaks shellcheck
 # already provides PyYAML and a clone where the venv could not be built.
 # The pin is updated by hand, and the workflows under .github/workflows install
 # the same version.
-# `override` so a command-line VENV cannot point the `--clear` rebuild below at
-# another directory.
+# `override` so a command-line VENV cannot point install-python-deps at another
+# directory. An existing venv is never cleared, since it may be a developer's own.
 override VENV := .venv
 PYTHON_DEPS := PyYAML==6.0.2
 COVERAGE_THRESHOLD ?= 37
@@ -238,7 +238,8 @@ install-python-deps: ## Install the Python packages the changelog tooling needs,
 	fi; \
 	python3 -m venv $(VENV) || true; \
 	if ! "$(VENV)/bin/python3" -c 'import sys' >/dev/null 2>&1; then \
-		python3 -m venv --clear $(VENV) || true; \
+		echo "$(YELLOW)⚠️  $(VENV) has no working python3 and was left as it is, packages included.$(NC)"; \
+		echo "$(YELLOW)   Remove it (rm -rf $(VENV)) and re-run 'make install-python-deps' to rebuild it.$(NC)"; \
 	fi; \
 	if [ -x "$(VENV)/bin/python3" ]; then "$(VENV)/bin/python3" -m pip install --quiet $(PYTHON_DEPS) || true; fi; \
 	if "$(VENV)/bin/python3" -c 'import yaml' >/dev/null 2>&1; then \

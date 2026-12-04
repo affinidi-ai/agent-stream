@@ -1148,7 +1148,7 @@ impl ConnectionPointListenerManager {
                 tokio::spawn(async move {
                     if let Some(client) = atm_rx.recv().await {
                         if !delayed_fence.is_current() {
-                            abort_unregistered_listener(&handle_clone, Some(client)).await;
+                            abort_unregistered_listener(&handle_clone, Some(client));
                             return;
                         }
                         // Before registering, verify the connection point still exists
@@ -1164,7 +1164,7 @@ impl ConnectionPointListenerManager {
                                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                                     .mark_running(&cp_id_clone, lease);
                                 if !marked_running {
-                                    abort_unregistered_listener(&handle_clone, Some(client)).await;
+                                    abort_unregistered_listener(&handle_clone, Some(client));
                                     return;
                                 }
                                 // Connection point still exists, register the listener
@@ -1201,8 +1201,7 @@ impl ConnectionPointListenerManager {
                                         None
                                     };
                                     drop(listeners);
-                                    abort_unregistered_listener(&handle_clone, stale.map(|listener| listener.client))
-                                        .await;
+                                    abort_unregistered_listener(&handle_clone, stale.map(|listener| listener.client));
                                     return;
                                 }
                                 {
@@ -1226,7 +1225,7 @@ impl ConnectionPointListenerManager {
                                     "Connection point '{}' was deleted while establishing connection, not registering listener",
                                     cp_id_clone
                                 );
-                                abort_unregistered_listener(&handle_clone, Some(client)).await;
+                                abort_unregistered_listener(&handle_clone, Some(client));
                                 delayed_fence
                                     .lifecycle
                                     .lock()
@@ -1238,7 +1237,7 @@ impl ConnectionPointListenerManager {
                                     "Failed to verify connection point '{}' exists: {}, not registering listener",
                                     cp_id_clone, e
                                 );
-                                abort_unregistered_listener(&handle_clone, Some(client)).await;
+                                abort_unregistered_listener(&handle_clone, Some(client));
                                 delayed_fence
                                     .lifecycle
                                     .lock()
@@ -1265,7 +1264,7 @@ impl ConnectionPointListenerManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .mark_running(&cp_id, lease);
         if !marked_running {
-            abort_unregistered_listener(&abort_handle, Some(client)).await;
+            abort_unregistered_listener(&abort_handle, Some(client));
             return Err("Listener generation became stale before registration".to_string());
         }
 
@@ -1298,7 +1297,7 @@ impl ConnectionPointListenerManager {
                 None
             };
             drop(listeners);
-            abort_unregistered_listener(&abort_handle, stale.map(|listener| listener.client)).await;
+            abort_unregistered_listener(&abort_handle, stale.map(|listener| listener.client));
             return Err("Listener generation became stale during registration".to_string());
         }
         {
@@ -2130,19 +2129,15 @@ async fn create_atm_instance(
         .await
 }
 
-/// Abort a listener task that will not be registered and shut down the client
-/// it handed over, which no listener owns.
-async fn abort_unregistered_listener(
+/// Abort a listener task that will not be registered and drop the client it
+/// handed over. The task arms its shutdown guard before the hand-off, so the
+/// abort, or the task's own exit, is what shuts that client's ATM down.
+fn abort_unregistered_listener(
     task: &tokio::task::AbortHandle,
     client: Option<DIDCommClient>,
 ) {
     task.abort();
-    if let Some(client) = client {
-        client
-            .shutdown_guard()
-            .shutdown()
-            .await;
-    }
+    drop(client);
 }
 
 /// Dispatch a single non-OOB message from a spawned task and respond if needed.
