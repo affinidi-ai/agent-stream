@@ -1261,6 +1261,11 @@ pub fn ensure_priced_spend(
     Err(crate::pipes::executor::PipeError::RequestFailed(MODEL_NOT_PRICED.to_string()))
 }
 
+/// The most cache tokens one response's count is taken at. A provider that
+/// reports more misreports, and capping keeps the token sums the count feeds
+/// far from overflowing.
+const MAX_REPORTED_CACHE_TOKENS: u64 = u32::MAX as u64;
+
 /// Prompt-cache tokens a provider bills beside the input it reports:
 /// Anthropic's `cache_creation_input_tokens` (written to the cache) and
 /// `cache_read_input_tokens` (read from it), both excluded from its
@@ -1284,6 +1289,7 @@ impl CacheTokens {
                 .pointer(pointer)
                 .and_then(serde_json::Value::as_u64)
                 .unwrap_or(0)
+                .min(MAX_REPORTED_CACHE_TOKENS)
         };
         let write = count("/cache_creation_input_tokens");
         Self {
@@ -1750,6 +1756,13 @@ mod pricing_tests {
             read: 1,
         };
         assert_eq!(huge.counted_input(1), u64::MAX, "saturates rather than wrapping");
+        let misreported = CacheTokens::of_response(&json!({ "usage": {
+            "input_tokens": 2,
+            "cache_creation_input_tokens": u64::MAX,
+            "cache_read_input_tokens": u64::MAX
+        }}));
+        assert_eq!((misreported.write, misreported.read), (MAX_REPORTED_CACHE_TOKENS, MAX_REPORTED_CACHE_TOKENS));
+        assert_eq!(misreported.counted_input(2), 2 + 2 * MAX_REPORTED_CACHE_TOKENS);
     }
 
     #[test]

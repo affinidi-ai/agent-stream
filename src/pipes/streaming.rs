@@ -519,6 +519,20 @@ impl StreamOutcome {
         )
     }
 
+    /// The input tokens a stream counts, its prompt-cache tokens included (see
+    /// [`crate::pipes::types::llm::CacheTokens::counted_input`]), given the
+    /// input it is billed at (see [`Self::billed_tokens`]). An estimate
+    /// already covers the whole prompt, cached part included, so it is
+    /// compared with the reported input and cache rather than added to them.
+    pub fn counted_input(
+        &self,
+        billed_input: u64,
+    ) -> u64 {
+        self.cache
+            .counted_input(self.input_tokens)
+            .max(billed_input)
+    }
+
     /// A buffered Anthropic Messages answer read as a finished stream: its
     /// `usage` with the prompt-cache counts (reported when it carries
     /// `output_tokens`), whole when it names a `stop_reason`, and the text of
@@ -2827,6 +2841,36 @@ mod tests {
         let reported =
             proxied(&[json!({ "choices": [], "usage": { "prompt_tokens": 7, "completion_tokens": 2 } })], 64).await;
         assert_eq!(reported.billed_tokens(KeySource::Platform, &plain), (7, 2, false));
+    }
+
+    #[tokio::test]
+    async fn a_streams_counted_input_adds_its_cache_once_even_when_estimated() {
+        use crate::pipes::key_source::KeySource;
+        let estimate = |input_tokens| StreamEstimate {
+            input_tokens,
+            ..Default::default()
+        };
+        let whole = proxied(&anthropic_events("Hi"), 64).await;
+        let (billed, _, estimated) = whole.billed_tokens(KeySource::Platform, &estimate(100));
+        assert!(!estimated);
+        assert_eq!(whole.counted_input(billed), 1_430, "30 uncached, 1,000 written and 400 read");
+
+        let mut events = anthropic_events("Hi");
+        events.truncate(3);
+        let cut = proxied(&events, 64).await;
+        for (whole_prompt, counted) in [(100, 1_430), (2_000, 2_000)] {
+            let (billed, _, estimated) = cut.billed_tokens(KeySource::Platform, &estimate(whole_prompt));
+            assert!(estimated);
+            assert_eq!(
+                cut.counted_input(billed),
+                counted,
+                "an estimate of {whole_prompt} already holds the cached prompt"
+            );
+        }
+
+        let openai =
+            proxied(&[json!({ "choices": [], "usage": { "prompt_tokens": 7, "completion_tokens": 2 } })], 64).await;
+        assert_eq!(openai.counted_input(7), 7);
     }
 
     #[test]

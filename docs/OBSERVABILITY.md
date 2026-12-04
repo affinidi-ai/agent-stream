@@ -447,8 +447,8 @@ without parsing the body ([`src/pipes/handlers/http_handlers.rs`](../src/pipes/h
 | --- | --- |
 | `x-agent-stream-trace-id` | The request's trace id, 32 lowercase hexadecimal digits, also on a cache hit |
 | `x-agent-stream-provider`, `x-agent-stream-model` | The resolved provider and model |
-| `x-agent-stream-input-tokens`, `-output-tokens`, `-total-tokens` | Token usage (the saved tokens on a cache hit); input includes provider prompt-cache reads and writes |
-| `x-agent-stream-cached-tokens`, `-cache-write-tokens`, `-reasoning-tokens` | Provider-side cache reads and writes, reasoning tokens |
+| `x-agent-stream-input-tokens`, `-output-tokens`, `-total-tokens` | Token usage (on a response-cache hit, the tokens saved); input counts prompt-cache reads and writes |
+| `x-agent-stream-cached-tokens`, `-cache-write-tokens`, `-reasoning-tokens` | Prompt-cache reads and writes, both already counted in `-input-tokens`; reasoning tokens |
 | `x-agent-stream-cost-usd` | Cost at the catalog price, whoever's key served it |
 | `x-agent-stream-billed-cost-usd` | The part of that cost billed to the account (`0` on a cache hit) |
 | `x-agent-stream-key-source` | `client`, `customer` or `platform`: the key the main call sent. Absent on a cache hit |

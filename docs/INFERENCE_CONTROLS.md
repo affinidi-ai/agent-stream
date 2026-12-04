@@ -186,13 +186,17 @@ as `ExecutionMetrics.cached_tokens` and `cache_write_tokens`, returned on
 `cache_read_input_tokens` and `cache_creation_input_tokens` in a converted Anthropic
 response.
 
-Every input token count Agent Stream records includes a call's cached prompt tokens, on
-every provider. OpenAI's `prompt_tokens` already include its cached tokens. Anthropic
-reports cache writes and reads apart from `input_tokens`, so they are added to the call's
-input count (`CacheTokens::counted_input`). The counts feed usage telemetry, Member and
-Team token caps, Surface usage limits, Governance Records, `pipe.executed` and
-`x-agent-stream-input-tokens`. The `usage` a client receives is the provider's own,
-unchanged.
+The input tokens Agent Stream records for a Surface's model call, and for each Comparer
+candidate, include its cached prompt tokens, on every provider. OpenAI's `prompt_tokens`
+already include its cached tokens. Anthropic reports cache writes and reads apart from
+`input_tokens`, so they are added to the call's input count (`CacheTokens::counted_input`);
+a streamed call whose usage is estimated takes the larger of the estimate, which already
+covers the whole prompt, and the reported input with its cache. The counts feed usage
+telemetry, Member and Team token caps and `tokens_per_minute`, Surface usage limits,
+Governance Records, `pipe.executed` and `x-agent-stream-input-tokens`. The `usage` a
+client receives is the provider's own, unchanged, including a response-cache hit's and
+a Comparer's per-candidate figures. Judge, Jury and Decider calls send no
+`cache_control`, so they carry no cache tokens.
 
 **Price.** Cache tokens are priced apart from ordinary input
 (`CacheTokens::of_response` and the cache-pricing helpers in

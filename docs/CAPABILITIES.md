@@ -249,7 +249,7 @@ works in any dialect against any provider.
 | --- | --- |
 | Reasoning | OpenAI `reasoning_effort`, the `reasoning` object, or Anthropic `thinking` are accepted and translated to each provider's form. A per-Surface **Max reasoning tokens** setting caps the budget, and reasoning tokens are reported. |
 | Structured outputs | `response_format` with `json_schema` works on any Surface: natively where the provider supports it, otherwise by instruction and JSON mode. The answer is validated against the schema and the result reported. |
-| Prompt caching | A caller's `cache_control` breakpoints reach an Anthropic upstream, and cache read and write tokens are reported and priced. |
+| Prompt caching | A caller's `cache_control` breakpoints reach an Anthropic upstream, and cache read and write tokens are reported, priced, and counted in input tokens. |
 | Web Search, Web Fetch | **Server tools** the appliance runs on the model's behalf during the request: search through Tavily, Brave, or Google, and page fetch, bounded by the Surface's policy, a domain allow and deny list, and an SSRF guard. Off by default. Each call is recorded and metered. |
 
 The requested reasoning effort, models, providers, and document types are available to

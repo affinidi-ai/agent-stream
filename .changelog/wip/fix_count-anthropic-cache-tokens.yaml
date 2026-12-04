@@ -1,20 +1,24 @@
 branch: fix/count-anthropic-cache-tokens
 changes:
   added: []
-  changed:
-    - timestamp: '2026-12-02T07:10:00.000Z'
-      title: Count Anthropic prompt-cache tokens in every recorded token figure
-      description: >-
-        OpenAI counts cached tokens in its prompt tokens, but Anthropic reports cache
-        writes and reads apart from its input tokens, so an Anthropic call that read or
-        wrote a large cached prompt was recorded with only its handful of uncached input
-        tokens. Its cache writes and reads now count as input in usage telemetry, Member
-        and Team token caps, Surface usage limits, Governance Records, pipe.executed and
-        the x-agent-stream-input-tokens header, so a token figure means every prompt
-        token a call processed on either provider. Prices are unchanged, and the usage a
-        client receives is the provider's own. Token caps on Members, Teams and Surfaces
-        that call Anthropic models with prompt caching are reached sooner.
+  changed: []
   fixed: []
   removed: []
   security: []
-  breaking: []
+  breaking:
+    - timestamp: '2026-12-02T07:10:00.000Z'
+      title: ⭐ Count Anthropic prompt-cache tokens toward token caps and rate limits
+      description: >-
+        An Anthropic call's cache_creation_input_tokens and cache_read_input_tokens now
+        count as input tokens, as OpenAI's cached tokens already did, so a token figure
+        means every prompt token a call processed. Member and Team monthly_token_cap,
+        Member tokens_per_minute and a Surface's usage_limits monthly_token_cap therefore
+        fill sooner on traffic that uses prompt caching, such as Claude Code through an
+        IDE Surface, and can refuse calls they admitted before. The
+        x-agent-stream-input-tokens and -total-tokens headers, pipe.executed INPUT_TOKENS
+        and TOTAL_TOKENS, Governance Record input tokens, the usage series and the spend
+        report's tokens rise the same way. Before upgrading, raise those caps on Members,
+        Teams and Surfaces that serve cached Anthropic traffic. Usage recorded earlier
+        keeps its lower figures, so the month of the upgrade mixes both. Prices and the
+        usage a client receives are unchanged. A streamed Sandbox call now also counts
+        toward its Surface's usage limits and cost budget, as a buffered one did.

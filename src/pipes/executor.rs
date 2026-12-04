@@ -7072,7 +7072,6 @@ impl PipeExecutor {
                         cache,
                     )
                     .await;
-            let input_tokens = cache.counted_input(input_tokens);
             let content = body
                 .pointer("/choices/0/message/content")
                 .and_then(|v| v.as_str())
@@ -7083,6 +7082,7 @@ impl PipeExecutor {
                 model: model_ran,
                 content,
                 input_tokens,
+                cache,
                 output_tokens,
                 cost,
                 key_source,
@@ -7101,6 +7101,7 @@ impl PipeExecutor {
                 model: call.model,
                 content: call.content,
                 input_tokens: call.input_tokens,
+                cache: call.cache,
                 output_tokens: call.output_tokens,
                 cost: call.cost,
                 key_source: Some(call.key_source),
@@ -7120,6 +7121,7 @@ impl PipeExecutor {
                     model,
                     content: String::new(),
                     input_tokens: 0,
+                    cache: crate::pipes::types::llm::CacheTokens::default(),
                     output_tokens: 0,
                     cost: 0.0,
                     key_source: None,
@@ -7619,7 +7621,11 @@ struct CandidateOutcome {
     model: String,
     /// Assistant completion text (empty on failure).
     content: String,
+    /// The input the provider reported, as the response shows it.
     input_tokens: u64,
+    /// The provider's prompt-cache tokens, which the candidate's usage adds to
+    /// `input_tokens` (see [`crate::pipes::types::llm::CacheTokens::counted_input`]).
+    cache: crate::pipes::types::llm::CacheTokens,
     output_tokens: u64,
     cost: f64,
     /// The source of the key the candidate call sent; `None` when it failed.
@@ -7638,7 +7644,14 @@ impl CandidateOutcome {
     /// failed.
     fn usage(&self) -> StageUsage {
         match self.key_source {
-            Some(source) => StageUsage::call(self.input_tokens, self.output_tokens, self.cost, self.latency_ms, source),
+            Some(source) => StageUsage::call(
+                self.cache
+                    .counted_input(self.input_tokens),
+                self.output_tokens,
+                self.cost,
+                self.latency_ms,
+                source,
+            ),
             None => StageUsage::default(),
         }
     }
@@ -7651,6 +7664,7 @@ struct CandidateCall {
     model: String,
     content: String,
     input_tokens: u64,
+    cache: crate::pipes::types::llm::CacheTokens,
     output_tokens: u64,
     cost: f64,
     key_source: KeySource,
@@ -8315,6 +8329,7 @@ mod tests {
             model: "gpt-4o".to_string(),
             content: content.to_string(),
             input_tokens,
+            cache: crate::pipes::types::llm::CacheTokens::default(),
             output_tokens,
             cost: 0.01,
             key_source: error
@@ -8326,6 +8341,26 @@ mod tests {
             error: error.map(|e| e.to_string()),
             refusal: None,
         }
+    }
+
+    #[test]
+    fn a_candidates_usage_counts_its_cache_while_the_collect_body_keeps_the_providers_input() {
+        let mut anthropic = mirror_outcome("a", "Alpha", "answer A", 2, 5, None);
+        anthropic.cache = crate::pipes::types::llm::CacheTokens {
+            write: 100,
+            write_1h: 0,
+            read: 40,
+        };
+        assert_eq!(anthropic.usage().input_tokens, 142);
+        let body = build_mirror_collect_body(std::slice::from_ref(&anthropic));
+        assert_eq!(body["usage"]["prompt_tokens"], 2);
+        assert_eq!(body["x_mirror"]["candidates"][0]["input_tokens"], 2);
+        assert_eq!(
+            mirror_outcome("b", "Beta", "", 0, 0, Some("failed"))
+                .usage()
+                .input_tokens,
+            0
+        );
     }
 
     #[test]

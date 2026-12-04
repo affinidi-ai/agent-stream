@@ -1156,6 +1156,7 @@ async fn execute_pipe_stream_in_context(
     let enable_metrics = pipe_config.enable_metrics;
     let pipe_id_owned = pipe_id.clone();
     let pipe_name_owned = pipe_config.name.clone();
+    let budget_pipe = pipe_config.clone();
     let provider = upstream.provider.clone();
     let model = upstream.model.clone();
     let pricing = upstream.pricing;
@@ -1233,11 +1234,12 @@ async fn execute_pipe_stream_in_context(
         };
         // The tokens the upstream reported, or, on a key that bills, an
         // estimate when it reported none (recorded as estimated below).
-        let (input_tokens, output_tokens, usage_estimated) = outcome.billed_tokens(stream_key_source, &stream_estimate);
+        let (billed_input_tokens, output_tokens, usage_estimated) =
+            outcome.billed_tokens(stream_key_source, &stream_estimate);
         if usage_estimated {
             warn!(
                 pipe = ?pipe_id_owned,
-                input_tokens,
+                input_tokens = billed_input_tokens,
                 output_tokens,
                 "platform-key stream ended without usage: billed an estimate"
             );
@@ -1248,7 +1250,7 @@ async fn execute_pipe_stream_in_context(
             own_price_honoured,
             &provider,
             &model,
-            input_tokens,
+            billed_input_tokens,
             output_tokens,
         ) + crate::pipes::streaming::cache_cost_for_tokens(
             pricing.as_ref(),
@@ -1257,9 +1259,7 @@ async fn execute_pipe_stream_in_context(
             &model,
             outcome.cache,
         );
-        let input_tokens = outcome
-            .cache
-            .counted_input(input_tokens);
+        let input_tokens = outcome.counted_input(billed_input_tokens);
         let llm_tokens = input_tokens + output_tokens;
         // Grand total folds in the request-side Judge + Route decider spend so a
         // Judge/decider surface bills them like the buffered path (parity with
@@ -1363,10 +1363,12 @@ async fn execute_pipe_stream_in_context(
             });
         }
 
-        if !enable_metrics {
-            return;
-        }
         tokio::spawn(async move {
+            crate::pipes::budget_tracker::record_surface_llm_usage(&pipe_id_owned, llm_cost, llm_tokens).await;
+            crate::pipes::budget_tracker::record_surface_budget_cost(&budget_pipe, llm_cost).await;
+            if !enable_metrics {
+                return;
+            }
             let sandbox_teams = [crate::teams::types::SANDBOX_TEAM_ID.to_string()];
             crate::telemetry::record_pipe_execution(
                 &pipe_id_owned,

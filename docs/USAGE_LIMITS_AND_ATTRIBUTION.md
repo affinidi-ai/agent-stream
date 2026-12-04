@@ -195,8 +195,9 @@ naming the project from a client.
 
 Member and Team budgets count **billed cost** only, recorded after each request
 against the Member's budget period and each Team's calendar month
-([`src/teams/usage_tracker.rs`](../src/teams/usage_tracker.rs)). Token caps count
-every token on any key, including Anthropic prompt-cache writes and reads
+([`src/teams/usage_tracker.rs`](../src/teams/usage_tracker.rs)). Token caps and Member
+`tokens_per_minute` count every token on any key, including Anthropic prompt-cache
+writes and reads
 ([INFERENCE_CONTROLS.md](INFERENCE_CONTROLS.md#provider-prompt-caching)).
 
 The dashboard's budget bars (the Teams and Members lists, and the Caps & Limits tabs)
@@ -275,7 +276,8 @@ Moving the anchor later starts a fresh period at once.
 Usage is kept per Surface and scope key (`cumulative`, `stage:llm`, `stage:judge`,
 `stage:jury`, `stage:decider`, `stage:juror:{index}`) in UTC calendar-month buckets
 ([`src/pipes/budget_tracker.rs`](../src/pipes/budget_tracker.rs)). It counts catalog
-cost, whoever's key served the call. Before a request runs, the front door checks the
+cost and every token, prompt-cache writes and reads included, whoever's key served the
+call, from live and Sandbox calls alike. Before a request runs, the front door checks the
 limits for every stage the Surface can execute (the LLM stage, an enabled Judge and
 Decider, and each enabled Juror). When any has reached its cap, the request is
 refused with `429` (`rate_limit_error`, `rate_limit_exceeded`) and recorded as a
@@ -540,6 +542,12 @@ is set again at the next start, which can only move it later: it marks more of t
 history, never less. The dashboard marks a usage window that starts before it, and so
 does the spend report. Enforced budgets read the usage tracker, which never counted
 these calls twice.
+
+Those versions also left an Anthropic call's prompt-cache writes and reads out of its
+input tokens, so their token figures (usage series, spend report, activity log,
+Governance Records) are lower than a later version records for the same traffic, and a
+Member's, Team's or Surface's token count for the month of the upgrade mixes both. Cost
+is unaffected.
 
 ## Related
 

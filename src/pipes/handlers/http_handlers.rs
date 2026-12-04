@@ -5571,11 +5571,12 @@ async fn stream_chat_completion(
         // path splits).
         // The tokens the upstream reported, or, on a key that bills, an
         // estimate when it reported none (recorded as estimated below).
-        let (input_tokens, output_tokens, usage_estimated) = outcome.billed_tokens(stream_key_source, &stream_estimate);
+        let (billed_input_tokens, output_tokens, usage_estimated) =
+            outcome.billed_tokens(stream_key_source, &stream_estimate);
         if usage_estimated {
             warn!(
                 pipe = ?pipe_id_owned,
-                input_tokens,
+                input_tokens = billed_input_tokens,
                 output_tokens,
                 "platform-key stream ended without usage: billed an estimate"
             );
@@ -5586,7 +5587,7 @@ async fn stream_chat_completion(
             own_price_honoured,
             &provider,
             &model,
-            input_tokens,
+            billed_input_tokens,
             output_tokens,
         ) + crate::pipes::streaming::cache_cost_for_tokens(
             pricing.as_ref(),
@@ -5596,7 +5597,7 @@ async fn stream_chat_completion(
             outcome.cache,
         );
         let stream_cache = outcome.cache;
-        let input_tokens = stream_cache.counted_input(input_tokens);
+        let input_tokens = outcome.counted_input(billed_input_tokens);
         let cost = stream_llm_cost + judge_cost + decider_cost;
         let total_tokens = input_tokens + output_tokens + judge_tokens + decider_tokens;
         let latency_ms = start.elapsed().as_millis() as u64;
@@ -5787,9 +5788,9 @@ async fn stream_chat_completion(
                     "finish_reason": "stop",
                 }],
                 "usage": {
-                    "prompt_tokens": input_tokens,
+                    "prompt_tokens": billed_input_tokens,
                     "completion_tokens": output_tokens,
-                    "total_tokens": input_tokens + output_tokens,
+                    "total_tokens": billed_input_tokens + output_tokens,
                 },
             });
             cache.put_with_provenance(
