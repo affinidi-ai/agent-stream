@@ -366,7 +366,10 @@ kind and a greyed **Text → base** option). `routing_rules` stays a base form f
 with variant-catalogue sync; the node carries only the enable flag and saves via
 `routerEnabledFromCanvas`. Variants never override `routing_rules`, so a Variant canvas
 saved without the Router gets the base canvas's Router node on load
-(`snapshotFromWireVariant`). Per-Variant modality and realtime settings round-trip through
+(`snapshotFromWireVariant`), including a canvas with no `nodes` array. The enable flag is
+shared: switching Variants or saving copies the active canvas's Router flag to every
+snapshot, base included (`withRouterEnabledFrom`), since save reads it from the base
+canvas. Per-Variant modality and realtime settings round-trip through
 the Variant canvas snapshot and `buildPipeVariantOverrides`
 (`src/components/builder/pipe-variants/pipeVariantMapping.ts`).
 
