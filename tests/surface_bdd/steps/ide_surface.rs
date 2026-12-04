@@ -744,7 +744,7 @@ async fn member_is_identified_by_their_sign_in(
     member_name: String,
     email: String,
 ) {
-    create_member(world, &member_name, "X-Caller-Email", &email, None, None, None).await;
+    create_member(world, &member_name, "X-Caller-Email", &email, MemberLimits::default()).await;
 }
 
 #[given(expr = "LLM Surface {string} counts usage against the member each caller's key names")]
