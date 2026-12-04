@@ -88,6 +88,16 @@ impl ResolvedReasoning {
         "medium".to_string()
     }
 
+    /// The token budget a policy sees: the explicit budget, else the budget the
+    /// effort implies. `xhigh` and `max` have no budget of their own, so they
+    /// report the `high` budget as a floor rather than the `medium` one.
+    pub fn policy_budget(&self) -> u64 {
+        match (self.max_tokens, self.effort.as_deref()) {
+            (None, Some("xhigh" | "max")) => BUDGET_HIGH,
+            _ => self.budget(None),
+        }
+    }
+
     /// The thinking-token budget to send. Resolved from an explicit budget, else
     /// derived from effort. When `ceiling` is given the budget is clamped
     /// strictly below it (Anthropic requires `budget_tokens < max_tokens`).
@@ -165,6 +175,13 @@ pub fn reasoning_from_anthropic_thinking(thinking: &Value) -> Option<Value> {
         return Some(Value::Object(out));
     }
     out.insert("enabled".to_string(), Value::Bool(true));
+    if obj
+        .get("display")
+        .and_then(|d| d.as_str())
+        == Some("omitted")
+    {
+        out.insert("exclude".to_string(), Value::Bool(true));
+    }
     if let Some(budget) = obj
         .get("budget_tokens")
         .and_then(|v| v.as_u64())
@@ -202,7 +219,8 @@ pub fn reasoning_from_responses(reasoning: &Value) -> Option<Value> {
 ///
 /// Chat Completions accepts only the `reasoning_effort` scalar, and only on
 /// reasoning-capable models. Translate the canonical `reasoning` object into the
-/// scalar (never overwriting an explicit one), then remove the object. On a
+/// scalar (never overwriting an explicit one), then remove the object. OpenAI's
+/// highest effort is `xhigh`, so Anthropic's `max` is sent as `xhigh`. On a
 /// non-reasoning model, strip reasoning entirely so the upstream does not 400.
 pub fn shape_openai_body(
     body: &mut Value,
@@ -224,8 +242,12 @@ pub fn shape_openai_body(
         obj.remove("reasoning_effort");
         return;
     }
-    obj.entry("reasoning_effort".to_string())
+    let scalar = obj
+        .entry("reasoning_effort".to_string())
         .or_insert_with(|| Value::String(resolved.effort_or_default()));
+    if scalar.as_str() == Some("max") {
+        *scalar = Value::String("xhigh".to_string());
+    }
 }
 
 /// How a Claude model takes extended thinking on the Anthropic Messages wire.
@@ -462,21 +484,20 @@ pub fn apply_cap(
             capped_effort.to_string()
         }
     };
+    let derived_effort = resolved.effort_or_default();
     let efforts_admitted = ["/reasoning/effort", "/reasoning_effort", "/output_config/effort"]
         .into_iter()
         .filter_map(|pointer| {
             body.pointer(pointer)
                 .and_then(Value::as_str)
         })
+        .chain(std::iter::once(derived_effort.as_str()))
         .all(admits);
     if requested <= cap && efforts_admitted {
         return;
     }
 
-    let effort = match &resolved.effort {
-        Some(effort) => lowered(effort),
-        None => capped_effort.to_string(),
-    };
+    let effort = lowered(&derived_effort);
     let budget = requested.min(cap);
 
     let Some(obj) = body.as_object_mut() else {
@@ -1037,6 +1058,54 @@ mod tests {
         apply_cap(&mut body, 4096);
         shape_anthropic_body(&mut body);
         assert_eq!(body["output_config"]["effort"], json!("medium"));
+    }
+
+    #[test]
+    fn apply_cap_bounds_the_effort_derived_from_an_in_cap_budget() {
+        let mut body = json!({ "reasoning": { "max_tokens": 12000 }, "messages": [] });
+        apply_cap(&mut body, 12000);
+        assert_eq!(body["reasoning"]["effort"], json!("medium"));
+        assert_eq!(body["reasoning"]["max_tokens"], json!(12000));
+    }
+
+    #[test]
+    fn apply_cap_keeps_a_budget_whose_effort_fits() {
+        let mut body = json!({ "reasoning": { "max_tokens": 1000 }, "messages": [] });
+        apply_cap(&mut body, 12000);
+        assert_eq!(body, json!({ "reasoning": { "max_tokens": 1000 }, "messages": [] }));
+    }
+
+    #[test]
+    fn policy_budget_reports_at_least_the_high_budget_for_xhigh_and_max() {
+        let budget = |reasoning: Value| {
+            resolve(&json!({ "reasoning": reasoning }))
+                .unwrap()
+                .policy_budget()
+        };
+        assert_eq!(budget(json!({ "effort": "xhigh" })), 16384);
+        assert_eq!(budget(json!({ "effort": "max" })), 16384);
+        assert_eq!(budget(json!({ "effort": "xhigh", "max_tokens": 2000 })), 2000);
+        assert_eq!(budget(json!({ "effort": "medium" })), 4096);
+        assert_eq!(budget(json!({ "enabled": true })), 4096);
+    }
+
+    #[test]
+    fn anthropic_thinking_display_omitted_becomes_exclude() {
+        let omitted = reasoning_from_anthropic_thinking(&json!({ "type": "adaptive", "display": "omitted" })).unwrap();
+        assert_eq!(omitted, json!({ "enabled": true, "exclude": true }));
+        let summarized =
+            reasoning_from_anthropic_thinking(&json!({ "type": "adaptive", "display": "summarized" })).unwrap();
+        assert_eq!(summarized, json!({ "enabled": true }));
+    }
+
+    #[test]
+    fn shape_openai_sends_max_as_xhigh() {
+        let mut from_object = json!({ "reasoning": { "effort": "max" }, "messages": [] });
+        shape_openai_body(&mut from_object, true);
+        assert_eq!(from_object["reasoning_effort"], json!("xhigh"));
+        let mut explicit = json!({ "reasoning_effort": "max", "messages": [] });
+        shape_openai_body(&mut explicit, true);
+        assert_eq!(explicit["reasoning_effort"], json!("xhigh"));
     }
 
     #[test]

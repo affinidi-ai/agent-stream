@@ -318,8 +318,9 @@ pub struct ResourceContext {
     /// caller. `None` when reasoning was not requested (or was disabled).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
-    /// Requested reasoning token budget (explicit, or derived from the effort),
-    /// after any surface governor cap. `None` when reasoning was not requested.
+    /// Requested reasoning token budget (explicit, or derived from the effort;
+    /// `xhigh` and `max` report the `high` budget as a floor), after any surface
+    /// governor cap. `None` when reasoning was not requested.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_max_tokens: Option<u64>,
     /// Per-request routing preference: the models the caller asked to route

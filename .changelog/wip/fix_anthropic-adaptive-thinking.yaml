@@ -29,7 +29,9 @@ changes:
         effort budgets lowers to the effort below it without raising the budget the
         original effort implied. A budget runs at its nearest effort, Claude on Bedrock
         picks the thinking shape from the Surface's configured model rather than the
-        caller's, and Sonnet before 5 and Haiku before 5.5 keep budget thinking.
+        caller's, and Sonnet before 5 and Haiku before 5.5 keep budget thinking. Anthropic's
+        display omitted is kept, max is sent to OpenAI as xhigh, and policy sees xhigh and max
+        as at least the high budget.
   removed: []
   security: []
   breaking: []

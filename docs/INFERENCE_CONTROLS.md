@@ -22,7 +22,7 @@ Rego rule can allow or deny it per caller:
 
 | Field | Set when |
 | --- | --- |
-| `reasoning_effort`, `reasoning_max_tokens` | The request asks for reasoning (after the Surface cap). |
+| `reasoning_effort`, `reasoning_max_tokens` | The request asks for reasoning (after the Surface cap). An `xhigh` or `max` effort with no explicit budget reports the `high` budget (16384) as `reasoning_max_tokens`, a floor, since those efforts have no budget of their own; gate on `reasoning_effort` for the exact level. |
 | `requested_models`, `requested_providers` | The request carries `models` or `provider`. `requested_providers` is `provider.only`, else `provider.order`. |
 | `server_tools` | The Surface has active server tools. |
 | `requested_transforms` | The request carries `transforms`. |
@@ -40,7 +40,7 @@ The pipeline carries one canonical form: a `reasoning` object
 | Caller dialect | Field read | Canonical form |
 | --- | --- | --- |
 | OpenAI Chat | `reasoning_effort` or `reasoning` | Kept as sent. |
-| Anthropic Messages | `thinking: { type: "enabled", budget_tokens }` or `{ type: "adaptive" }` | `reasoning: { enabled: true, max_tokens }` (no `max_tokens` for `adaptive`); `type: "disabled"` gives `enabled: false`. With thinking on, `output_config.effort` becomes `reasoning.effort`; other `output_config` fields are not carried. |
+| Anthropic Messages | `thinking: { type: "enabled", budget_tokens }` or `{ type: "adaptive" }` | `reasoning: { enabled: true, max_tokens }` (no `max_tokens` for `adaptive`); `type: "disabled"` gives `enabled: false`; `display: "omitted"` gives `exclude: true`. With thinking on, `output_config.effort` becomes `reasoning.effort`; other `output_config` fields are not carried. |
 | OpenAI Responses | `reasoning: { effort, summary }` | `reasoning.effort`; `summary` is dropped. |
 
 `resolve` reads the effort from `reasoning.effort`, else from the scalar, else from `output_config.effort` (only when `reasoning` or the scalar is present). `enabled`
@@ -52,8 +52,8 @@ defaults to `true` and `exclude` to `false`.
 (`apply_cap`) right after dialect normalisation, before any gate. A request over the cap
 gets `reasoning.max_tokens` set to the cap and its effort lowered to match; `0` disables
 the cap. The cap's effort is the highest effort whose budget fits the cap (a cap of 8192
-gives `medium`). It is applied to `reasoning.effort`, the `reasoning_effort` scalar and
-`output_config.effort` alike, and lowering an effort never raises the budget it implied.
+gives `medium`). It is applied to `reasoning.effort`, the `reasoning_effort` scalar,
+`output_config.effort` and the effort a budget alone implies (a 12000 budget under a 12000 cap runs as `medium`), and lowering an effort never raises the budget it implied.
 An effort above `high` (`xhigh`, `max`) has no budget of its own: a cap at or below the
 `high` budget (16384) lowers it to the cap's effort, keeping any smaller explicit budget,
 and a larger cap lets it through. Parameter override policy can also set or force
@@ -64,7 +64,7 @@ and a larger cap lets it through. Parameter override policy can also set or forc
 
 | Provider wire format | Sent | Notes |
 | --- | --- | --- |
-| OpenAI Chat | `reasoning_effort` (`shape_openai_body`) | Only to a reasoning-capable model; otherwise reasoning is stripped so the provider does not reject it. The `reasoning` object is never sent. |
+| OpenAI Chat | `reasoning_effort` (`shape_openai_body`) | `max` is sent as `xhigh`, OpenAI's highest effort. Only to a reasoning-capable model; otherwise reasoning is stripped so the provider does not reject it. The `reasoning` object is never sent. |
 | Anthropic, and Claude on Bedrock | `thinking` in the shape the model takes (`shape_anthropic_body`, see below): the request's model on Anthropic, the Surface's configured model on Bedrock, where the model id is in the URL | `temperature` and `top_p` are removed while thinking is on. |
 | Gemini | `thinkingConfig: { thinkingBudget, includeThoughts }` (`gemini_thinking_config`) | `includeThoughts` is `false` when `exclude` is set; a disabled request sends `thinkingBudget: 0`. |
 
