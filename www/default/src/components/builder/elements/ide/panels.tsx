@@ -197,6 +197,7 @@ function readIdeMemberNodes(allNodes: CanvasNode[] | undefined): CanvasNode[] {
 export const IdeCatalogPanel: React.FC<ConfigPanelProps> = ({
   config,
   updateField,
+  updateFields,
   allNodes,
   addNode,
   removeNode,
@@ -402,17 +403,24 @@ export const IdeCatalogPanel: React.FC<ConfigPanelProps> = ({
           id="ide-catalog-anthropic-passthrough"
           data-testid="ide-catalog-anthropic-passthrough-toggle"
           checked={config?.anthropic_passthrough === true}
-          onChange={e => updateField('anthropic_passthrough', e.target.checked)}
+          onChange={e =>
+            updateFields(
+              e.target.checked
+                ? { anthropic_passthrough: true }
+                : { anthropic_passthrough: false, forward_caller_credential: false }
+            )
+          }
         />
         <label className="form-check-label" htmlFor="ide-catalog-anthropic-passthrough">
           Anthropic pass-through
         </label>
       </div>
       <p className="text-muted small mb-2">
-        Send Anthropic Messages requests (<code>/v1/messages</code>) to Anthropic LLM Surfaces
-        unchanged, for Anthropic-native clients such as Claude Code. An LLM Surface that runs Prompt
-        Guard, a Judge, Jury or Decider, an Expert Witness, the response cache or server tools
-        cannot take pass-through.
+        Send Anthropic Messages requests (<code>/v1/messages</code>) to the Catalogue&apos;s members
+        unchanged, for Anthropic-native clients such as Claude Code. Every member must then be an
+        Anthropic LLM Surface that takes pass-through: one that runs Prompt Guard, a Judge, Jury or
+        Decider, an Expert Witness, the response cache or server tools, overrides request
+        parameters, or has identity pass-through on cannot.
       </p>
       <div className="form-check form-switch mb-1 ms-3">
         <input
@@ -433,9 +441,24 @@ export const IdeCatalogPanel: React.FC<ConfigPanelProps> = ({
       </div>
       <p className="text-muted small mb-0 ms-3">
         Send the caller&apos;s <code>x-api-key</code> or <code>Authorization</code> upstream in
-        place of the LLM Surface&apos;s stored key. Needs Caller Context on another header, such as
-        mTLS or an API key in its own header.
+        place of the LLM Surface&apos;s stored key, so the provider bills each caller and Member and
+        Team budgets do not apply. Needs Caller Context that reads neither header, such as mTLS or
+        an API key in its own header, and no client sign-in bootstrap.
       </p>
+      {config?.anthropic_passthrough === true && config?.forward_caller_credential === true && (
+        <div
+          className="alert alert-warning py-2 mt-2 mb-0 ms-3"
+          role="note"
+          data-testid="ide-catalog-forward-caller-credential-warning"
+          style={{ fontSize: '11px' }}
+        >
+          <i className="fas fa-exclamation-triangle me-1" />
+          Each caller&apos;s credential goes to the host its member LLM Surface calls, which can be
+          a host other than Anthropic&apos;s. Anyone who can edit a member can point it at a host of
+          their own and receive those credentials, and a host that does not check them serves
+          callers outside their budgets.
+        </div>
+      )}
 
       <hr className="my-3" />
       <div className="form-check form-switch mb-1">

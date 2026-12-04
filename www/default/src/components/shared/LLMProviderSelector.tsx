@@ -1,6 +1,10 @@
 import React from 'react';
 import SecretSelector, { Secret } from './SecretSelector';
-import { selectableModels } from '../../utils/modelVisibility';
+import {
+  modelOptionLabel,
+  selectableModels,
+  type ModelLifecycleFields,
+} from '../../utils/modelVisibility';
 import { apiKeyValidation } from '../../utils/apiKeyValidation';
 import type { SandboxAuthConfig } from '../../utils/sandboxAuth';
 
@@ -54,7 +58,7 @@ export interface LLMEndpointInfo {
   endpoint_parameters?: LLMParameterInfo[];
 }
 
-export interface LLMModelInfo {
+export interface LLMModelInfo extends ModelLifecycleFields {
   name: string;
   value: string;
   enabled?: boolean;
@@ -220,7 +224,7 @@ const LLMProviderSelector: React.FC<LLMProviderSelectorProps> = ({
               <option value="">Select a model...</option>
               {selectableModels(selectedProvider?.models ?? [], value.model).map(model => (
                 <option key={model.value} value={model.value}>
-                  {model.name}
+                  {modelOptionLabel(model)}
                 </option>
               ))}
             </select>

@@ -98,7 +98,10 @@ impl PolicyInput {
 /// cover provider keys a caller may send (`x-api-key`, which the Anthropic
 /// ingress takes as the caller's own provider key, `x-goog-api-key`, Azure's
 /// `api-key`) and API-key front doors (`x-boris-api-key`).
-const SENSITIVE_HEADER_SUBSTRINGS: &[&str] = &["authorization", "cookie", "token", "api-key", "apikey"];
+/// `sec-websocket-protocol` carries a browser's realtime token as a
+/// `bearer.<token>` or `openai-insecure-api-key.<key>` subprotocol.
+const SENSITIVE_HEADER_SUBSTRINGS: &[&str] =
+    &["authorization", "cookie", "token", "api-key", "apikey", "sec-websocket-protocol"];
 
 /// Returns `true` if the lowercased header name is sensitive and should be stripped.
 fn is_sensitive_header(name: &str) -> bool {
@@ -107,11 +110,22 @@ fn is_sensitive_header(name: &str) -> bool {
         .any(|s| name.contains(s))
 }
 
-/// Filter sensitive headers (authorization, cookie, token) from an axum `HeaderMap`.
-pub fn filter_sensitive_headers(headers: &axum::http::HeaderMap) -> HashMap<String, String> {
+/// Filter sensitive headers (authorization, cookie, token, API keys) from an
+/// axum `HeaderMap`, along with the header each of `source_auths` reads its
+/// credential from, whatever its name (`X-Agent-Stream-Key`).
+pub fn filter_sensitive_headers(
+    headers: &axum::http::HeaderMap,
+    source_auths: &[Option<&crate::source_auth::SourceAuthConfig>],
+) -> HashMap<String, String> {
     headers
         .iter()
         .filter(|(k, _)| !is_sensitive_header(&k.as_str().to_lowercase()))
+        .filter(|(k, _)| {
+            !source_auths
+                .iter()
+                .flatten()
+                .any(|auth| auth.reads_header(k.as_str()))
+        })
         .filter_map(|(k, v)| {
             v.to_str()
                 .ok()
@@ -376,7 +390,7 @@ mod tests {
                 .unwrap(),
         );
 
-        let result = filter_sensitive_headers(&headers);
+        let result = filter_sensitive_headers(&headers, &[]);
 
         assert!(!result.contains_key("authorization"));
         assert_eq!(
@@ -394,7 +408,7 @@ mod tests {
         headers.insert("x-csrf-token", "tok123".parse().unwrap());
         headers.insert("x-request-id", "req-1".parse().unwrap());
 
-        let result = filter_sensitive_headers(&headers);
+        let result = filter_sensitive_headers(&headers, &[]);
 
         assert!(!result.contains_key("cookie"));
         assert!(!result.contains_key("x-csrf-token"));
@@ -414,7 +428,7 @@ mod tests {
         }
         headers.insert("x-request-id", "req-1".parse().unwrap());
 
-        let result = filter_sensitive_headers(&headers);
+        let result = filter_sensitive_headers(&headers, &[]);
 
         assert_eq!(
             result
@@ -430,6 +444,56 @@ mod tests {
     }
 
     #[test]
+    fn filter_sensitive_headers_strips_a_websocket_token_subprotocol() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "sec-websocket-protocol",
+            "realtime, bearer.eyJ-token"
+                .parse()
+                .unwrap(),
+        );
+        headers.insert("sec-websocket-version", "13".parse().unwrap());
+
+        let result = filter_sensitive_headers(&headers, &[]);
+
+        assert_eq!(
+            result
+                .keys()
+                .collect::<Vec<_>>(),
+            vec!["sec-websocket-version"]
+        );
+    }
+
+    #[test]
+    fn filter_sensitive_headers_strips_the_header_a_source_auth_reads() {
+        let api_key_in = |field: &str| -> crate::source_auth::SourceAuthConfig {
+            serde_json::from_value(serde_json::json!({
+                "type": "api_key",
+                "extraction": { "source": "http_header", "field": field },
+                "secret_id": "caller-keys"
+            }))
+            .expect("a source auth config")
+        };
+        let front_door = api_key_in("X-Agent-Stream-Key");
+        let member = api_key_in("X-Team-Pass");
+        let mut headers = HeaderMap::new();
+        headers.insert("x-agent-stream-key", "ask-secret".parse().unwrap());
+        headers.insert("x-team-pass", "team-secret".parse().unwrap());
+        headers.insert("x-request-id", "req-1".parse().unwrap());
+
+        let unfiltered = filter_sensitive_headers(&headers, &[]);
+        assert!(unfiltered.contains_key("x-agent-stream-key"));
+
+        let result = filter_sensitive_headers(&headers, &[Some(&front_door), None, Some(&member)]);
+        assert_eq!(
+            result
+                .keys()
+                .collect::<Vec<_>>(),
+            vec!["x-request-id"]
+        );
+    }
+
+    #[test]
     fn filter_sensitive_headers_case_insensitive() {
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -440,7 +504,7 @@ mod tests {
         );
         headers.insert("accept", "text/html".parse().unwrap());
 
-        let result = filter_sensitive_headers(&headers);
+        let result = filter_sensitive_headers(&headers, &[]);
 
         assert!(!result.contains_key("authorization"));
         assert_eq!(result.get("accept").unwrap(), "text/html");
@@ -449,7 +513,7 @@ mod tests {
     #[test]
     fn filter_sensitive_headers_empty_map() {
         let headers = HeaderMap::new();
-        let result = filter_sensitive_headers(&headers);
+        let result = filter_sensitive_headers(&headers, &[]);
         assert!(result.is_empty());
     }
 
@@ -460,7 +524,7 @@ mod tests {
         headers.insert("accept", "*/*".parse().unwrap());
         headers.insert("x-custom", "value".parse().unwrap());
 
-        let result = filter_sensitive_headers(&headers);
+        let result = filter_sensitive_headers(&headers, &[]);
 
         assert_eq!(result.len(), 3);
     }

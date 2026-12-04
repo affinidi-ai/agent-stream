@@ -161,6 +161,7 @@ Do not summarise these here. Update the owning document in the same change as th
 | Retries, failover, load balancing, circuit breaker, rate limit, response cache | [`docs/RESILIENCE_AND_CACHING.md`](docs/RESILIENCE_AND_CACHING.md) |
 | Images, audio, documents, realtime voice, multimedia store | [`docs/MODALITIES.md`](docs/MODALITIES.md) |
 | Upstream headers, secrets, key sources, shared credentials, pricing, billed cost, model catalog | [`docs/PROVIDERS_AND_CREDENTIALS.md`](docs/PROVIDERS_AND_CREDENTIALS.md) |
+| Model lifecycle policy: states, notice period, notices, retirement day | [`docs/MODEL_LIFECYCLE.md`](docs/MODEL_LIFECYCLE.md) |
 | IDE Surfaces, bootstrap contract, OAuth identifiers | [`docs/IDE_SURFACES.md`](docs/IDE_SURFACES.md) |
 | Microsoft 365 Copilot provider | [`docs/M365_COPILOT.md`](docs/M365_COPILOT.md) |
 | Prompts | [`docs/PROMPTS.md`](docs/PROMPTS.md) |
@@ -204,6 +205,8 @@ Do not summarise these here. Update the owning document in the same change as th
 | Frontend unit tests | `make npm-test` |
 | Playwright UI tests | `make ui-test` |
 | Lint with autofix (fmt check, Clippy `--fix`, ESLint `--fix`) | `make lint` |
+| CI's format, lint and dependency checks, no tests | `make ci-happy-quick` |
+| Blocking CI jobs as CI runs them, side by side | `make ci-happy-full` (alias `make ci-happy`) |
 | Format Rust and frontend | `make fmt` |
 | Local CI preflight | `make ci` |
 

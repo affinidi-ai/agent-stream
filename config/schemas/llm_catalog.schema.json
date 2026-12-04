@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://affinidi.com/schemas/llm_catalog.schema.json",
   "title": "LLM provider catalog",
-  "description": "Canonical schema for an LLM provider catalog document (`{ \"providers\": [ ... ] }`). Used to validate both the shipped/built-in `llm.json` (and the master file Affinidi publishes for the 'Refresh Builtin Models' flow) and the user-editable `custom_llm.json`. Intentionally permissive (additionalProperties allowed on providers/endpoints/models) so the rich provider structure round-trips, while pinning the identity fields the runtime relies on. A custom provider must additionally not reuse the enum_value of a built-in provider — that collision is rejected separately by the backend because it cannot be expressed in JSON Schema.",
+  "description": "Canonical schema for an LLM provider catalog document (`{ \"providers\": [ ... ] }`). Used to validate both the shipped/built-in `llm.json` (and the master file Affinidi publishes for the model list update flow) and the user-editable `custom_llm.json`. Intentionally permissive (additionalProperties allowed on providers/endpoints/models) so the rich provider structure round-trips, while pinning the identity fields the runtime relies on. A custom provider must additionally not reuse the enum_value of a built-in provider — that collision is rejected separately by the backend because it cannot be expressed in JSON Schema.",
   "type": "object",
   "additionalProperties": false,
   "required": ["providers"],

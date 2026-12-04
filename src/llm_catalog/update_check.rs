@@ -1,0 +1,563 @@
+//! Daily check for a newer built-in model catalog publication, and its
+//! automatic install.
+//!
+//! Runs only on the Active instance. The first check runs a few minutes after
+//! startup, then every 24 hours; each wait adds a random delay so appliances
+//! do not all reach the manifest source at once. A check that finds a
+//! publication with a higher sequence than the accepted one installs it, after
+//! the retirement guard passes, then runs the [`PostInstall`] steps. Price
+//! changes never hold an install back.
+//! Without a newer publication nothing is installed, so a rollback holds until
+//! the next publication. A guard refusal or a failed install leaves `llm.json`
+//! unchanged and notifies the holders of `llm_catalog.edit`; the next daily
+//! check tries again. Every install and guard refusal is a `security_audit`
+//! event.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::Value;
+use tracing::warn;
+
+use super::guards::{self, GuardRefusal, HoldReason};
+use super::install::PostInstall;
+use super::notifications::UpdateNotice;
+use super::refresh::{CatalogManifest, CatalogRefresher, RefreshFailureKind, RefreshOutcome};
+use super::review::record_check;
+use super::store::LlmProviderCatalog;
+use crate::auth_manager::middleware::RbacGuard;
+use crate::integrations::FileSystemNotificationStore;
+use crate::pipes::FileSystemPipeStore;
+
+const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+const CHECK_JITTER: Duration = Duration::from_secs(60 * 60);
+const FIRST_CHECK_DELAY: Duration = Duration::from_secs(3 * 60);
+const FIRST_CHECK_JITTER: Duration = Duration::from_secs(2 * 60);
+/// How long a Standby waits before it looks again whether it is Active.
+const STANDBY_RECHECK: Duration = Duration::from_secs(5 * 60);
+/// The actor of every automatic install in the audit log.
+const AUTO_INSTALL_ACTOR: &str = "system:auto-install";
+
+fn jitter(max: Duration) -> Duration {
+    Duration::from_millis(rand::random_range(0..=max.as_millis() as u64))
+}
+
+/// Every wait, jitter included, for real-process tests: read from
+/// `AS_TEST_MODE=true` and `AS_TEST_LLM_CATALOG_CHECK_SECONDS`. Compiled into
+/// debug builds only, like the other test-mode variables.
+#[cfg(debug_assertions)]
+fn test_check_period(var: impl Fn(&str) -> Option<String>) -> Option<Duration> {
+    if var("AS_TEST_MODE").as_deref() != Some("true") {
+        return None;
+    }
+    var("AS_TEST_LLM_CATALOG_CHECK_SECONDS")?
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|seconds| *seconds > 0)
+        .map(Duration::from_secs)
+}
+
+#[cfg(not(debug_assertions))]
+fn test_check_period(_var: impl Fn(&str) -> Option<String>) -> Option<Duration> {
+    None
+}
+
+/// What one check did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AutoInstall {
+    /// The check failed, found no newer publication, or the refresh found the
+    /// publication already installed.
+    Nothing,
+    Installed {
+        publication_sequence: u64,
+    },
+    HeldBack(HoldReason),
+    Failed(RefreshFailureKind),
+}
+
+fn audit(
+    outcome: &str,
+    manifest: &CatalogManifest,
+) {
+    tracing::warn!(
+        target: "security_audit",
+        event = "llm_catalog_auto_install",
+        outcome,
+        actor_id = AUTO_INSTALL_ACTOR,
+        version_id = %manifest.version_id,
+        publication_sequence = manifest.publication_sequence,
+        catalog_sha256 = %manifest.sha256,
+        "Built-in LLM catalog automatic install"
+    );
+}
+
+pub(crate) struct UpdateCheckTask {
+    refresher: CatalogRefresher,
+    post_install: PostInstall,
+}
+
+impl UpdateCheckTask {
+    /// A check of the manifest at `refresh_url`. Notices go to the users
+    /// `gate` finds, and `pipe_store` holds the Surfaces the retirement guard
+    /// and the post-install scan look at.
+    pub(crate) fn new(
+        catalog: Arc<LlmProviderCatalog>,
+        refresh_url: String,
+        allow_insecure_source: bool,
+        notifications: Arc<FileSystemNotificationStore>,
+        pipe_store: Option<Arc<FileSystemPipeStore>>,
+        gate: &RbacGuard,
+    ) -> Self {
+        Self {
+            refresher: CatalogRefresher::new(refresh_url, allow_insecure_source, &catalog),
+            post_install: PostInstall {
+                catalog,
+                notifications: Some(notifications),
+                users: gate.storage.clone(),
+                rbac: gate.rbac_config.clone(),
+                pipe_store,
+            },
+        }
+    }
+
+    async fn run(self) {
+        let test_period = test_check_period(|name| std::env::var(name).ok());
+        tokio::time::sleep(test_period.unwrap_or_else(|| FIRST_CHECK_DELAY + jitter(FIRST_CHECK_JITTER))).await;
+        loop {
+            if !crate::server::mode::is_ready_to_serve() {
+                tokio::time::sleep(test_period.unwrap_or(STANDBY_RECHECK)).await;
+                continue;
+            }
+            self.check_once().await;
+            tokio::time::sleep(test_period.unwrap_or_else(|| CHECK_INTERVAL + jitter(CHECK_JITTER))).await;
+        }
+    }
+
+    /// Check the manifest and install a publication newer than the accepted
+    /// one. A failed check is logged and counted by the check itself.
+    pub(crate) async fn check_once(&self) -> AutoInstall {
+        let catalog = &self.post_install.catalog;
+        let Ok(check) = self
+            .refresher
+            .check_for_update(catalog)
+            .await
+        else {
+            return AutoInstall::Nothing;
+        };
+        if let Err(e) = record_check(catalog, chrono::Utc::now()) {
+            warn!(error = %e, "Model list update check time could not be recorded");
+        }
+        let Some(pending) = check.pending else {
+            return AutoInstall::Nothing;
+        };
+        let usage = self
+            .post_install
+            .usage()
+            .await;
+        let guard = |stored: &[Value], published: &[Value]| -> Result<(), GuardRefusal> {
+            guards::check(stored, published, &usage, chrono::Utc::now())
+        };
+        match self
+            .refresher
+            .refresh_guarded(catalog, &guard)
+            .await
+        {
+            Ok(outcome) => {
+                let installed = match &outcome {
+                    RefreshOutcome::Updated { manifest, .. } => {
+                        audit("installed", manifest);
+                        AutoInstall::Installed {
+                            publication_sequence: manifest.publication_sequence,
+                        }
+                    }
+                    RefreshOutcome::Unchanged { .. } => AutoInstall::Nothing,
+                };
+                self.post_install
+                    .run(&outcome, true)
+                    .await;
+                installed
+            }
+            Err(failure) => match failure.held_back {
+                Some(held_back) => {
+                    let label = match held_back.refusal.reason {
+                        HoldReason::Retirement => "retirement_guard",
+                    };
+                    audit(label, &held_back.manifest);
+                    self.post_install
+                        .notify(&UpdateNotice::held_back(held_back.manifest.clone(), &held_back.refusal))
+                        .await;
+                    AutoInstall::HeldBack(held_back.refusal.reason)
+                }
+                None => {
+                    self.post_install
+                        .notify(&UpdateNotice::failed(pending, failure.kind))
+                        .await;
+                    AutoInstall::Failed(failure.kind)
+                }
+            },
+        }
+    }
+}
+
+/// Start the daily update check and automatic install when `refresh_url` is
+/// set and not blank. Returns whether it was started.
+pub fn spawn_update_check(
+    catalog: Arc<LlmProviderCatalog>,
+    refresh_url: Option<String>,
+    allow_insecure_source: bool,
+    notifications: Arc<FileSystemNotificationStore>,
+    pipe_store: Option<Arc<FileSystemPipeStore>>,
+    gate: &RbacGuard,
+) -> bool {
+    let Some(url) = refresh_url.filter(|u| !u.trim().is_empty()) else {
+        return false;
+    };
+    tokio::spawn(UpdateCheckTask::new(catalog, url, allow_insecure_source, notifications, pipe_store, gate).run());
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::types::{UserRole, UserStatus};
+    use crate::integrations::NotificationStore;
+    use crate::llm_catalog::notifications::tests::{add_user, fixture};
+    use crate::llm_catalog::router::tests::security_audit_events;
+    use crate::rbac::RbacConfig;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+    use std::collections::HashMap;
+    use std::sync::Mutex as StdMutex;
+
+    struct Well {
+        base: String,
+        files: Arc<StdMutex<HashMap<String, Vec<u8>>>>,
+        server: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for Well {
+        fn drop(&mut self) {
+            self.server.abort();
+        }
+    }
+
+    impl Well {
+        async fn start() -> Self {
+            let files: Arc<StdMutex<HashMap<String, Vec<u8>>>> = Arc::default();
+            let served = files.clone();
+            let app =
+                axum::Router::new().route(
+                    "/llm/v1/{*path}",
+                    axum::routing::get(move |axum::extract::Path(path): axum::extract::Path<String>| {
+                        let body = served
+                            .lock()
+                            .unwrap()
+                            .get(&path)
+                            .cloned();
+                        async move {
+                            body.map_or_else(|| StatusCode::NOT_FOUND.into_response(), IntoResponse::into_response)
+                        }
+                    }),
+                );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                axum::serve(listener, app)
+                    .await
+                    .unwrap()
+            });
+            Self {
+                base: format!("http://{address}/llm/v1"),
+                files,
+                server,
+            }
+        }
+
+        fn manifest_url(&self) -> String {
+            format!("{}/current.json", self.base)
+        }
+
+        fn catalog_url(
+            &self,
+            sequence: u64,
+        ) -> String {
+            format!("{}/catalogues/{sequence}.json", self.base)
+        }
+
+        fn allow(&self) -> crate::url_validation::test_service_endpoints::Allowed {
+            let mut urls = vec![self.manifest_url()];
+            urls.extend((0..=5).map(|sequence| self.catalog_url(sequence)));
+            crate::url_validation::test_service_endpoints::allow(&urls)
+        }
+
+        fn publish_manifest(
+            &self,
+            manifest: Value,
+        ) {
+            self.files
+                .lock()
+                .unwrap()
+                .insert("current.json".to_string(), serde_json::to_vec(&manifest).unwrap());
+        }
+
+        fn publish(
+            &self,
+            sequence: u64,
+            input_price: f64,
+        ) {
+            let bytes = serde_json::to_vec(&json!({ "providers": [{
+                "enum_value": "openai",
+                "name": "OpenAI",
+                "default_base_url": "https://api.openai.com/v1",
+                "models": [{ "name": "gpt-4o", "value": "gpt-4o", "cost_per_1k_input": input_price }]
+            }] }))
+            .unwrap();
+            self.publish_manifest(json!({
+                "schema_version": 1,
+                "publication_sequence": sequence,
+                "version_id": format!("agent-stream:{sequence}"),
+                "version": format!("1.0.{sequence}"),
+                "catalogue_url": self.catalog_url(sequence),
+                "sha256": hex::encode(Sha256::digest(&bytes)),
+                "size_bytes": bytes.len(),
+                "published_at": "2026-11-19T00:00:00Z",
+            }));
+            self.files
+                .lock()
+                .unwrap()
+                .insert(format!("catalogues/{sequence}.json"), bytes);
+        }
+    }
+
+    fn catalog(directory: &tempfile::TempDir) -> Arc<LlmProviderCatalog> {
+        let path = directory
+            .path()
+            .join("llm.json");
+        std::fs::write(
+            &path,
+            json!({ "providers": [{
+                "enum_value": "openai",
+                "name": "OpenAI",
+                "default_base_url": "https://api.openai.com/v1",
+                "models": [{ "name": "gpt-4o", "value": "gpt-4o" }]
+            }] })
+            .to_string(),
+        )
+        .unwrap();
+        Arc::new(LlmProviderCatalog::new(path, None).unwrap())
+    }
+
+    async fn task(
+        well: &Well,
+        directory: &tempfile::TempDir,
+    ) -> (UpdateCheckTask, tempfile::TempDir) {
+        let f = fixture().await;
+        add_user(&f.users, "admin", UserRole::Administrator, UserStatus::Approved).await;
+        add_user(&f.users, "user", UserRole::User, UserStatus::Approved).await;
+        let catalog = catalog(directory);
+        let task = UpdateCheckTask {
+            refresher: CatalogRefresher::new(well.manifest_url(), true, &catalog),
+            post_install: PostInstall {
+                catalog,
+                notifications: Some(Arc::new(f.store)),
+                users: Arc::new(f.users),
+                rbac: Arc::new(RbacConfig::default()),
+                pipe_store: None,
+            },
+        };
+        (task, f._temp)
+    }
+
+    async fn outcomes(
+        task: &UpdateCheckTask,
+        user_id: &str,
+    ) -> Vec<String> {
+        let mut outcomes: Vec<String> = task
+            .post_install
+            .notifications
+            .as_ref()
+            .unwrap()
+            .list_for_user(user_id, false)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter_map(|n| {
+                n.metadata["outcome"]
+                    .as_str()
+                    .map(|outcome| {
+                        format!(
+                            "{}:{outcome}",
+                            n.metadata["version"]
+                                .as_str()
+                                .unwrap_or_default()
+                        )
+                    })
+            })
+            .collect();
+        outcomes.sort();
+        outcomes
+    }
+
+    fn input_price(task: &UpdateCheckTask) -> Option<f64> {
+        task.post_install
+            .catalog
+            .list_providers()
+            .unwrap()[0]["models"][0]["cost_per_1k_input"]
+            .as_f64()
+    }
+
+    #[tokio::test]
+    async fn a_newer_publication_installs_itself_and_tells_every_user_once() {
+        let well = Well::start().await;
+        let _allowed = well.allow();
+        well.publish(2, 0.001);
+        let directory = tempfile::tempdir().unwrap();
+        let (task, _users) = task(&well, &directory).await;
+
+        let before = chrono::Utc::now();
+        let (installed, events) = security_audit_events(task.check_once()).await;
+        assert_eq!(installed, AutoInstall::Installed { publication_sequence: 2 });
+        assert_eq!(input_price(&task), Some(0.001));
+        assert_eq!(outcomes(&task, "admin").await, vec!["1.0.2:installed"]);
+        assert_eq!(outcomes(&task, "user").await, vec!["1.0.2:installed"]);
+        let checked = crate::llm_catalog::review::read_record(&task.post_install.catalog)
+            .unwrap()
+            .last_checked_at
+            .unwrap();
+        assert!(checked >= before);
+
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0]["event"], "llm_catalog_auto_install");
+        assert_eq!(events[0]["outcome"], "installed");
+        assert_eq!(events[0]["actor_id"], AUTO_INSTALL_ACTOR);
+        assert_eq!(events[0]["version_id"], "agent-stream:2");
+        assert_eq!(events[0]["publication_sequence"], "2");
+        assert_eq!(events[0]["catalog_sha256"].len(), 64);
+
+        let (again, events) = security_audit_events(task.check_once()).await;
+        assert_eq!(again, AutoInstall::Nothing, "no install without a newer sequence");
+        assert!(events.is_empty(), "{events:?}");
+        assert_eq!(
+            outcomes(&task, "admin")
+                .await
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sharp_price_change_still_installs_itself() {
+        let well = Well::start().await;
+        let _allowed = well.allow();
+        well.publish(2, 0.001);
+        let directory = tempfile::tempdir().unwrap();
+        let (task, _users) = task(&well, &directory).await;
+        task.check_once().await;
+
+        for (sequence, price) in [(3, 0.1), (4, 0.0)] {
+            well.publish(sequence, price);
+            assert_eq!(task.check_once().await, AutoInstall::Installed { publication_sequence: sequence });
+            assert_eq!(input_price(&task), Some(price));
+        }
+        assert_eq!(outcomes(&task, "admin").await, vec!["1.0.2:installed", "1.0.3:installed", "1.0.4:installed"]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_install_tells_catalog_editors_and_changes_nothing() {
+        let well = Well::start().await;
+        let _allowed = well.allow();
+        well.publish(2, 0.001);
+        well.files
+            .lock()
+            .unwrap()
+            .insert("catalogues/2.json".to_string(), b"{}".to_vec());
+        let directory = tempfile::tempdir().unwrap();
+        let (task, _users) = task(&well, &directory).await;
+
+        assert_eq!(task.check_once().await, AutoInstall::Failed(RefreshFailureKind::HashMismatch));
+        assert_eq!(input_price(&task), None);
+        assert_eq!(outcomes(&task, "admin").await, vec!["1.0.2:failed"]);
+        assert!(
+            outcomes(&task, "user")
+                .await
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_check_installs_nothing() {
+        let well = Well::start().await;
+        let _allowed = well.allow();
+        let directory = tempfile::tempdir().unwrap();
+        let (task, _users) = task(&well, &directory).await;
+
+        assert_eq!(task.check_once().await, AutoInstall::Nothing);
+        assert!(
+            outcomes(&task, "admin")
+                .await
+                .is_empty()
+        );
+        assert_eq!(
+            crate::llm_catalog::review::read_record(&task.post_install.catalog)
+                .unwrap()
+                .last_checked_at,
+            None
+        );
+
+        well.publish_manifest(json!({ "schema_version": 1, "publication_sequence": 0 }));
+        assert_eq!(task.check_once().await, AutoInstall::Nothing);
+        assert!(
+            outcomes(&task, "admin")
+                .await
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn jitter_stays_within_its_bound() {
+        let max = Duration::from_secs(2);
+        for _ in 0..100 {
+            assert!(jitter(max) <= max);
+        }
+        assert_eq!(jitter(Duration::ZERO), Duration::ZERO);
+    }
+
+    #[test]
+    fn the_test_check_period_needs_test_mode_and_a_positive_number() {
+        let period = |vars: &[(&str, &str)]| {
+            let vars: Vec<(String, String)> = vars
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            test_check_period(move |name| {
+                vars.iter()
+                    .find(|(k, _)| k == name)
+                    .map(|(_, v)| v.clone())
+            })
+        };
+        assert_eq!(
+            period(&[("AS_TEST_MODE", "true"), ("AS_TEST_LLM_CATALOG_CHECK_SECONDS", " 2 ")]),
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(period(&[("AS_TEST_LLM_CATALOG_CHECK_SECONDS", "2")]), None);
+        assert_eq!(period(&[("AS_TEST_MODE", "1"), ("AS_TEST_LLM_CATALOG_CHECK_SECONDS", "2")]), None);
+        assert_eq!(period(&[("AS_TEST_MODE", "true"), ("AS_TEST_LLM_CATALOG_CHECK_SECONDS", "0")]), None);
+        assert_eq!(period(&[("AS_TEST_MODE", "true"), ("AS_TEST_LLM_CATALOG_CHECK_SECONDS", "soon")]), None);
+        assert_eq!(period(&[("AS_TEST_MODE", "true")]), None);
+    }
+
+    #[tokio::test]
+    async fn a_blank_refresh_url_starts_nothing() {
+        let f = fixture().await;
+        let directory = tempfile::tempdir().unwrap();
+        let gate = RbacGuard::new(Arc::new(f.users), Arc::new(RbacConfig::default()));
+        let store = Arc::new(f.store);
+        assert!(!spawn_update_check(catalog(&directory), None, false, store.clone(), None, &gate));
+        assert!(!spawn_update_check(catalog(&directory), Some("  ".into()), false, store, None, &gate));
+    }
+}

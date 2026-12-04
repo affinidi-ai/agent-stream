@@ -147,7 +147,7 @@ unless the table says otherwise.
 | Inbound policy | VP evidence, then the appliance-wide policy for the Surface type, then the Surface policy; deny-overrides, fail-closed (`enforce_inbound_policy`; engines in [`src/pipes/policy_manager.rs`](src/pipes/policy_manager.rs)) | 403 |
 | Team gate | Member and Team resolution (narrowed to the one Team a request names as its project on an IDE Surface with project attribution), access, model allow-list, per-Member rate and token caps; sets the call budget but does not check it ([`src/teams/gate.rs`](src/teams/gate.rs), [`src/teams/project.rs`](src/teams/project.rs)) | 403, 429, 503 |
 | Usage limits | Surface-level monthly spend (catalog cost) and token caps | 429 |
-| Anthropic pass-through | IDE Surfaces with pass-through on: an Anthropic Messages request leaves here, after the model allow-list, for `execute_anthropic_passthrough` ([`src/pipes/anthropic_passthrough.rs`](src/pipes/anthropic_passthrough.rs)) | 400 |
+| Anthropic pass-through | IDE Surfaces with pass-through on: an Anthropic Messages request leaves here, after the model allow-list, for `execute_anthropic_passthrough` ([`src/pipes/anthropic_passthrough.rs`](src/pipes/anthropic_passthrough.rs)) | 400, 401 |
 | Prompt reference | Expands a stored Prompt ([`src/prompts/`](src/prompts/)) | 400 |
 | Document ingestion, audio and image gates | Allow-lists, capability, format, and size | 400 |
 | Context-window guard | Middle-out compression to fit the model | — |
@@ -345,6 +345,7 @@ from.
 | [`config/`](src/config/) | Bootstrap and configuration loading, listeners, limits, the internal surface record | [`CONFIGURATION_REFERENCE.md`](docs/CONFIGURATION_REFERENCE.md), [`CONFIGURATION_RELOAD.md`](docs/CONFIGURATION_RELOAD.md) |
 | [`surfaces/`](src/surfaces/) | Storage for internal surface records | Source only: [`src/surfaces/filesystem.rs`](src/surfaces/filesystem.rs) |
 | [`llm_catalog/`](src/llm_catalog/) | The editable model catalog | [`PROVIDERS_AND_CREDENTIALS.md`](docs/PROVIDERS_AND_CREDENTIALS.md) |
+| [`pipes/model_usage.rs`](src/pipes/model_usage.rs) | Which Surfaces use each model, scanned on demand from stored Surfaces and grouped by tenant; nothing is stored | [`PROVIDERS_AND_CREDENTIALS.md`](docs/PROVIDERS_AND_CREDENTIALS.md#model-usage) |
 | [`pipe_templates/`](src/pipe_templates/) | Built-in and user Surface templates | [Templates README](config/examples/surface_templates/README.md) |
 | [`prompts/`](src/prompts/) | Versioned Prompts | [`PROMPTS.md`](docs/PROMPTS.md) |
 | [`entity_status.rs`](src/entity_status.rs) | Shared enabled, disabled, and deleted lifecycle | Source only: [`src/entity_status.rs`](src/entity_status.rs) |

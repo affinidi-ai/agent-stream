@@ -598,6 +598,9 @@ pub(crate) struct StreamMeter {
     running_usage: bool,
     /// The `[DONE]` sentinel went past.
     done: bool,
+    /// An `error` event went past: the upstream gave up after its 200, as an
+    /// Anthropic stream does with `overloaded_error`.
+    error_event: bool,
     output_text: TextCounts,
     /// The bytes of the line being received.
     pending: Vec<u8>,
@@ -695,6 +698,9 @@ impl StreamMeter {
         let kind = event
             .get("type")
             .and_then(Value::as_str);
+        if kind == Some("error") {
+            self.error_event = true;
+        }
         if let Some(usage) = event
             .get("usage")
             .filter(|usage| usage.is_object())
@@ -848,6 +854,12 @@ impl StreamMeter {
         self.final_usage
     }
 
+    /// Whether the upstream sent an `error` event, failing the stream it had
+    /// begun with a 200.
+    pub(crate) fn saw_error_event(&self) -> bool {
+        self.error_event
+    }
+
     /// Whether the usage counts as reported: a final usage event, or a running
     /// chat count on a stream that ended (`ended`: the upstream closed
     /// cleanly, or sent `[DONE]`).
@@ -872,12 +884,13 @@ impl StreamMeter {
 /// Accumulates the assistant completion text from the OpenAI-shaped SSE lines a
 /// stream forwards to the client, so a streamed interaction can be recorded with
 /// the same fidelity as a buffered one. Off (zero-cost) unless `enabled`. Handles
-/// partial lines split across network chunks via an internal line buffer, and
-/// skips role/finish/`[DONE]` chunks that carry no `content`.
+/// partial lines split across network chunks, a multi-byte character included,
+/// via an internal byte buffer, and skips role/finish/`[DONE]` chunks that carry
+/// no `content`.
 #[derive(Default)]
 struct CompletionAccumulator {
     enabled: bool,
-    pending: String,
+    pending: Vec<u8>,
     text: String,
     /// Whether the upstream's terminal frame went past — a `finish_reason` or
     /// the `[DONE]` sentinel.
@@ -895,21 +908,31 @@ impl CompletionAccumulator {
         Self { enabled, ..Default::default() }
     }
 
-    /// Feed a slice of outgoing SSE text (one or more `data:` lines, possibly
-    /// ending mid-line). Appends any `choices[0].delta.content` to the buffer.
+    /// Feed a slice of outgoing SSE bytes (one or more `data:` lines, possibly
+    /// ending mid-line or mid-character). Appends any
+    /// `choices[0].delta.content` to the buffer.
     fn feed(
         &mut self,
-        chunk: &str,
+        chunk: impl AsRef<[u8]>,
     ) {
         if !self.enabled {
             return;
         }
-        self.pending.push_str(chunk);
-        while let Some(idx) = self.pending.find('\n') {
-            let line = self.pending[..idx]
-                .trim_end_matches('\r')
-                .to_string();
-            self.pending.drain(..=idx);
+        self.pending
+            .extend_from_slice(chunk.as_ref());
+        while let Some(idx) = self
+            .pending
+            .iter()
+            .position(|byte| *byte == b'\n')
+        {
+            let raw: Vec<u8> = self
+                .pending
+                .drain(..=idx)
+                .collect();
+            let Ok(line) = std::str::from_utf8(&raw) else {
+                continue;
+            };
+            let line = line.trim_end_matches(['\n', '\r']);
             let Some(payload) = line.strip_prefix("data:") else {
                 continue;
             };
@@ -992,8 +1015,8 @@ async fn forward_sse(
     match rehydrator.as_mut() {
         Some(rh) => {
             let out = rh.feed(&raw);
-            if capture && let Ok(text) = std::str::from_utf8(&out) {
-                completion.feed(text);
+            if capture {
+                completion.feed(&out);
             }
             if out.is_empty() {
                 return false;
@@ -1003,8 +1026,8 @@ async fn forward_sse(
                 .is_err()
         }
         None => {
-            if capture && let Ok(text) = std::str::from_utf8(&raw) {
-                completion.feed(text);
+            if capture {
+                completion.feed(&raw);
             }
             tx.send(Ok(raw))
                 .await
@@ -1028,8 +1051,8 @@ async fn flush_sse(
     if tail.is_empty() {
         return 0;
     }
-    if capture && let Ok(text) = std::str::from_utf8(&tail) {
-        completion.feed(text);
+    if capture {
+        completion.feed(&tail);
     }
     let bytes = tail.len() as u64;
     let _ = tx
@@ -1564,7 +1587,7 @@ where
             input_tokens,
             output_tokens,
             response_bytes,
-            completed: !errored && !aborted,
+            completed: !errored && !aborted && !meter.saw_error_event(),
             answer_complete: completion.saw_finish(),
             flushed_response_bytes,
             flushed_input_tokens: 0,
@@ -2558,6 +2581,17 @@ mod tests {
     }
 
     #[test]
+    fn a_character_split_across_chunks_stays_in_the_completion() {
+        let sse = anthropic_sse_of(&anthropic_events("héllo ✓"));
+        let mut completion = CompletionAccumulator::new(true);
+        for byte in sse.as_bytes() {
+            completion.feed([*byte]);
+        }
+        assert!(completion.saw_finish());
+        assert_eq!(completion.finish().as_deref(), Some("héllo ✓"));
+    }
+
+    #[test]
     fn a_buffered_anthropic_message_is_metered_like_a_finished_stream() {
         let message = json!({
             "type": "message",
@@ -2658,6 +2692,22 @@ mod tests {
         .await;
         assert!(running.usage_reported);
         assert_eq!(running.output_tokens, 2);
+    }
+
+    #[tokio::test]
+    async fn a_pass_through_stream_that_sends_an_error_event_does_not_complete() {
+        let schema = crate::pipes::anthropic_passthrough::PASSTHROUGH_SCHEMA;
+        let mut events = anthropic_events("Hi");
+        events.truncate(3);
+        events.push(json!({ "type": "error", "error": { "type": "overloaded_error", "message": "Overloaded" } }));
+        let (failed, relayed) = run_stream(upstream_of(&sse_of(&events), 16, false), schema, None, false).await;
+        assert!(!failed.completed, "an error event after the 200 fails the stream");
+        assert!(!failed.answer_complete);
+        assert!(relayed.contains("overloaded_error"), "the error event reaches the caller unchanged: {relayed}");
+
+        let (whole, _) =
+            run_stream(upstream_of(&sse_of(&anthropic_events("Hi")), 16, false), schema, None, false).await;
+        assert!(whole.completed, "a stream without an error event completes");
     }
 
     #[tokio::test]

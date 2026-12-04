@@ -1,6 +1,6 @@
 import React from 'react';
 import SecretSelector from '../../../components/shared/SecretSelector';
-import { selectableModels } from '../../../utils/modelVisibility';
+import { modelOptionLabel, selectableModels } from '../../../utils/modelVisibility';
 import { apiKeyValidation } from '../../../utils/apiKeyValidation';
 
 // Types
@@ -227,7 +227,7 @@ const LLMConfigTab: React.FC<LLMConfigTabProps> = ({
                   <option value="">Select a model...</option>
                   {selectableModels(selectedProvider?.models ?? [], formData.model).map(model => (
                     <option key={model.value} value={model.value}>
-                      {model.name}
+                      {modelOptionLabel(model)}
                     </option>
                   ))}
                 </select>

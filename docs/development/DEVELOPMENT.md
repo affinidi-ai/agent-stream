@@ -328,7 +328,10 @@ calling them directly.
 | `bdd-gherkin.py`                                               | BDD inventory and lint; see [`../testing/bdd-gherkin-tool.md`](../testing/bdd-gherkin-tool.md)                                           |
 | `checks.sh`                                                    | Runs `cargo fmt`, `cargo check`, Clippy (with fixes), build and tests in one go (Rust only); run it directly                             |
 | `githooks/`                                                    | Frontend audit and lint hook scripts; run them directly. `make install-git-hooks` installs the separate pre-commit hooks                 |
-| `local/parallel.sh`                                            | Runs groups of make targets side by side with a log per group in `tmp/local/` and one summary (`make local`)                             |
+| `local/parallel.sh`                                            | Runs groups of make targets side by side with a log per group in `tmp/local/` and one summary (`make local`, `make ci-happy-*`)          |
+| `local/test-parallel.sh`                                       | Tests `local/parallel.sh` with a stand-in `make` (`make ci-local-tooling`, CI job `local-tooling`)                                       |
+| `local/clean-stale.sh`                                         | Prunes stale incremental caches and old build artifacts from `target/` (`make clean-stale`, run first by `make local` and `ci-happy-*`)  |
+| `local/test-clean-stale.sh`                                    | Tests `local/clean-stale.sh` on a fake `target/` (`make ci-local-tooling`, CI job `local-tooling`)                                       |
 
 ## Tests And Quality Checks
 
@@ -345,7 +348,61 @@ make check
 cargo test --bin agent-stream "<module name>"
 ```
 
-`make ci` is the broad local preflight, and [`CONTRIBUTING.md`](../../CONTRIBUTING.md) lists the
+### Full Local Preflight
+
+```bash
+make ci-happy-quick   # CI's format, lint and dependency checks, no tests
+make ci-happy-full    # every blocking CI job, tests included (make ci-happy is the same)
+make ci
+```
+
+`make ci-happy-quick` runs `make clean-stale`, then the quick part of CI side by side: rustfmt, Clippy, cargo audit and
+deny, the docs, Gherkin, changelog and toolchain checks, the local tooling tests, and the
+frontend's `npm ci`, format check and lint. It runs no appliance or frontend test, no coverage
+and no frontend build, so it does not need `make config-test`, and of the cargo tools
+`make install-rust-deps` installs it checks only for `cargo-audit` and `cargo-deny`.
+
+`make local`, `make ci-happy-quick` and `make ci-happy-full` first run `make clean-stale`,
+which, with `cargo-sweep` installed, keeps `target/` from growing without bound. Cargo gives
+each build configuration (dependency versions, features, flags, rustc) its own folder and never
+removes old ones. `make clean-stale` always keeps one incremental cache per crate name, the most
+recently built, and deletes the others once no build has touched them in
+`INCREMENTAL_KEEP_HOURS` (168, a week, since one crate name can have several live caches:
+binary, tests, check, Clippy). `cargo sweep` then deletes artifacts untouched for
+`SWEEP_KEEP_DAYS` (7) in `target/` only, the nested target folders (rust-analyzer's,
+coverage's, Clippy's) included: it finds them without `--recursive`, never touches the
+incremental caches and takes no cargo build lock. With `CARGO_TARGET_DIR` set, it prunes and
+sweeps that folder as well as `target/`, where Clippy (`CI_CLIPPY_TARGET_DIR`) still builds; a
+`CARGO_TARGET_DIR` that does not exist is a warning. `cargo-sweep` is optional:
+`make install-rust-deps` installs it, and without it only the incremental caches are pruned, so
+`make verify-rust-deps` warns while it is missing. A checkout set up before `make clean-stale`
+existed installs it once with `cargo install cargo-sweep@0.8.0 --locked`. As it starts,
+`make clean-stale` says which target folders it is cleaning and the incremental limit, plus the
+sweep limit when `cargo sweep` will run, and names each target folder again before
+`cargo sweep` runs on it. It prints the size of the target folders before and after, how many
+incremental folders it removed and their size, and how long it took. Either setting must be a
+positive whole number without leading zeros, or it stops before deleting anything; any other
+failure is only a warning. A wrongly pruned artifact only costs a rebuild.
+`SKIP_CLEAN_STALE=1`, in the environment or on the `make` command line, skips the prune.
+
+`make ci-happy-full` (or `make ci-happy`) runs the blocking jobs of `.github/workflows/ci.yml`,
+`checks.yml` and `release-guards.yml` with each job's own commands and no autofix, one
+`ci-<job>` target per job (`make help` lists them), so a single failing job can be rerun alone.
+It differs from CI in three ways: it runs `make clean-stale` first, which CI does not; it uses
+the tools installed locally rather than CI's pinned versions (see the `toolchain:`, `--version` and action pins in `.github/workflows/`); and it
+leaves `ci-test` out, since coverage runs the same unit and component tests.
+
+The jobs run side by side, with each group's log in `tmp/local/latest/`; `PARALLEL=0` runs them
+one at a time on a machine short of memory. Each group is reported as it ends, and, in parallel
+mode only, every 30 seconds (`PROGRESS_SECS`, `0` for never) each group still running is named
+with its time so far and its log's last line; `make local` reports the same way. Clippy builds
+in `target/ci-clippy` and coverage in `target/llvm-cov-target`, beside the surface BDD suite in
+`target/`. The changelog job needs PyYAML and, as in CI, looks for the branch's fragment in the
+commits since `CI_BASE` (`origin/main`), so commit it first. Not run: the non-blocking smoke
+job, `rust-scan`, the PR title check and the release workflows.
+
+`make ci` is the older preflight: it runs the frontend and Rust checks one after another, with
+a full build and the whole test suite. [`CONTRIBUTING.md`](../../CONTRIBUTING.md) lists the
 checks expected before a pull request.
 
 ### Other Targets

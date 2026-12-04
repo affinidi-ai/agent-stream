@@ -30,6 +30,22 @@ where
     submit_surface_update_as(world.admin_client(), surface_name, mutate).await
 }
 
+/// The model LLM Surface `surface_name` runs, read back through the Admin API.
+pub(crate) async fn surface_model(
+    world: &SurfaceWorld,
+    surface_name: &str,
+) -> String {
+    let response = world
+        .admin_client()
+        .get_pipe(&surface_id(surface_name))
+        .await;
+    assert_eq!(response.status, 200, "expected Surface lookup to succeed, got {}: {}", response.status, response.text);
+    response.body["pipe_type"]["provider"]["model"]
+        .as_str()
+        .unwrap_or_else(|| panic!("LLM Surface {surface_name:?} should name its model: {}", response.text))
+        .to_string()
+}
+
 /// Read the Surface and save it back changed by `mutate`, both as `client`.
 pub(crate) async fn submit_surface_update_as<F>(
     client: &AdminClient,

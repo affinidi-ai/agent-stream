@@ -3,31 +3,22 @@ import { Tab, Tabs } from 'react-bootstrap';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { apiClient } from '../api';
 import SearchInput from '../components/shared/SearchInput';
-import { AppButton } from '../components/shared/AppButton';
 import { Badge } from '../components/shared/Badge';
 import type { LlmProviderSummary } from './EditLlmProviderPage/types';
 import ProviderTable from './LlmProvidersPage/ProviderTable';
 import CustomCatalogTab from './LlmProvidersPage/CustomCatalogTab';
+import { usePermissions } from '../context/PermissionsContext';
+import { catalogVersionText, type RefreshStatus } from './LlmProvidersPage/updateReview';
 
 const PAGE = 'llm-providers';
 
 type TabKey = 'built-in' | 'custom' | 'json';
 const VALID_TABS: TabKey[] = ['built-in', 'custom', 'json'];
 
-const extractError = (message: string): string => {
-  const dash = message.indexOf(' - ');
-  const tail = dash >= 0 ? message.slice(dash + 3) : message;
-  try {
-    const parsed = JSON.parse(tail);
-    if (parsed && typeof parsed.error === 'string') return parsed.error;
-  } catch {
-    /* not JSON — fall through */
-  }
-  return tail || message;
-};
-
 const LlmProvidersPage: React.FC = () => {
   const navigate = useNavigate();
+  const { hasPermission } = usePermissions();
+  const canUpdate = hasPermission('llm_catalog.edit');
   const [searchParams, setSearchParams] = useSearchParams();
   const tabFromUrl = searchParams.get('tab') as TabKey | null;
   const initialTab: TabKey =
@@ -42,13 +33,7 @@ const LlmProvidersPage: React.FC = () => {
   const [builtInFiltered, setBuiltInFiltered] = useState(0);
   const [customFiltered, setCustomFiltered] = useState(0);
 
-  const [refreshing, setRefreshing] = useState(false);
-  const [rollingBack, setRollingBack] = useState(false);
-  const [canRollback, setCanRollback] = useState(false);
-  const [refreshAvailable, setRefreshAvailable] = useState(false);
-  const [refreshMsg, setRefreshMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(
-    null
-  );
+  const [status, setStatus] = useState<RefreshStatus | null>(null);
   const loadProviders = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -74,12 +59,10 @@ const LlmProvidersPage: React.FC = () => {
 
   const loadRefreshStatus = useCallback(async () => {
     try {
-      const res = await apiClient.get<{ available: boolean }>('/llm-providers/refresh');
-      setRefreshAvailable(res.data.available === true);
+      const res = await apiClient.get<RefreshStatus>('/llm-providers/refresh');
+      setStatus(res.data);
     } catch {
-      // If availability can't be determined, hide the action rather than risk a
-      // guaranteed-to-fail click.
-      setRefreshAvailable(false);
+      setStatus(null);
     }
   }, []);
 
@@ -113,54 +96,6 @@ const LlmProvidersPage: React.FC = () => {
 
   const onBuiltInCount = useCallback((filtered: number) => setBuiltInFiltered(filtered), []);
   const onCustomCount = useCallback((filtered: number) => setCustomFiltered(filtered), []);
-
-  const handleRefresh = async () => {
-    if (
-      !window.confirm(
-        'Refresh the built-in models from the published catalog?\n\nThis overwrites the current built-in llm.json.'
-      )
-    ) {
-      return;
-    }
-    setRefreshing(true);
-    setRefreshMsg(null);
-    try {
-      const res = await apiClient.post<{ providers: number }>('/llm-providers/refresh');
-      setRefreshMsg({
-        type: 'success',
-        text: `Built-in models refreshed — ${res.data.providers} providers loaded.`,
-      });
-      setCanRollback(true);
-      await loadProviders();
-    } catch (e) {
-      setRefreshMsg({
-        type: 'error',
-        text: e instanceof Error ? extractError(e.message) : 'Refresh failed',
-      });
-    } finally {
-      setRefreshing(false);
-    }
-  };
-
-  const handleRollback = async () => {
-    setRollingBack(true);
-    try {
-      const res = await apiClient.post<{ providers: number }>('/llm-providers/refresh/rollback');
-      setRefreshMsg({
-        type: 'success',
-        text: `Restored the previous built-in catalog — ${res.data.providers} providers.`,
-      });
-      setCanRollback(false);
-      await loadProviders();
-    } catch (e) {
-      setRefreshMsg({
-        type: 'error',
-        text: e instanceof Error ? extractError(e.message) : 'Rollback failed',
-      });
-    } finally {
-      setRollingBack(false);
-    }
-  };
 
   const filterActive = searchTerm.trim().length > 0;
   const tabBadge = (count: number) =>
@@ -204,55 +139,13 @@ const LlmProvidersPage: React.FC = () => {
                   ariaLabel={`${builtInFiltered}${filterActive ? ` of ${providers.length}` : ''} built-in providers`}
                 />
               </h6>
-              {refreshAvailable && (
-                <AppButton
-                  variant="outline-primary"
-                  size="sm"
-                  onClick={handleRefresh}
-                  loading={refreshing}
-                  loadingLabel="Refreshing…"
-                  iconStart={<i className="fas fa-rotate me-1" aria-hidden="true" />}
-                  data-testid="llm-refresh-builtin"
-                  title="Download the latest published built-in model catalog and reload"
-                >
-                  Refresh Builtin Models
-                </AppButton>
+              {canUpdate && status?.available && (
+                <small className="text-muted" data-testid="llm-catalog-version">
+                  {catalogVersionText(status)}
+                </small>
               )}
             </div>
             <div className="card-body">
-              {refreshMsg && (
-                <div
-                  className={`alert alert-${refreshMsg.type === 'success' ? 'success' : 'danger'} d-flex align-items-center justify-content-between`}
-                  data-testid="llm-refresh-msg"
-                >
-                  <span>
-                    <i
-                      className={`fas ${refreshMsg.type === 'success' ? 'fa-check-circle' : 'fa-exclamation-triangle'} me-2`}
-                    ></i>
-                    {refreshMsg.text}
-                  </span>
-                  <span className="d-flex align-items-center gap-2">
-                    {canRollback && (
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-outline-secondary"
-                        onClick={handleRollback}
-                        disabled={rollingBack}
-                        data-testid="llm-refresh-rollback"
-                      >
-                        {rollingBack ? 'Restoring…' : 'Undo (restore previous)'}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="btn-close"
-                      aria-label="Dismiss"
-                      onClick={() => setRefreshMsg(null)}
-                    ></button>
-                  </span>
-                </div>
-              )}
-
               {error && !loading && (
                 <div className="alert alert-danger" data-testid={`${PAGE}-error`}>
                   <i className="fas fa-exclamation-triangle me-2"></i>

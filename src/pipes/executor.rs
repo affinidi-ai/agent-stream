@@ -668,7 +668,9 @@ pub enum BudgetedCall {
 /// parameters that only raise what the call costs the operator and not what it
 /// bills: a `service_tier` other than `auto`, `default`, `flex` or
 /// `standard_only` (OpenAI's `priority` is billed about twice the standard
-/// price the catalog charges). A call on an owned key keeps them.
+/// price the catalog charges), and a `speed` other than `standard`
+/// (Anthropic's fast mode is billed at a premium over the standard price). A
+/// call on an owned key keeps them.
 fn strip_cost_raising_parameters(
     body: &mut Value,
     source: KeySource,
@@ -685,6 +687,13 @@ fn strip_cost_raising_parameters(
     if !kept {
         object.remove("service_tier");
         debug!("service_tier stripped from a platform-key call: it raises the operator's cost, not the bill");
+    }
+    if object
+        .get("speed")
+        .is_some_and(|speed| speed.as_str() != Some("standard"))
+    {
+        object.remove("speed");
+        debug!("speed stripped from a platform-key call: it raises the operator's cost, not the bill");
     }
 }
 
@@ -2569,14 +2578,26 @@ impl PipeExecutor {
     /// metering checks and the shared-credential check, as a streamed call
     /// does. No content stage runs: a member that configures one is refused
     /// before this is called. The body is sent unchanged apart from `model`,
-    /// which the surface's provider supplies when the body names none, and a
-    /// `service_tier` that only raises a platform-key call's cost.
-    /// `client_headers` replace the provider's own headers of the same name.
+    /// which the surface's provider supplies when the body names none, a
+    /// `service_tier` or `speed` that only raises a platform-key call's cost,
+    /// and a caller-supplied `api_key`, which the Messages API does not take
+    /// and which must never reach an upstream the caller's key is not offered
+    /// to. `client_headers` replace the provider's own headers of the same
+    /// name; while a budget is in scope, a platform-key call whose
+    /// `anthropic-beta` raises the price above what the catalog meters is
+    /// refused (see [`crate::pipes::anthropic_passthrough::metered`]).
+    ///
+    /// A streamed Messages call uses the streaming client, which bounds only
+    /// the connection; a buffered call and a token count are bounded by the
+    /// surface's `request_timeout_seconds`, as any buffered call is, and one
+    /// that runs out answers `RequestTimeout`.
     ///
     /// The upstream's response is returned whatever its status, for the caller
-    /// to relay; a server error or a 429 counts against the circuit breaker,
-    /// a success clears it, and any other refusal (the request's own fault)
-    /// leaves it as it was.
+    /// to relay; a failed send, a server error or a 429 counts against the
+    /// circuit breaker, a success clears it, and any other refusal (the
+    /// request's own fault) leaves it as it was. A token count costs nothing:
+    /// it takes no rate-limit slot, needs no catalog price, and leaves the
+    /// circuit breaker as it was, though an open breaker refuses it.
     pub async fn execute_anthropic_passthrough(
         &self,
         mut request_body: Value,
@@ -2584,19 +2605,22 @@ impl PipeExecutor {
         caller: CallerCredentials,
         client_headers: &[(String, String)],
     ) -> Result<crate::pipes::streaming::StreamingUpstream, PipeError> {
+        use crate::pipes::anthropic_passthrough::PassthroughEndpoint;
         use crate::pipes::types::llm_provider_ext::LLMProviderExt;
 
-        if self
+        let model_call = endpoint == PassthroughEndpoint::Messages;
+        let breaker = self
             .config
             .circuit_breaker
-            .is_some()
-        {
+            .is_some();
+        if breaker {
             self.circuit_breaker
                 .lock()
                 .await
                 .can_request()?;
         }
-        if let Some(rate_limit) = &self.config.rate_limit
+        if model_call
+            && let Some(rate_limit) = &self.config.rate_limit
             && rate_limit.enabled
         {
             self.check_rate_limits(None)
@@ -2619,6 +2643,7 @@ impl PipeExecutor {
             )));
         }
         let provider = provider.as_ref();
+        strip_caller_body_key(&mut request_body);
         if request_body
             .get("model")
             .is_none()
@@ -2652,15 +2677,31 @@ impl PipeExecutor {
                 },
             )
             .await?;
+        if !key_source.owned()
+            && crate::teams::call_budget::current().is_some()
+            && let Err(unmetered) = crate::pipes::anthropic_passthrough::metered(&request_body, client_headers)
+        {
+            warn!(
+                key_source = key_source.as_str(),
+                code = unmetered.code(),
+                "platform-key pass-through call refused: its spend is not metered"
+            );
+            return Err(PipeError::NotMetered {
+                unmetered,
+                call: BudgetedCall::Upstream,
+            });
+        }
         crate::pipes::shared_credential::admit_call(own_price_honoured, None, &request_body)
             .map_err(PipeError::SharedCredentialRefused)?;
-        crate::pipes::types::llm::ensure_priced_spend(
-            &self.config.id,
-            own_price_honoured,
-            provider.provider_type_str(),
-            &model,
-            crate::pipes::types::llm::catalog_price(provider.provider_type_str(), &model, None).as_ref(),
-        )?;
+        if model_call {
+            crate::pipes::types::llm::ensure_priced_spend(
+                &self.config.id,
+                own_price_honoured,
+                provider.provider_type_str(),
+                &model,
+                crate::pipes::types::llm::catalog_price(provider.provider_type_str(), &model, None).as_ref(),
+            )?;
+        }
         strip_cost_raising_parameters(&mut request_body, key_source);
         crate::pipes::anthropic_passthrough::apply_client_headers(&mut provider_headers, client_headers);
 
@@ -2676,30 +2717,53 @@ impl PipeExecutor {
             model_profile(provider, &model).reasoning,
         );
 
-        let mut request = self
-            .streaming_client
+        let streamed = model_call
+            && request_body
+                .get("stream")
+                .and_then(Value::as_bool)
+                == Some(true);
+        let client = if streamed {
+            &self.streaming_client
+        } else {
+            &self.client
+        };
+        let mut request = client
             .post(&request_url)
             .header("Content-Type", "application/json")
             .body(request_json);
         for (name, value) in &provider_headers {
             request = request.header(name.as_str(), value.as_str());
         }
-        let response = request
-            .send()
-            .await
-            .map_err(|e| PipeError::RequestFailed(e.to_string()))?;
+        let records_breaker = breaker && model_call;
+        let response = match request.send().await {
+            Ok(response) => response,
+            Err(e) => {
+                if records_breaker {
+                    self.circuit_breaker
+                        .lock()
+                        .await
+                        .record_failure();
+                }
+                return Err(if e.is_timeout() {
+                    PipeError::RequestTimeout(format!(
+                        "provider exceeded the {} second Surface deadline",
+                        self.config
+                            .request_timeout_seconds
+                    ))
+                } else {
+                    PipeError::RequestFailed(e.to_string())
+                });
+            }
+        };
 
         let status = response.status();
-        if self
-            .config
-            .circuit_breaker
-            .is_some()
-        {
+        if records_breaker {
             let mut breaker = self
                 .circuit_breaker
                 .lock()
                 .await;
-            if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            let callers_own_limit = sent_caller_credential && status == reqwest::StatusCode::TOO_MANY_REQUESTS;
+            if status.is_server_error() || (status == reqwest::StatusCode::TOO_MANY_REQUESTS && !callers_own_limit) {
                 breaker.record_failure();
             } else if status.is_success() {
                 breaker.record_success();
@@ -6040,9 +6104,7 @@ impl PipeExecutor {
         // (an operator secret in the target headers still makes it the
         // operator's, see `with_target_headers`). Its refusal is final.
         if caller_key_offered && let Some((name, value)) = &caller.passthrough_credential {
-            let mut headers = provider.build_headers();
-            headers.retain(|(header, _)| !is_auth_header_name(header));
-            headers.push((name.clone(), value.clone()));
+            let headers = headers_with_credential(provider, name.clone(), value.clone());
             return self
                 .with_target_headers(headers, Some(KeySource::Client), true, &target_headers)
                 .await;
@@ -7812,12 +7874,21 @@ fn build_caller_token_headers(
     provider: &crate::pipes::types::llm::LLMProvider,
     caller: &CallerCredentials,
 ) -> Option<Vec<(String, String)>> {
-    use crate::pipes::types::llm_provider_ext::LLMProviderExt;
     let token = caller.forwarded_token()?;
+    Some(headers_with_credential(provider, "Authorization".to_string(), format!("Bearer {token}")))
+}
+
+/// `provider`'s headers with every credential header replaced by `name: value`.
+fn headers_with_credential(
+    provider: &crate::pipes::types::llm::LLMProvider,
+    name: String,
+    value: String,
+) -> Vec<(String, String)> {
+    use crate::pipes::types::llm_provider_ext::LLMProviderExt;
     let mut headers = provider.build_headers();
-    headers.retain(|(name, _)| !is_auth_header_name(name));
-    headers.push(("Authorization".to_string(), format!("Bearer {token}")));
-    Some(headers)
+    headers.retain(|(header, _)| !is_auth_header_name(header));
+    headers.push((name, value));
+    headers
 }
 
 /// Transform a Google Gemini generateContent response to OpenAI chat completion format.
@@ -10128,6 +10199,63 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn an_operator_secret_in_the_upstream_headers_makes_a_forwarded_call_the_operators() {
+            use crate::pipes::anthropic_passthrough::PassthroughEndpoint;
+            let base = CaptureUpstream::replying(vec![json!({ "type": "message" })]).await;
+            let _allowed = allow_passthrough(&[&base]);
+            let mut config = anthropic_surface(&origin(&base));
+            config.upstream_headers = key_header("base-tunnel");
+            let caller = CallerCredentials {
+                passthrough_credential: Some(("x-api-key".to_string(), "sk-ant-own-key".to_string())),
+                ..Default::default()
+            };
+
+            let upstream = PipeExecutor::new_with_secrets(&config, Some(store()))
+                .execute_anthropic_passthrough(anthropic_body(), PassthroughEndpoint::Messages, caller, &[])
+                .await
+                .expect("the upstream answers");
+
+            assert_eq!(upstream.key_source, KeySource::Platform, "the operator's secret is sent too");
+            assert_eq!(base.header_values("x-api-key"), vec!["sk-ant-own-key".to_string()]);
+        }
+
+        #[tokio::test]
+        async fn a_429_on_the_callers_own_credential_leaves_the_breaker_closed() {
+            use crate::pipes::anthropic_passthrough::PassthroughEndpoint;
+            let refusal = json!({ "type": "error", "error": { "type": "rate_limit_error", "message": "slow down" } });
+            let base = CaptureUpstream::failing_with(StatusCode::TOO_MANY_REQUESTS, refusal).await;
+            let _allowed = allow_passthrough(&[&base]);
+            let mut config = anthropic_surface(&origin(&base));
+            config.circuit_breaker = Some(tripping_breaker());
+            let executor = PipeExecutor::new_with_secrets(&config, Some(store()));
+            let call = || {
+                executor.execute_anthropic_passthrough(
+                    anthropic_body(),
+                    PassthroughEndpoint::Messages,
+                    CallerCredentials {
+                        passthrough_credential: Some(("x-api-key".to_string(), "sk-ant-own-key".to_string())),
+                        ..Default::default()
+                    },
+                    &[],
+                )
+            };
+
+            for _ in 0..2 {
+                let answer = call()
+                    .await
+                    .expect("the caller's own limit is relayed, not a breaker refusal");
+                assert_eq!(
+                    answer
+                        .response
+                        .status()
+                        .as_u16(),
+                    429
+                );
+            }
+            assert_eq!(base.requests(), 2, "one caller's limit is not the upstream's health");
+        }
+
+        #[tokio::test]
         async fn a_pass_through_call_to_another_upstream_refuses_the_callers_credential() {
             use crate::pipes::anthropic_passthrough::PassthroughEndpoint;
             let base = CaptureUpstream::replying(vec![json!({ "type": "message" })]).await;
@@ -10168,65 +10296,188 @@ mod tests {
             assert_eq!(answer, json!({ "input_tokens": 42 }));
         }
 
-        #[tokio::test]
-        async fn a_pass_through_refusal_is_returned_for_the_caller_and_only_a_server_error_trips_the_breaker() {
-            use crate::pipes::anthropic_passthrough::PassthroughEndpoint;
-            let refusal = json!({ "type": "error", "error": { "type": "invalid_request_error", "message": "prompt is too long" } });
-            let base = CaptureUpstream::failing_with(StatusCode::BAD_REQUEST, refusal.clone()).await;
-            let failing = CaptureUpstream::failing(StatusCode::SERVICE_UNAVAILABLE).await;
-            let _allowed = allow_passthrough(&[&base, &failing]);
-            let breaker = CircuitBreakerConfig {
+        fn tripping_breaker() -> CircuitBreakerConfig {
+            CircuitBreakerConfig {
                 failure_threshold: 1,
                 timeout_seconds: 30,
                 reset_timeout_seconds: 60,
-            };
+            }
+        }
 
-            let mut config = anthropic_surface(&origin(&base));
-            config.circuit_breaker = Some(breaker.clone());
-            let executor = PipeExecutor::new_with_secrets(&config, Some(store()));
-            for _ in 0..2 {
-                let upstream = executor
-                    .execute_anthropic_passthrough(
+        #[tokio::test]
+        async fn a_pass_through_refusal_is_returned_for_the_caller_and_only_a_server_error_or_429_trips_the_breaker() {
+            use crate::pipes::anthropic_passthrough::PassthroughEndpoint;
+            let cases = [
+                (StatusCode::BAD_REQUEST, "invalid_request_error", false),
+                (StatusCode::UNAUTHORIZED, "authentication_error", false),
+                (StatusCode::TOO_MANY_REQUESTS, "rate_limit_error", true),
+                (StatusCode::SERVICE_UNAVAILABLE, "overloaded_error", true),
+            ];
+            for (status, kind, trips) in cases {
+                let refusal = json!({ "type": "error", "error": { "type": kind, "message": "refused" } });
+                let base = CaptureUpstream::failing_with(status, refusal.clone()).await;
+                let _allowed = allow_passthrough(&[&base]);
+                let mut config = anthropic_surface(&origin(&base));
+                config.circuit_breaker = Some(tripping_breaker());
+                let executor = PipeExecutor::new_with_secrets(&config, Some(store()));
+                let call = || {
+                    executor.execute_anthropic_passthrough(
                         anthropic_body(),
                         PassthroughEndpoint::Messages,
                         CallerCredentials::default(),
                         &[],
                     )
+                };
+
+                let first = call()
                     .await
                     .expect("a refusal is an answer to relay");
-                assert_eq!(upstream.response.status(), reqwest::StatusCode::BAD_REQUEST);
-                let body: Value = upstream
+                assert_eq!(
+                    first
+                        .response
+                        .status()
+                        .as_u16(),
+                    status.as_u16()
+                );
+                let body: Value = first
                     .response
                     .json()
                     .await
                     .expect("the refusal's body");
-                assert_eq!(body, refusal);
+                assert_eq!(body, refusal, "{status}");
+
+                let second = call().await;
+                if trips {
+                    assert!(matches!(second, Err(PipeError::CircuitBreakerOpen(_))), "{status} opens the breaker");
+                    assert_eq!(base.requests(), 1, "{status}");
+                } else {
+                    assert!(second.is_ok(), "{status} is the request's own fault: {:?}", second.err());
+                    assert_eq!(base.requests(), 2, "{status}");
+                }
             }
-            assert_eq!(base.requests(), 2, "the caller's own fault never opens the breaker");
+        }
+
+        #[tokio::test]
+        async fn a_pass_through_token_count_leaves_the_breaker_and_the_rate_limit_alone() {
+            use crate::pipes::anthropic_passthrough::PassthroughEndpoint;
+            let failing = CaptureUpstream::failing(StatusCode::SERVICE_UNAVAILABLE).await;
+            let counting = CaptureUpstream::replying(vec![json!({ "input_tokens": 1 })]).await;
+            let _allowed = allow_passthrough(&[&failing, &counting]);
+            let count = || json!({ "messages": [{ "role": "user", "content": "hello" }] });
 
             let mut config = anthropic_surface(&origin(&failing));
-            config.circuit_breaker = Some(breaker);
+            config.circuit_breaker = Some(tripping_breaker());
             let executor = PipeExecutor::new_with_secrets(&config, Some(store()));
-            let first = executor
+            for _ in 0..2 {
+                let upstream = executor
+                    .execute_anthropic_passthrough(
+                        count(),
+                        PassthroughEndpoint::CountTokens,
+                        CallerCredentials::default(),
+                        &[],
+                    )
+                    .await
+                    .expect("a failed count is relayed and never opens the breaker");
+                assert_eq!(upstream.response.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+            }
+            assert_eq!(failing.requests(), 2);
+
+            let mut config = anthropic_surface(&origin(&counting));
+            config.rate_limit = Some(crate::pipes::config::RateLimit {
+                enabled: true,
+                requests_per_minute: 1,
+                tokens_per_minute: None,
+            });
+            let executor = PipeExecutor::new_with_secrets(&config, Some(store()));
+            let send = |body: Value, endpoint| {
+                executor.execute_anthropic_passthrough(body, endpoint, CallerCredentials::default(), &[])
+            };
+            for _ in 0..3 {
+                send(count(), PassthroughEndpoint::CountTokens)
+                    .await
+                    .expect("a count takes no rate-limit slot");
+            }
+            let mut buffered = anthropic_body();
+            buffered["stream"] = json!(false);
+            send(buffered.clone(), PassthroughEndpoint::Messages)
+                .await
+                .expect("the one slot is still free for a model call");
+            let limited = send(buffered, PassthroughEndpoint::Messages).await;
+            assert!(matches!(limited, Err(PipeError::RateLimitExceeded(_))), "{:?}", limited.err());
+            assert_eq!(counting.requests(), 4);
+        }
+
+        #[tokio::test]
+        async fn a_pass_through_call_never_sends_a_body_api_key() {
+            use crate::pipes::anthropic_passthrough::PassthroughEndpoint;
+            let base = CaptureUpstream::replying(vec![json!({ "input_tokens": 1 })]).await;
+            let target = CaptureUpstream::replying(vec![json!({ "input_tokens": 1 })]).await;
+            let _allowed = allow_passthrough(&[&base, &target]);
+            let mut body = anthropic_body();
+            body["stream"] = json!(false);
+            body["api_key"] = json!("sk-caller-body-key");
+
+            pass_through(&anthropic_surface(&origin(&base)), body.clone(), PassthroughEndpoint::Messages)
+                .await
+                .expect("the surface's own upstream answers");
+            PipeExecutor::for_target(&anthropic_surface(&origin(&target)), Some(store()))
                 .execute_anthropic_passthrough(
-                    anthropic_body(),
+                    body,
                     PassthroughEndpoint::Messages,
                     CallerCredentials::default(),
-                    &[],
+                    &anthropic_headers(),
                 )
                 .await
-                .expect("the server error is an answer to relay");
-            assert_eq!(first.response.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
-            let second = executor
-                .execute_anthropic_passthrough(
-                    anthropic_body(),
-                    PassthroughEndpoint::Messages,
-                    CallerCredentials::default(),
-                    &[],
+                .expect("a routed target answers");
+
+            assert_eq!(base.bodies_naming("api_key"), 0, "the surface's own upstream gets no body key");
+            assert_eq!(target.bodies_naming("api_key"), 0, "a routed target gets no body key");
+            assert_eq!(base.bodies()[0]["context_management"], anthropic_body()["context_management"]);
+        }
+
+        #[tokio::test]
+        async fn a_buffered_pass_through_call_is_bounded_by_the_request_timeout() {
+            use crate::pipes::anthropic_passthrough::PassthroughEndpoint;
+            let stalled = CaptureUpstream::stalling().await;
+            let _allowed = allow_passthrough(&[&stalled]);
+            let mut config = anthropic_surface(&origin(&stalled));
+            config.request_timeout_seconds = 1;
+            let mut buffered = anthropic_body();
+            buffered["stream"] = json!(false);
+            let count = json!({ "messages": [{ "role": "user", "content": "hello" }] });
+
+            let mut guarded = config.clone();
+            guarded.circuit_breaker = Some(tripping_breaker());
+            let executor = PipeExecutor::new_with_secrets(&guarded, Some(store()));
+            let executor = &executor;
+            let send = |body: Value, endpoint| async move {
+                tokio::time::timeout(
+                    StdDuration::from_secs(10),
+                    executor.execute_anthropic_passthrough(body, endpoint, CallerCredentials::default(), &[]),
                 )
-                .await;
-            assert!(matches!(second, Err(PipeError::CircuitBreakerOpen(_))), "a server error opens the breaker");
-            assert_eq!(failing.requests(), 1);
+                .await
+                .expect("the call ends at the surface's request timeout")
+            };
+            for (body, endpoint) in
+                [(count, PassthroughEndpoint::CountTokens), (buffered.clone(), PassthroughEndpoint::Messages)]
+            {
+                let outcome = send(body, endpoint).await;
+                assert!(matches!(outcome, Err(PipeError::RequestTimeout(_))), "{endpoint:?}: {:?}", outcome.err());
+            }
+            let refused = send(buffered, PassthroughEndpoint::Messages).await;
+            assert!(
+                matches!(refused, Err(PipeError::CircuitBreakerOpen(_))),
+                "a timed-out model call opens the breaker, a timed-out count does not: {:?}",
+                refused.err()
+            );
+            assert_eq!(stalled.requests(), 2);
+
+            let streamed = tokio::time::timeout(
+                StdDuration::from_secs(3),
+                pass_through(&config, anthropic_body(), PassthroughEndpoint::Messages),
+            )
+            .await;
+            assert!(streamed.is_err(), "a streamed call is not cut at the buffered request timeout");
         }
 
         #[tokio::test]
@@ -13055,6 +13306,36 @@ mod tests {
                         base.bodies_naming("service_tier"),
                         3,
                         "flex, the customer's own key and no budget keep the caller's tier"
+                    );
+                }
+
+                #[tokio::test]
+                async fn a_fast_speed_is_stripped_on_a_platform_key_under_a_budget() {
+                    let base = CaptureUpstream::answering("an answer").await;
+                    let _allowed = allow(&[&base]);
+                    let paced = |speed: &str| {
+                        let mut body = request();
+                        body["speed"] = json!(speed);
+                        body
+                    };
+                    let run = |config: PipeConfig, body: Value, budget: Option<Arc<CallBudget>>| async move {
+                        call_budget::scope(
+                            budget,
+                            PipeExecutor::new_with_secrets(&config, Some(tenant_store()))
+                                .execute(body, None, None, None, None),
+                        )
+                        .await
+                        .expect("answers");
+                    };
+                    run(tenant_surface(&base.url), paced("fast"), Some(test_support::unspent())).await;
+                    assert_eq!(base.bodies_naming("speed"), 0, "fast mode stripped on the operator's key");
+                    run(tenant_surface(&base.url), paced("standard"), Some(test_support::unspent())).await;
+                    run(owned_surface(&base.url), paced("fast"), Some(test_support::unspent())).await;
+                    run(tenant_surface(&base.url), paced("fast"), None).await;
+                    assert_eq!(
+                        base.bodies_naming("speed"),
+                        3,
+                        "standard speed, the customer's own key and no budget keep the caller's speed"
                     );
                 }
 
