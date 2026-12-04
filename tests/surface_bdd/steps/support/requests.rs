@@ -215,6 +215,44 @@ async fn post_anthropic(
     }
 }
 
+/// The caller's own Anthropic key in scenarios that forward it.
+pub(crate) const OWN_ANTHROPIC_KEY: &str = "sk-ant-developer-own-key";
+
+/// The caller's own Anthropic sign-in in scenarios that forward it.
+pub(crate) const OWN_ANTHROPIC_SIGN_IN: &str = "Bearer developer-sign-in-token";
+
+/// Send an Anthropic Messages request for `model` to the IDE Surface,
+/// authenticated by header `name` with `value`, carrying the caller's own
+/// Anthropic credential header `own_credential`, if any.
+pub(crate) async fn send_anthropic_message_with_front_door_header(
+    world: &mut SurfaceWorld,
+    surface_name: &str,
+    model: &str,
+    name: &str,
+    value: &str,
+    own_credential: Option<(&str, &str)>,
+) {
+    let route = route_for_surface(world, surface_name);
+    let path = format!("{}/v1/messages", route.trim_end_matches('/'));
+    let body = anthropic_message_body(model, false);
+    let headers = [("anthropic-version", "2023-06-01"), ("anthropic-beta", ANTHROPIC_BETA), (name, value)];
+    let client = world.admin_client();
+    let response = match own_credential {
+        Some(credential) => {
+            client
+                .post_caller_json_with_headers(&path, body, [headers[0], headers[1], headers[2], credential])
+                .await
+        }
+        None => {
+            client
+                .post_caller_json_with_headers(&path, body, headers)
+                .await
+        }
+    };
+    world.caller_response = Some(response);
+    world.last_caller_prompt = Some(DEFAULT_CALLER_PROMPT.to_string());
+}
+
 pub(crate) fn route_for_surface(
     world: &SurfaceWorld,
     surface_name: &str,

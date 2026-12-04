@@ -203,6 +203,11 @@ pub struct CallerCredentials {
     /// override policy. Taken only from a header the front door did not
     /// consume, and never equal to the front-door credential.
     pub provider_key: Option<String>,
+    /// The caller's own Anthropic credential header, `(name, value)`, that an
+    /// IDE Surface's Anthropic pass-through sends upstream unchanged in place
+    /// of the stored key (`forward_caller_credential`, see
+    /// [`crate::pipes::anthropic_passthrough::caller_credential`]).
+    pub passthrough_credential: Option<(String, String)>,
 }
 
 impl std::fmt::Debug for CallerCredentials {
@@ -219,6 +224,13 @@ impl std::fmt::Debug for CallerCredentials {
             .field("authorization", &shown(&self.authorization))
             .field("upstream_authorization", &shown(&self.upstream_authorization))
             .field("provider_key", &shown(&self.provider_key))
+            .field(
+                "passthrough_credential",
+                &self
+                    .passthrough_credential
+                    .as_ref()
+                    .map(|(name, _)| (name.as_str(), "[redacted]")),
+            )
             .finish()
     }
 }
@@ -470,6 +482,7 @@ mod tests {
             authorization: authorization.map(str::to_string),
             upstream_authorization: upstream.map(str::to_string),
             provider_key: None,
+            passthrough_credential: None,
         };
         assert_eq!(caller(Some("Bearer front"), Some("Bearer upstream")).forwarded_token(), Some("upstream"));
         assert_eq!(caller(Some("Bearer front"), None).forwarded_token(), Some("front"));

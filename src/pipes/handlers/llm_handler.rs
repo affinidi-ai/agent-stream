@@ -336,17 +336,10 @@ impl LLMHandler {
     /// caller's (billing nothing) as soon as the caller offers any key, which
     /// an upstream that checks no key would still serve.
     fn keyless_upstream_declares_a_price(pipe_config: &PipeConfig) -> bool {
-        use crate::pipes::types::llm_provider_ext::LLMProviderExt;
-
-        let crate::pipes::PipeType::LLM { provider, .. } = &pipe_config.pipe_type else {
+        if !matches!(pipe_config.pipe_type, crate::pipes::PipeType::LLM { .. }) {
             return false;
-        };
-        let stores_a_key = provider
-            .get_api_key()
-            .is_some_and(|reference| !reference.trim().is_empty())
-            || !pipe_config
-                .upstream_headers
-                .is_empty();
+        }
+        let stores_a_key = Self::upstream_stores_a_key(pipe_config);
         let declared = pipe_config
             .upstream_pricing
             .is_some_and(|pricing| pricing.input_per_million > 0.0 || pricing.output_per_million > 0.0);
@@ -358,6 +351,22 @@ impl LLMHandler {
                     .is_some()
             });
         !stores_a_key && (declared || overridden)
+    }
+
+    /// Whether the surface's own upstream is sent a credential of the
+    /// operator's: a stored API key or `upstream_headers`.
+    pub(crate) fn upstream_stores_a_key(pipe_config: &PipeConfig) -> bool {
+        use crate::pipes::types::llm_provider_ext::LLMProviderExt;
+
+        let crate::pipes::PipeType::LLM { provider, .. } = &pipe_config.pipe_type else {
+            return false;
+        };
+        provider
+            .get_api_key()
+            .is_some_and(|reference| !reference.trim().is_empty())
+            || !pipe_config
+                .upstream_headers
+                .is_empty()
     }
 
     /// Validate one LLM target's own `headers` and declared `pricing`, naming the

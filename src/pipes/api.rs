@@ -219,6 +219,7 @@ fn sandbox_caller_credentials(authorization: Option<String>) -> crate::pipes::ke
         provider_key: crate::pipes::key_source::bearer_token(authorization.as_deref()).map(str::to_string),
         authorization,
         upstream_authorization: None,
+        passthrough_credential: None,
     }
 }
 

@@ -88,10 +88,16 @@ pub struct PassthroughCall {
     pub client_headers: Vec<(String, String)>,
 }
 
-/// The [`FORWARDED_HEADERS`] the caller sent, every value of each.
-pub fn client_headers(headers: &HeaderMap) -> Vec<(String, String)> {
+/// The [`FORWARDED_HEADERS`] the caller sent, every value of each, apart from
+/// one the IDE Surface's `front_door` source auth reads its credential from:
+/// that credential authenticates the caller only and never goes upstream.
+pub fn client_headers(
+    headers: &HeaderMap,
+    front_door: Option<&crate::source_auth::SourceAuthConfig>,
+) -> Vec<(String, String)> {
     FORWARDED_HEADERS
         .iter()
+        .filter(|name| !front_door.is_some_and(|auth| auth.reads_header(name)))
         .flat_map(|name| {
             headers
                 .get_all(*name)
@@ -100,6 +106,103 @@ pub fn client_headers(headers: &HeaderMap) -> Vec<(String, String)> {
                 .map(move |value| (name.to_string(), value.to_string()))
         })
         .collect()
+}
+
+/// The caller's own Anthropic credential, for an IDE Surface that forwards it
+/// (`forward_caller_credential`): the `x-api-key` header when the caller sent
+/// one (an API key), else its `Authorization` header (a sign-in token), as
+/// `(header name, value)`. An `x-api-key` is also copied into `Authorization`
+/// before the front door runs, so the key's own header is the one forwarded.
+/// An `Authorization` with no token after its scheme, as the copy of a blank
+/// `x-api-key` is, is no credential.
+pub fn caller_credential(headers: &HeaderMap) -> Option<(String, String)> {
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+    };
+    let api_key = header("x-api-key")
+        .filter(|value| !value.is_empty())
+        .map(|value| ("x-api-key", value));
+    let authorization = || {
+        header("authorization")
+            .filter(|value| {
+                value
+                    .split_once(' ')
+                    .is_some_and(|(_, token)| !token.trim().is_empty())
+            })
+            .map(|value| ("authorization", value))
+    };
+    api_key
+        .or_else(authorization)
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+}
+
+/// Why `config`, a member that takes pass-through, cannot be sent its
+/// callers' own Anthropic credential, or `None` when it can. An upstream that
+/// stores no key may not check the credential at all, so any value would make
+/// its calls the caller's, billing nothing, whatever their price; only
+/// Anthropic's own API, which an Anthropic provider always calls, is known to
+/// check every credential.
+pub fn forwarding_unsupported_reason(config: &PipeConfig) -> Option<&'static str> {
+    let crate::pipes::PipeType::LLM { provider, .. } = &config.pipe_type else {
+        return None;
+    };
+    let checks_the_credential = matches!(provider.as_ref(), LLMProvider::Anthropic { .. })
+        || crate::pipes::handlers::llm_handler::LLMHandler::upstream_stores_a_key(config);
+    (!checks_the_credential).then_some("its upstream stores no key and is not Anthropic's own API")
+}
+
+/// The host a member that takes pass-through sends its callers' own
+/// credential to, when that is not Anthropic's own API: a compatible host the
+/// operator chose, which receives every caller's credential. `None` for an
+/// Anthropic provider, which always calls Anthropic's own API.
+pub fn non_anthropic_credential_host(config: &PipeConfig) -> Option<String> {
+    let crate::pipes::PipeType::LLM { provider, .. } = &config.pipe_type else {
+        return None;
+    };
+    if matches!(provider.as_ref(), LLMProvider::Anthropic { .. }) {
+        return None;
+    }
+    let url = upstream_url(provider, PassthroughEndpoint::Messages);
+    Some(
+        url::Url::parse(&url)
+            .ok()
+            .and_then(|parsed| {
+                parsed
+                    .host_str()
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| "an unreadable endpoint".to_string()),
+    )
+}
+
+/// Why the IDE Surface `ide` cannot forward its callers' own Anthropic
+/// credential, or `None` when it can. The credential travels in `x-api-key` or
+/// `Authorization`, so the front door must authenticate the caller some other
+/// way (mTLS, or an API key in another header), and must authenticate the
+/// caller at all, or anyone could use the Surface with any credential. Nor may
+/// it publish a sign-in bootstrap (`client_auth`): a client that follows it
+/// sends its appliance sign-in token in `Authorization`, which would be
+/// forwarded as the caller's own credential.
+pub fn forwarding_front_door_reason(ide: &PipeConfig) -> Option<&'static str> {
+    let Some(source_auth) = ide.source_auth.as_ref() else {
+        return Some("it does not authenticate its callers");
+    };
+    if ["x-api-key", "authorization"]
+        .into_iter()
+        .any(|header| source_auth.reads_header(header))
+    {
+        return Some(
+            "its caller authentication reads x-api-key or Authorization, which carry the caller's own credential",
+        );
+    }
+    let publishes_sign_in = matches!(
+        &ide.pipe_type,
+        crate::pipes::PipeType::IDECatalog { config } if config.client_auth.is_some()
+    );
+    publishes_sign_in.then_some("it publishes a sign-in bootstrap, whose token clients send in Authorization")
 }
 
 /// Put the caller's `client` headers in place of the provider's own headers of
@@ -358,7 +461,7 @@ mod tests {
         headers.append("anthropic-beta", HeaderValue::from_static("b-2026-02-02"));
         headers.insert("x-api-key", HeaderValue::from_static("sk-caller"));
         headers.insert("authorization", HeaderValue::from_static("Bearer caller"));
-        let sent = client_headers(&headers);
+        let sent = client_headers(&headers, None);
         assert_eq!(
             sent,
             vec![
@@ -366,6 +469,169 @@ mod tests {
                 ("anthropic-beta".to_string(), "a-2026-01-01".to_string()),
                 ("anthropic-beta".to_string(), "b-2026-02-02".to_string()),
             ]
+        );
+    }
+
+    #[test]
+    fn client_headers_leave_out_the_header_the_front_door_reads() {
+        let mut headers = HeaderMap::new();
+        headers.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
+        headers.insert("anthropic-beta", HeaderValue::from_static("ide-access-key"));
+        let reads_beta = source_auth(serde_json::json!({
+            "type": "api_key",
+            "extraction": { "source": "http_header", "field": "Anthropic-Beta" },
+            "secret_id": "caller-keys"
+        }));
+        let reads_its_own = source_auth(serde_json::json!({
+            "type": "api_key",
+            "extraction": { "source": "http_header", "field": "X-Agent-Stream-Key" },
+            "secret_id": "caller-keys"
+        }));
+
+        assert_eq!(
+            client_headers(&headers, Some(&reads_beta)),
+            vec![("anthropic-version".to_string(), "2023-06-01".to_string())]
+        );
+        assert_eq!(client_headers(&headers, Some(&reads_its_own)).len(), 2);
+    }
+
+    #[test]
+    fn the_callers_api_key_is_forwarded_before_its_authorization() {
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", HeaderValue::from_static("Bearer sk-ant-copied"));
+        headers.insert("x-api-key", HeaderValue::from_static("sk-ant-own"));
+        assert_eq!(caller_credential(&headers), Some(("x-api-key".to_string(), "sk-ant-own".to_string())));
+
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", HeaderValue::from_static("Bearer sign-in-token"));
+        assert_eq!(
+            caller_credential(&headers),
+            Some(("authorization".to_string(), "Bearer sign-in-token".to_string()))
+        );
+
+        let mut headers = HeaderMap::new();
+        headers.insert("x-api-key", HeaderValue::from_static("  "));
+        assert_eq!(caller_credential(&headers), None, "a blank header is no credential");
+        assert_eq!(caller_credential(&HeaderMap::new()), None);
+
+        let mut headers = HeaderMap::new();
+        headers.insert("x-api-key", HeaderValue::from_static(""));
+        headers.insert("authorization", HeaderValue::from_static("Bearer "));
+        assert_eq!(caller_credential(&headers), None, "the ingress copy of a blank key is no credential");
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", HeaderValue::from_static("sign-in-token"));
+        assert_eq!(caller_credential(&headers), None, "an Authorization with no scheme is no credential");
+    }
+
+    #[test]
+    fn forwarding_needs_an_upstream_that_checks_the_credential() {
+        let without_stored_key = |mut member: PipeConfig| {
+            if let crate::pipes::PipeType::LLM { provider, .. } = &mut member.pipe_type {
+                match provider.as_mut() {
+                    LLMProvider::Anthropic { api_key_secret, .. } | LLMProvider::Ollama { api_key_secret, .. } => {
+                        *api_key_secret = None
+                    }
+                    _ => unreachable!("an Anthropic-format member"),
+                }
+            }
+            member
+        };
+        let compatible_gateway = || {
+            let mut member = anthropic_member();
+            member.pipe_type = crate::pipes::PipeType::LLM {
+                provider: Box::new(LLMProvider::Ollama {
+                    provider_type: "ollama".to_string(),
+                    model: "claude-opus-5-5".to_string(),
+                    api_key_secret: Some("gateway-key".to_string()),
+                    base_url: Some("https://gateway.example".to_string()),
+                    api_schema: Some("anthropic".to_string()),
+                    _marketplace_source: None,
+                    temperature: None,
+                    max_tokens: None,
+                    top_p: None,
+                    frequency_penalty: None,
+                    presence_penalty: None,
+                }),
+                endpoint_path: None,
+            };
+            member
+        };
+
+        assert_eq!(forwarding_unsupported_reason(&anthropic_member()), None);
+        assert_eq!(
+            forwarding_unsupported_reason(&without_stored_key(anthropic_member())),
+            None,
+            "Anthropic's own API checks every credential"
+        );
+        assert_eq!(
+            forwarding_unsupported_reason(&compatible_gateway()),
+            None,
+            "a gateway with a stored key checks keys"
+        );
+        assert_eq!(
+            forwarding_unsupported_reason(&without_stored_key(compatible_gateway())),
+            Some("its upstream stores no key and is not Anthropic's own API"),
+            "a keyless gateway may serve any value, priced from the catalog or not"
+        );
+        assert_eq!(non_anthropic_credential_host(&anthropic_member()), None);
+        assert_eq!(
+            non_anthropic_credential_host(&compatible_gateway()).as_deref(),
+            Some("gateway.example"),
+            "a compatible host the operator chose is named"
+        );
+    }
+
+    fn source_auth(value: serde_json::Value) -> crate::source_auth::SourceAuthConfig {
+        serde_json::from_value(value).expect("a source auth config")
+    }
+
+    #[test]
+    fn forwarding_needs_a_front_door_on_another_credential() {
+        let api_key_in = |field: &str| {
+            source_auth(serde_json::json!({
+                "type": "api_key",
+                "extraction": { "source": "http_header", "field": field },
+                "secret_id": "caller-keys"
+            }))
+        };
+        let jwt = source_auth(serde_json::json!({
+            "type": "jwt_bearer",
+            "jwt_verification_strategy_id": "entra",
+            "audiences": ["api://agent-stream"]
+        }));
+        let mtls = source_auth(serde_json::json!({
+            "type": "mtls",
+            "trust": { "type": "pinned", "certificate_ids": ["laptop"] },
+            "identity_binding": { "type": "fingerprint" }
+        }));
+
+        let front_door = |auth: Option<crate::source_auth::SourceAuthConfig>| {
+            let mut ide = ide_surface(true);
+            ide.source_auth = auth;
+            ide
+        };
+
+        assert_eq!(forwarding_front_door_reason(&front_door(None)), Some("it does not authenticate its callers"));
+        for (label, refused) in
+            [("x-api-key", api_key_in("X-API-Key")), ("authorization", api_key_in("Authorization")), ("jwt", jwt)]
+        {
+            assert!(forwarding_front_door_reason(&front_door(Some(refused))).is_some(), "{label}");
+        }
+        for (label, accepted) in [("own header", api_key_in("X-Agent-Stream-Key")), ("mtls", mtls.clone())] {
+            assert_eq!(forwarding_front_door_reason(&front_door(Some(accepted))), None, "{label}");
+        }
+
+        let mut bootstrapped = front_door(Some(mtls));
+        if let crate::pipes::PipeType::IDECatalog { config } = &mut bootstrapped.pipe_type {
+            config.client_auth = Some(
+                serde_json::from_value(serde_json::json!({ "oauth_identifier_id": "ide-front-door" }))
+                    .expect("a client auth config"),
+            );
+        }
+        assert_eq!(
+            forwarding_front_door_reason(&bootstrapped),
+            Some("it publishes a sign-in bootstrap, whose token clients send in Authorization"),
+            "a client that follows the bootstrap sends its sign-in token in Authorization"
         );
     }
 

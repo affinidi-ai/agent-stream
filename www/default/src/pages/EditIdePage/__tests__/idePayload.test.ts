@@ -166,6 +166,29 @@ describe('composeIdePayload', () => {
     expect(dispatchConfig(nodes).anthropic_passthrough).toEqual({ enabled: true });
   });
 
+  it('round-trips forwarding the caller credential, only while pass-through is on', () => {
+    const forwarding: IdeConfigLike = {
+      ...sourceConfig,
+      pipe_type: {
+        ...sourceConfig.pipe_type,
+        config: {
+          ...sourceConfig.pipe_type!.config,
+          anthropic_passthrough: { enabled: true, forward_caller_credential: true },
+        },
+      },
+    };
+    const nodes = nodesFromIde(forwarding, routing);
+    expect(dispatchConfig(nodes).anthropic_passthrough).toEqual({
+      enabled: true,
+      forward_caller_credential: true,
+    });
+
+    const passthroughOff = nodes.map(n =>
+      n.id === 'ide-catalog' ? { ...n, config: { ...n.config, anthropic_passthrough: false } } : n
+    );
+    expect(dispatchConfig(passthroughOff).anthropic_passthrough).toBeUndefined();
+  });
+
   it('omits source_auth when no caller-context node is present', () => {
     const nodes = nodesFromIde(sourceConfig, routing);
     const payload = composeIdePayload({

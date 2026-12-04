@@ -1046,7 +1046,7 @@ Every model call knows where its credentials came from
 
 | Source | Meaning | Owned? |
 | --- | --- | --- |
-| `client` | The caller's own key from the request | Yes |
+| `client` | The caller's own key from the request, or the caller's own Anthropic credential an IDE Surface's pass-through forwards | Yes |
 | `customer` | A secret of the Surface's tenant (`SurfaceSecrets::key_source`) | Yes |
 | `platform` | An appliance-wide (operator) secret, or no key | No |
 
@@ -1093,8 +1093,10 @@ flowchart TB
 
 ### Which calls are offered the caller's key
 
-The caller's key, and identity pass-through (`forward_caller_token`), are
-offered **only to the main call of the Surface's default upstream**:
+The caller's key, identity pass-through (`forward_caller_token`), and the caller's
+own credential an IDE Surface's Anthropic pass-through forwards
+(`forward_caller_credential`), are offered **only to the main call of the Surface's
+default upstream**:
 
 - `resolve_provider_headers` takes `main_call`, which is false for a Decider
   Candidate, the Summariser merger and every Comparer or Summariser Candidate.
@@ -1138,9 +1140,12 @@ identity, such as a Graph token for a Microsoft 365 Copilot member.
   carries a member's identity token);
 - from a value equal to a front-door credential
   (`SourceAuthMiddleware::is_front_door_credential`: the presented credential
-  with or without its scheme, or any key of an API-key front door's secret,
-  compared in constant time). This covers an SDK that fills `Authorization`
-  from the key it also sends in the front door's header.
+  with or without its scheme, any key of an API-key front door's secret,
+  compared in constant time, any active managed key of an API Key Provider
+  front door's `agent_id`, or any unexpired JWT a JWT front door's strategy and
+  audiences accept; a key or JWT that cannot be checked is withheld). This
+  covers an SDK that fills `Authorization` from the key it also sends in the
+  front door's header.
 
 So a Surface whose front door reads `Authorization` takes the caller's key from
 `X-Agent-Stream-Upstream-Authorization` alone. The sandbox treats its
@@ -1167,6 +1172,23 @@ provider bills the signed-in user (`LLMProviderExt::requires_forward_caller_toke
 the `copilot` wire schema), where it is `client`. The response cache keeps a separate
 scope for each forwarded token (see
 [`RESILIENCE_AND_CACHING.md`](RESILIENCE_AND_CACHING.md#keys-and-scopes)).
+
+### The caller's own credential on Anthropic pass-through
+
+An IDE Surface with `anthropic_passthrough.forward_caller_credential` puts the caller's
+`x-api-key`, else its `Authorization`, in `CallerCredentials::passthrough_credential`.
+`build_provider_headers` sends it unchanged in place of every provider credential header
+and labels the call `client`; an operator secret in the target headers makes it
+`platform`, as for any owned key sent beside one. `execute_anthropic_passthrough` refuses
+the call on any executor but the Surface's primary one, so the stored key is never sent
+in the caller's place. The IDE Surface's own source auth must read neither header, a value
+equal to a front-door credential (`SourceAuthMiddleware::is_front_door_credential`, with
+or without its scheme) is never forwarded, and a member that stores no key
+(`LLMHandler::upstream_stores_a_key`) is refused unless its provider is `anthropic`, whose
+API checks every credential (`forwarding_unsupported_reason`). The upstream's refusal of the credential, or its 429, is relayed with the caller's
+status and does not count against the circuit breaker, and a refusal of the credential
+gets a generic Anthropic error, never the provider's body; see
+[`IDE_SURFACES.md`](IDE_SURFACES.md#the-callers-own-credential).
 
 ### A refused caller key is final
 

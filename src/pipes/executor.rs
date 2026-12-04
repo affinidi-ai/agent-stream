@@ -2630,6 +2630,18 @@ impl PipeExecutor {
         let super::PipeType::LLM { provider, .. } = &self.config.pipe_type else {
             return Err(PipeError::RequestFailed("Only LLM pipes support Anthropic pass-through".to_string()));
         };
+        // Only the surface's own upstream is offered the caller's credential:
+        // another one would be sent the stored key in its place.
+        if caller
+            .passthrough_credential
+            .is_some()
+            && !self.primary
+        {
+            return Err(PipeError::RequestFailed(format!(
+                "[PIPE:{}] the caller's credential is sent only to the surface's own upstream",
+                self.config.id
+            )));
+        }
         let provider = provider.as_ref();
         strip_caller_body_key(&mut request_body);
         if request_body
@@ -2750,7 +2762,8 @@ impl PipeExecutor {
                 .circuit_breaker
                 .lock()
                 .await;
-            if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            let callers_own_limit = sent_caller_credential && status == reqwest::StatusCode::TOO_MANY_REQUESTS;
+            if status.is_server_error() || (status == reqwest::StatusCode::TOO_MANY_REQUESTS && !callers_own_limit) {
                 breaker.record_failure();
             } else if status.is_success() {
                 breaker.record_success();
@@ -6085,6 +6098,18 @@ impl PipeExecutor {
         )?;
         let caller_key_offered = main_call && self.primary;
 
+        // An IDE Surface's Anthropic pass-through that forwards the caller's
+        // own credential sends it in place of every provider credential. The
+        // caller's credential bills the caller, so the call is the caller's
+        // (an operator secret in the target headers still makes it the
+        // operator's, see `with_target_headers`). Its refusal is final.
+        if caller_key_offered && let Some((name, value)) = &caller.passthrough_credential {
+            let headers = headers_with_credential(provider, name.clone(), value.clone());
+            return self
+                .with_target_headers(headers, Some(KeySource::Client), true, &target_headers)
+                .await;
+        }
+
         // Identity pass-through: when enabled, forward the caller's validated
         // inbound bearer token as the outbound `Authorization: Bearer`
         // credential, skipping the stored API-key secret. Authoritative over
@@ -7849,12 +7874,21 @@ fn build_caller_token_headers(
     provider: &crate::pipes::types::llm::LLMProvider,
     caller: &CallerCredentials,
 ) -> Option<Vec<(String, String)>> {
-    use crate::pipes::types::llm_provider_ext::LLMProviderExt;
     let token = caller.forwarded_token()?;
+    Some(headers_with_credential(provider, "Authorization".to_string(), format!("Bearer {token}")))
+}
+
+/// `provider`'s headers with every credential header replaced by `name: value`.
+fn headers_with_credential(
+    provider: &crate::pipes::types::llm::LLMProvider,
+    name: String,
+    value: String,
+) -> Vec<(String, String)> {
+    use crate::pipes::types::llm_provider_ext::LLMProviderExt;
     let mut headers = provider.build_headers();
-    headers.retain(|(name, _)| !is_auth_header_name(name));
-    headers.push(("Authorization".to_string(), format!("Bearer {token}")));
-    Some(headers)
+    headers.retain(|(header, _)| !is_auth_header_name(header));
+    headers.push((name, value));
+    headers
 }
 
 /// Transform a Google Gemini generateContent response to OpenAI chat completion format.
@@ -9579,6 +9613,7 @@ mod tests {
             authorization: authorization.map(str::to_string),
             upstream_authorization: upstream.map(str::to_string),
             provider_key: None,
+            passthrough_credential: None,
         }
     }
 
@@ -10128,6 +10163,114 @@ mod tests {
             assert_eq!(base.header_values("anthropic-beta"), vec!["context-management-2025-06-27"]);
             assert_eq!(base.header_values("anthropic-version"), vec!["2023-06-01"]);
             assert_eq!(base.header_values("authorization"), vec!["Bearer MODEL"], "the Surface's stored key");
+        }
+
+        #[tokio::test]
+        async fn a_pass_through_call_sends_the_callers_own_credential_in_place_of_the_stored_key() {
+            use crate::pipes::anthropic_passthrough::PassthroughEndpoint;
+            for (name, value) in [("x-api-key", "sk-ant-own-key"), ("authorization", "Bearer sign-in-token")] {
+                let base = CaptureUpstream::replying(vec![json!({ "type": "message" })]).await;
+                let _allowed = allow_passthrough(&[&base]);
+                let caller = CallerCredentials {
+                    authorization: Some("Bearer sk-ant-own-key".to_string()),
+                    passthrough_credential: Some((name.to_string(), value.to_string())),
+                    ..Default::default()
+                };
+
+                let upstream = PipeExecutor::new_with_secrets(&anthropic_surface(&origin(&base)), Some(store()))
+                    .execute_anthropic_passthrough(anthropic_body(), PassthroughEndpoint::Messages, caller, &[])
+                    .await
+                    .expect("the upstream answers");
+
+                assert_eq!(upstream.key_source, KeySource::Client, "{name}: the caller's credential bills the caller");
+                assert!(upstream.sent_caller_credential, "{name}");
+                assert_eq!(base.header_values(name), vec![value.to_string()], "{name}: sent unchanged");
+                let other = if name == "x-api-key" {
+                    "authorization"
+                } else {
+                    "x-api-key"
+                };
+                assert!(
+                    base.header_values(other)
+                        .is_empty(),
+                    "{name}: no other credential, stored or caller's"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn an_operator_secret_in_the_upstream_headers_makes_a_forwarded_call_the_operators() {
+            use crate::pipes::anthropic_passthrough::PassthroughEndpoint;
+            let base = CaptureUpstream::replying(vec![json!({ "type": "message" })]).await;
+            let _allowed = allow_passthrough(&[&base]);
+            let mut config = anthropic_surface(&origin(&base));
+            config.upstream_headers = key_header("base-tunnel");
+            let caller = CallerCredentials {
+                passthrough_credential: Some(("x-api-key".to_string(), "sk-ant-own-key".to_string())),
+                ..Default::default()
+            };
+
+            let upstream = PipeExecutor::new_with_secrets(&config, Some(store()))
+                .execute_anthropic_passthrough(anthropic_body(), PassthroughEndpoint::Messages, caller, &[])
+                .await
+                .expect("the upstream answers");
+
+            assert_eq!(upstream.key_source, KeySource::Platform, "the operator's secret is sent too");
+            assert_eq!(base.header_values("x-api-key"), vec!["sk-ant-own-key".to_string()]);
+        }
+
+        #[tokio::test]
+        async fn a_429_on_the_callers_own_credential_leaves_the_breaker_closed() {
+            use crate::pipes::anthropic_passthrough::PassthroughEndpoint;
+            let refusal = json!({ "type": "error", "error": { "type": "rate_limit_error", "message": "slow down" } });
+            let base = CaptureUpstream::failing_with(StatusCode::TOO_MANY_REQUESTS, refusal).await;
+            let _allowed = allow_passthrough(&[&base]);
+            let mut config = anthropic_surface(&origin(&base));
+            config.circuit_breaker = Some(tripping_breaker());
+            let executor = PipeExecutor::new_with_secrets(&config, Some(store()));
+            let call = || {
+                executor.execute_anthropic_passthrough(
+                    anthropic_body(),
+                    PassthroughEndpoint::Messages,
+                    CallerCredentials {
+                        passthrough_credential: Some(("x-api-key".to_string(), "sk-ant-own-key".to_string())),
+                        ..Default::default()
+                    },
+                    &[],
+                )
+            };
+
+            for _ in 0..2 {
+                let answer = call()
+                    .await
+                    .expect("the caller's own limit is relayed, not a breaker refusal");
+                assert_eq!(
+                    answer
+                        .response
+                        .status()
+                        .as_u16(),
+                    429
+                );
+            }
+            assert_eq!(base.requests(), 2, "one caller's limit is not the upstream's health");
+        }
+
+        #[tokio::test]
+        async fn a_pass_through_call_to_another_upstream_refuses_the_callers_credential() {
+            use crate::pipes::anthropic_passthrough::PassthroughEndpoint;
+            let base = CaptureUpstream::replying(vec![json!({ "type": "message" })]).await;
+            let _allowed = allow_passthrough(&[&base]);
+            let caller = CallerCredentials {
+                passthrough_credential: Some(("x-api-key".to_string(), "sk-ant-own-key".to_string())),
+                ..Default::default()
+            };
+
+            let refused = PipeExecutor::for_target(&anthropic_surface(&origin(&base)), Some(store()))
+                .execute_anthropic_passthrough(anthropic_body(), PassthroughEndpoint::Messages, caller, &[])
+                .await;
+
+            assert!(matches!(refused, Err(PipeError::RequestFailed(_))), "{:?}", refused.err());
+            assert_eq!(base.requests(), 0, "neither the caller's credential nor the stored key is sent");
         }
 
         #[tokio::test]
@@ -11961,6 +12104,7 @@ mod tests {
                     authorization: Some(format!("Bearer {CALLER_KEY}")),
                     upstream_authorization: None,
                     provider_key: Some(CALLER_KEY.to_string()),
+                    passthrough_credential: None,
                 }
             }
 
@@ -12347,6 +12491,7 @@ mod tests {
                     authorization: Some("Bearer user-token".to_string()),
                     upstream_authorization: None,
                     provider_key: None,
+                    passthrough_credential: None,
                 };
 
                 let (_, metrics) = PipeExecutor::new_with_secrets(&config, Some(store()))
@@ -13550,6 +13695,7 @@ mod tests {
                         authorization: Some("Bearer user-token".to_string()),
                         upstream_authorization: None,
                         provider_key: None,
+                        passthrough_credential: None,
                     };
 
                     let refused = PipeExecutor::new_with_secrets(&config, Some(tenant_store()))

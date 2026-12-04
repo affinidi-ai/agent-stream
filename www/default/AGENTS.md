@@ -215,6 +215,13 @@ Surface's dispatch settings below its member list. **Anthropic pass-through**
 Its help text names what keeps a member from taking pass-through, as
 `anthropic_passthrough::unsupported_reason` refuses it, and says every member must be an
 Anthropic LLM Surface that takes it.
+Below it, **Use each caller's own Anthropic credential**
+(`ide-catalog-forward-caller-credential-toggle`, node field `forward_caller_credential`) is
+disabled until pass-through is on and is saved only with it, as
+`anthropic_passthrough.forward_caller_credential: true`; turning pass-through off clears it
+(one `updateFields` call). While it is on, a warning
+(`ide-catalog-forward-caller-credential-warning`) says each caller's credential goes to the
+host its member calls, which anyone who can edit the member can repoint.
 
 ### Caller Context
 

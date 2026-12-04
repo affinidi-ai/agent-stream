@@ -1659,7 +1659,7 @@ fn evaluate_open_policy(
     let mut policy_input = crate::surface_context::PolicyInput::new(
         "GET",
         path,
-        crate::surface_context::filter_sensitive_headers(headers),
+        crate::surface_context::filter_sensitive_headers(headers, &[pipe.source_auth.as_ref()]),
         "inbound",
         None,
         None,
