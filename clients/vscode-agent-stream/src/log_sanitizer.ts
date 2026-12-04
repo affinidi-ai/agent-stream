@@ -3,7 +3,7 @@ const CRLF = /[\r\n]/g;
 const BEARER_TOKEN = /\bBearer\s+([A-Za-z0-9._~+\/-]+=*)/gi;
 const BASIC_TOKEN = /\bBasic\s+([A-Za-z0-9._~+\/-]+=*)/gi;
 const AUTH_HEADER = /\b(Authorization|Proxy-Authorization|X-Agent-Stream-Upstream-Authorization)\s*[:=]\s*(?:(Bearer|Basic)\s+)?([^,;\s]+)/gi;
-const SECRET_HEADER = /\b(X-Api-Key|Api-Key|ApiKey|Ocp-Apim-Subscription-Key|Cookie|Set-Cookie)\s*[:=]\s*([^\r\n]+)/gi;
+const SECRET_HEADER = /\b(X-Api-Key|Api-Key|ApiKey|X-Agent-Stream-Key|Ocp-Apim-Subscription-Key|Cookie|Set-Cookie)\s*[:=]\s*([^\r\n]+)/gi;
 const JWT = /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g;
 const SENSITIVE_QUERY_KEYS = /^(access_token|api[-_]?key|apikey|authorization|client_secret|code|id_token|password|refresh_token|secret|token|x-api-key)$/i;
 const SENSITIVE_FIELD = /(?<![?&A-Za-z0-9_-])(["']?)(access_token|api[-_]?key|apikey|authorization|client_secret|id_token|password|refresh_token|secret|token|x-api-key)(\1)\s*[:=]\s*("[^"]*"|'[^']*'|[^,;&\s}]+)/gi;

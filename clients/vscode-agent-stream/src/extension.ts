@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 
 import { acquireToken } from './auth';
+import { registerClaudeCode } from './claude_code';
 import { initLog, log, logError, showLog } from './log';
 import { createProvider, resolveSignInConfig } from './provider';
 
@@ -97,6 +98,8 @@ export function activate(context: vscode.ExtensionContext): void {
       void vscode.window.showInformationMessage('Agent Stream: refreshing models from the IDE Surface.');
     }),
   );
+
+  registerClaudeCode(context);
 }
 
 export function deactivate(): void {

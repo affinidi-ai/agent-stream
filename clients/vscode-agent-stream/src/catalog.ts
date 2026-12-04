@@ -88,6 +88,8 @@ export interface IdeBootstrap {
   upstreams?: IdeUpstreamAuth[];
   models_path: string;
   chat_path: string;
+  /** Where a signed-in developer is issued a personal key for Claude Code; absent when the surface issues none. */
+  personal_key_path?: string;
 }
 
 /** A discovered model normalized for the VS Code chat provider. */

@@ -15,6 +15,12 @@ test('sanitizeLogMessage redacts bearer tokens and authorization headers', () =>
   assert.equal(sanitizeLogMessage('Bearer opaque-secret-token').includes('opaque-secret-token'), false);
 });
 
+test('sanitizeLogMessage redacts a personal key header line', () => {
+  const sanitized = sanitizeLogMessage('ANTHROPIC_CUSTOM_HEADERS=X-Agent-Stream-Key: ask_live_secret');
+  assert.equal(sanitized.includes('ask_live_secret'), false);
+  assert.match(sanitized, /X-Agent-Stream-Key: \[redacted\]/);
+});
+
 test('sanitizeLogMessage neutralizes CR, LF, and control characters', () => {
   const sanitized = sanitizeLogMessage('first\r\nFORGED: second\u0000third');
   assert.equal(sanitized.includes('\r'), false);

@@ -1,0 +1,19 @@
+branch: feat/claude-code-connect
+changes:
+  added:
+    - timestamp: '2026-11-30T23:47:42.000Z'
+      title: Connect Claude Code to an IDE Surface from VS Code or a terminal helper
+      description: >-
+        The Agent Stream Connector extension adds Agent Stream: Connect Claude Code to this
+        workspace, and clients/claude-code-connect adds a Python helper for terminal use.
+        Both sign the developer in, take a personal key from the IDE Surface, and write it
+        with the project into the repository's .claude/settings.local.json, which they keep
+        out of git. The project comes from the repository's committed Claude Code settings or
+        the developer's choice, the Access Point comes only from the developer's own
+        configuration, and the key is reused until a week before it expires. The extension
+        renews it in the background when VS Code can sign in silently.
+  changed: []
+  fixed: []
+  removed: []
+  security: []
+  breaking: []
