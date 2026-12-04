@@ -521,12 +521,12 @@ exactly as it was signed. Slack, email and Langfuse messages are not changed.
 
 Templates read the two values as `EVENT_ID` and `OCCURRED_AT`. `TIMESTAMP` is a deprecated
 name for `OCCURRED_AT` and renders the same value. Each time the appliance becomes Active it
-logs one warning for each saved integration whose template still uses `TIMESTAMP`, or, on a
-webhook or a stream, writes a top-level `timestamp` key; the warning names the integration's
-id and name only.
+logs one warning for each saved integration whose template or webhook custom header still
+uses `TIMESTAMP`, or whose webhook or stream template writes a top-level `timestamp` key; the
+warning names the integration's id and name only.
 
-`pipe.executed`, `pipe.error`, the budget, usage-alert and drift events also carry
-`event_id` and `occurred_at` in `NEW_STATE`.
+`pipe.executed`, `pipe.error`, the budget, usage-alert, drift and model lifecycle events
+also carry `event_id` and `occurred_at` in `NEW_STATE`.
 
 `NEW_STATE` carries the event's full JSON:
 
@@ -734,7 +734,8 @@ transient failure is retried:
 | --- | --- |
 | Webhook, Slack, Langfuse | A connection that cannot be made or is lost before an answer, a timeout, and the answers `408`, `425`, `429`, `500`, `502`, `503` and `504` |
 | Kafka | Message timed out, queue full, all brokers down, broker transport failure, request or operation timed out, leader not available, not leader for partition, broker or replica not available, network exception, not enough replicas (before or after append) |
-| Kinesis, Pulsar, Redis, email | A connection that cannot be made, and a timeout |
+| Redis | A connection that cannot be made or is lost (broken pipe, reset, end of stream), and a timeout. An entry may already be appended when the connection is lost; the retry carries the same `event_id` |
+| Kinesis, Pulsar, email | A connection that cannot be made, and a timeout |
 
 Every other failure is tried once: any other `4xx` (authentication and request errors among
 them), a configuration error, a secret that cannot be resolved, a destination the address

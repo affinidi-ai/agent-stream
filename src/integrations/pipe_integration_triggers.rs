@@ -830,6 +830,9 @@ fn drift_resolved_values(
 /// `model.deprecated`, `model.retiring` and `model.retired`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ModelLifecycleEvent {
+    /// `event_id` and `occurred_at`, fixed when the notice fires.
+    #[serde(flatten)]
+    pub stamp: EventStamp,
     pub surface_id: String,
     pub surface_name: String,
     pub model: String,
@@ -851,11 +854,8 @@ fn model_lifecycle_values(
     event_type: &str,
     event: &ModelLifecycleEvent,
 ) -> HashMap<String, String> {
-    let mut values = HashMap::from([
-        ("OLD_STATE".to_string(), String::new()),
-        ("NEW_STATE".to_string(), serde_json::to_string(event).unwrap_or_default()),
-        ("EVENT_TYPE".to_string(), event_type.to_string()),
-        ("TIMESTAMP".to_string(), chrono::Utc::now().to_rfc3339()),
+    let mut values = stamped_event_values(event_type, event, &event.stamp);
+    values.extend([
         ("SURFACE_ID".to_string(), event.surface_id.clone()),
         ("SURFACE_NAME".to_string(), event.surface_name.clone()),
         ("MODEL".to_string(), event.model.clone()),
@@ -1355,6 +1355,7 @@ mod usage_and_drift_event_tests {
     #[test]
     fn model_lifecycle_values_carry_surface_model_date_replacement_and_link() {
         let event = ModelLifecycleEvent {
+            stamp: EventStamp::default(),
             surface_id: "p1".into(),
             surface_name: "Support".into(),
             model: "gpt-old".into(),
@@ -1412,6 +1413,52 @@ mod usage_and_drift_event_tests {
                 .get("replacement")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_delivered_lifecycle_event_carries_its_event_id_and_time_and_no_timestamp() {
+        let stamp = EventStamp::at("2026-12-04T10:00:00.123456+00:00".to_string());
+        let values = model_lifecycle_values(
+            "model.retiring",
+            &ModelLifecycleEvent {
+                stamp: stamp.clone(),
+                surface_id: "p1".into(),
+                model: "gpt-old".into(),
+                stage: "retiring_7_days".into(),
+                ..Default::default()
+            },
+        );
+        let template = serde_json::json!({
+            "event_type": "${EVENT_TYPE}",
+            "model": "${MODEL}",
+            "timestamp": "${TIMESTAMP}"
+        });
+
+        for integration_type in ["webhook", "stream"] {
+            for content in [template.clone(), serde_json::Value::Null] {
+                let integration = crate::storage::Integration::new(
+                    "Lifecycle sink".to_string(),
+                    String::new(),
+                    integration_type.to_string(),
+                    serde_json::json!({}),
+                    content,
+                    "active".to_string(),
+                    Some("pipe".to_string()),
+                );
+                let body = crate::integrations::publishers::delivery_body(&integration, "s", "m", &values);
+                assert_eq!(body["event_id"], stamp.event_id.as_str(), "{integration_type}: {body}");
+                assert_eq!(body["occurred_at"], stamp.occurred_at.as_str(), "{integration_type}: {body}");
+                assert!(
+                    body.get("timestamp")
+                        .is_none(),
+                    "{integration_type}: {body}"
+                );
+            }
+        }
+        assert_eq!(values["TIMESTAMP"], stamp.occurred_at, "the deprecated alias renders the occurrence time");
+        let state: serde_json::Value = serde_json::from_str(&values["NEW_STATE"]).unwrap();
+        assert_eq!(state["event_id"], stamp.event_id.as_str(), "{state}");
+        assert_eq!(state["occurred_at"], stamp.occurred_at.as_str(), "{state}");
     }
 
     #[test]
