@@ -1,6 +1,6 @@
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import SecretsPage from '../SecretsPage';
 
 jest.mock('../../api', () => ({
@@ -85,5 +85,20 @@ describe('SecretsPage — API Keys tab', () => {
   it('shows an active key past its expiry as Expired', async () => {
     await renderTab();
     expect(screen.getByTestId('api-key-status-expired-1')).toHaveTextContent('Expired');
+  });
+
+  it.each([
+    ['expired', ['expired-1']],
+    ['active', ['personal-1', 'operator-1']],
+    ['personal', ['personal-1']],
+  ])('finds the keys whose shown state matches "%s"', async (term, shown) => {
+    await renderTab();
+    fireEvent.change(screen.getByPlaceholderText(/Filter Secrets, API Keys/), {
+      target: { value: term },
+    });
+    const listed = ['personal-1', 'operator-1', 'expired-1'].filter(keyId =>
+      screen.queryByTestId(`api-key-status-${keyId}`)
+    );
+    expect(listed).toEqual(shown);
   });
 });

@@ -1,12 +1,6 @@
 import React, { useCallback, useState } from 'react';
 import { apiClient, ApiKeyCreated, ApiKeyMeta } from '../api';
 import { DeleteButton } from '../components/shared/DeleteButton';
-import {
-  apiKeyStateBadge,
-  canRotateApiKey,
-  isApiKeyExpired,
-  isPersonalApiKey,
-} from '../utils/apiKeyStatus';
 
 // Modal component for displaying one-time secret
 const SecretModal: React.FC<{
@@ -619,22 +613,15 @@ const ApiKeysPage: React.FC = () => {
                             </td>
                             <td>
                               <strong>{key.client_id}</strong>
-                              {isPersonalApiKey(key) && (
-                                <span
-                                  className="badge text-bg-info ms-1"
-                                  title="Issued by an IDE Surface when this developer signed in"
-                                  data-testid={`apikey-personal-badge-${key.key_id}`}
-                                >
-                                  Personal
-                                </span>
-                              )}
                             </td>
                             <td>
                               <code>{key.prefix ?? key.key_id.slice(0, 8)}</code>
                             </td>
                             <td>
-                              <span className={`badge ${apiKeyStateBadge(key).className}`}>
-                                {apiKeyStateBadge(key).label}
+                              <span
+                                className={`badge badge-${key.status === 'active' ? 'success' : 'danger'}`}
+                              >
+                                {key.status}
                               </span>
                               {key.needs_rotation && (
                                 <span className="badge text-bg-warning ms-1">Rotate required</span>
@@ -656,9 +643,17 @@ const ApiKeysPage: React.FC = () => {
                             </td>
                             <td>
                               {key.expires_at ? (
-                                <small className={isApiKeyExpired(key) ? 'text-danger' : undefined}>
+                                <small
+                                  className={
+                                    new Date(key.expires_at).getTime() <= Date.now()
+                                      ? 'text-danger'
+                                      : undefined
+                                  }
+                                >
                                   {formatDate(key.expires_at)}
-                                  {isApiKeyExpired(key) ? ' (expired)' : ''}
+                                  {new Date(key.expires_at).getTime() <= Date.now()
+                                    ? ' (expired)'
+                                    : ''}
                                 </small>
                               ) : (
                                 <small className="text-muted">Never</small>
@@ -670,20 +665,18 @@ const ApiKeysPage: React.FC = () => {
                             <td>{key.use_count ?? '-'}</td>
                             <td>
                               <div className="btn-group btn-group-sm">
-                                {canRotateApiKey(key) && (
-                                  <button
-                                    className="btn btn-outline-warning"
-                                    title="Rotate key"
-                                    onClick={() => {
-                                      setSelectedKey(key);
-                                      setShowRotateModal(true);
-                                    }}
-                                  >
-                                    <i className="fas fa-sync-alt"></i>
-                                  </button>
-                                )}
                                 {key.status === 'active' && (
                                   <>
+                                    <button
+                                      className="btn btn-outline-warning"
+                                      title="Rotate key"
+                                      onClick={() => {
+                                        setSelectedKey(key);
+                                        setShowRotateModal(true);
+                                      }}
+                                    >
+                                      <i className="fas fa-sync-alt"></i>
+                                    </button>
                                     <button
                                       className="btn btn-outline-danger"
                                       title="Revoke key"
