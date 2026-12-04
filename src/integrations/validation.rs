@@ -74,9 +74,10 @@ pub async fn validate_all_integrations(storage: &IntegrationStorage) {
     }
 }
 
-/// Warns once for each saved integration whose template still uses
-/// `TIMESTAMP`, or, on a webhook or a stream, writes a top-level `timestamp`
-/// key, naming only the integration's id and name.
+/// Warns once for each saved integration whose template or webhook custom
+/// header still uses `TIMESTAMP`, or, on a webhook or a stream, whose template
+/// writes a top-level `timestamp` key, naming only the integration's id and
+/// name.
 fn warn_of_deprecated_timestamp(integrations: &[Integration]) {
     for integration in integrations
         .iter()
@@ -85,7 +86,7 @@ fn warn_of_deprecated_timestamp(integrations: &[Integration]) {
         warn!(
             integration_id = %integration.id,
             integration_name = %integration.name,
-            "Integration template uses TIMESTAMP or a top-level timestamp key: TIMESTAMP is deprecated and renders the event's occurrence time, as OCCURRED_AT does, and a webhook or stream delivery carries occurred_at and no top-level timestamp"
+            "Integration template or webhook header uses TIMESTAMP, or the template writes a top-level timestamp key: TIMESTAMP is deprecated and renders the event's occurrence time, as OCCURRED_AT does, and a webhook or stream delivery carries occurred_at and no top-level timestamp"
         );
     }
 }
@@ -118,7 +119,12 @@ fn uses_deprecated_timestamp(integration: &Integration) -> bool {
         .content
         .get("timestamp")
         .is_some();
-    writes_timestamp_key || names_variable(&integration.content, TIMESTAMP_ALIAS)
+    let header_names_timestamp = integration.integration_type == "webhook"
+        && integration
+            .configuration
+            .get("headers")
+            .is_some_and(|headers| names_variable(headers, TIMESTAMP_ALIAS));
+    writes_timestamp_key || header_names_timestamp || names_variable(&integration.content, TIMESTAMP_ALIAS)
 }
 
 /// Whether any text in `template` names the variable `name`.
@@ -161,11 +167,18 @@ mod tests {
 
     #[tokio::test]
     async fn each_integration_still_using_timestamp_is_named_at_startup() {
+        let with_headers = |name: &str, integration_type: &str, headers: Value| {
+            let mut integration = integration(name, integration_type, json!({ "event_id": "${EVENT_ID}" }));
+            integration.configuration = json!({ "url": "https://example.com", "headers": headers });
+            integration
+        };
         let integrations = vec![
             integration("nested-variable", "webhook", json!({ "event": { "at": "${TIMESTAMP}" } })),
             integration("top-level-key", "stream", json!({ "timestamp": "${OCCURRED_AT}" })),
             integration("dollar-variable", "slack", json!({ "text": "at $TIMESTAMP" })),
             integration("labelled-variable", "email", json!({ "body": "${TIMESTAMP:Time}" })),
+            with_headers("header-variable", "webhook", json!({ "X-Sent-At": "${TIMESTAMP}" })),
+            with_headers("header-occurred-at", "webhook", json!({ "X-Sent-At": "${OCCURRED_AT}" })),
             integration("nested-key", "webhook", json!({ "event_id": "${EVENT_ID}", "data": { "timestamp": "x" } })),
             integration("slack-key", "slack", json!({ "timestamp": "x" })),
             integration("default-payload", "webhook", Value::Null),
@@ -190,8 +203,12 @@ mod tests {
             })
             .map(|integration| integration.name.as_str())
             .collect();
-        assert_eq!(warned, ["nested-variable", "top-level-key", "dollar-variable", "labelled-variable"], "{logs}");
-        assert_eq!(warnings.len(), 4, "one warning per integration: {logs}");
+        assert_eq!(
+            warned,
+            ["nested-variable", "top-level-key", "dollar-variable", "labelled-variable", "header-variable"],
+            "{logs}"
+        );
+        assert_eq!(warnings.len(), 5, "one warning per integration: {logs}");
         assert!(!logs.contains('$'), "no template content is logged: {logs}");
     }
 
