@@ -417,14 +417,17 @@ fn csv_response(
     filename: &str,
     double_counted_before: Option<i64>,
 ) -> Response {
-    let mut headers = vec![
-        (header::CONTENT_TYPE.to_string(), "text/csv; charset=utf-8".to_string()),
-        (header::CONTENT_DISPOSITION.to_string(), format!("attachment; filename=\"{filename}\"")),
+    let headers = [
+        (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
+        (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{filename}\"")),
     ];
+    let mut response = (headers, render_csv(rows)).into_response();
     if let Some(before) = double_counted_before {
-        headers.push((DOUBLE_COUNTED_BEFORE_HEADER.to_string(), before.to_string()));
+        response
+            .headers_mut()
+            .insert(header::HeaderName::from_static(DOUBLE_COUNTED_BEFORE_HEADER), header::HeaderValue::from(before));
     }
-    (axum::response::AppendHeaders(headers), render_csv(rows)).into_response()
+    response
 }
 
 /// Escape a field for RFC 4180 CSV: wrap in quotes and double any inner quotes
@@ -600,7 +603,12 @@ mod tests {
     fn a_csv_report_carries_the_double_count_marker_only_when_its_window_starts_before_it() {
         let flagged = csv_response(&[], "r.csv", Some(200));
         assert_eq!(flagged.headers()[DOUBLE_COUNTED_BEFORE_HEADER], "200");
-        assert_eq!(flagged.headers()[header::CONTENT_TYPE], "text/csv; charset=utf-8");
+        let content_types: Vec<_> = flagged
+            .headers()
+            .get_all(header::CONTENT_TYPE)
+            .iter()
+            .collect();
+        assert_eq!(content_types, ["text/csv; charset=utf-8"]);
         let clean = csv_response(&[], "r.csv", None);
         assert!(
             clean
