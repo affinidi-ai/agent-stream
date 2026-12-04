@@ -1,0 +1,113 @@
+branch: fix/dispatched-usage-counted-once
+changes:
+  added:
+    - timestamp: '2026-12-04T11:04:36.000Z'
+      title: Mark usage that earlier versions may have counted twice
+      description: >-
+        Usage recorded before this version can count a call an IDE Surface dispatched
+        twice, and cannot be corrected. The first start over existing telemetry records
+        the instant, GET /v1/telemetry/history returns it as double_counted_before, the
+        spend report carries it when its window starts earlier (in the JSON body, and in
+        the x-agent-stream-double-counted-before header of the CSV), and the dashboard's
+        usage views show a notice for such windows.
+    - timestamp: '2026-12-04T11:04:36.000Z'
+      title: Add usage routes that list every Member's and Team's enforced figures
+      description: >-
+        GET /v1/members/usage returns, for every Member the caller can list, the spend and
+        tokens the budget gate enforces in that Member's own budget period, and
+        GET /v1/teams/usage does the same for Teams' current month, so a list can show
+        each one's enforced figure in one request. An access token limited to particular
+        Members or Teams gets only those.
+    - timestamp: '2026-12-04T12:30:00.000Z'
+      title: Mark which spend report rows count in its totals
+      description: >-
+        An IDE Surface's row repeats the calls its Catalogue members served, so the
+        report leaves it out of its totals. Each JSON row and the CSV's new last column
+        now carry in_totals, false on an IDE Surface's row, so anyone adding up the rows
+        can leave those rows out too instead of counting IDE traffic twice.
+  changed:
+    - timestamp: '2026-12-02T06:40:00.000Z'
+      title: Log the token split behind each dispatched call's cost
+      description: >-
+        A call's cost includes Anthropic prompt-cache writes and reads, which its token
+        count leaves out, so a Claude Code call could log a handful of tokens beside a
+        cost of tens of cents. The IDE Surface's completion log line now gives the call's
+        input, output, cache write (with its 1-hour part on a stream) and cache read
+        tokens, so its cost can be checked against the provider's prices.
+  fixed:
+    - timestamp: '2026-12-02T05:39:32.000Z'
+      title: Count each IDE-dispatched call once in Dashboard totals and streamed usage
+      description: >-
+        A call an IDE Surface dispatched to a Catalogue member was recorded for both
+        Surfaces. A streamed call added both records to the caller's Member and Team
+        usage series, so the spend report showed most IDE traffic, which streams, at twice
+        its spend and tokens. Every dispatched call, failure and guardrail rejection also
+        added both records to the appliance-wide spend, operational and rejection series,
+        the Dashboard's appliance-wide totals, charts and latency charts, the Prometheus
+        connection counters and the OpenTelemetry and CloudWatch exports, and the spend
+        report's Surface totals added the IDE Surface's row to its members' rows. The IDE
+        Surface's copy now counts only in its own figures, so it still shows its traffic
+        while every total counts the call once. Usage recorded before upgrading keeps the
+        double count; the dashboard and the spend report mark windows that include it.
+        Alert thresholds set against the doubled connection counts may need lowering.
+        Enforced budgets were never affected.
+    - timestamp: '2026-12-02T05:39:32.000Z'
+      title: Draw budget bars from billed cost and show billed spend on Usage tabs
+      description: >-
+        Member and Team budgets count only billed cost, but the budget bars on the Teams
+        and Members lists and a Team's Caps & Limits tab drew catalog cost, so calls on a
+        caller's own key filled a budget they never count against. The bars now draw
+        billed cost and say so, a Team's Caps & Limits tab shows the figure its budget is
+        enforced on, and a Team's or Member's Usage tab shows the billed amount under
+        Spend and in a Billed column.
+    - timestamp: '2026-12-04T10:48:04.000Z'
+      title: Record a refused call that already incurred spend as one failed call
+      description: >-
+        A call refused after a model call had run, such as a Judge block, was recorded as
+        two failed connections, one with the spend it incurred and one empty, so the
+        Surface's request count and error rate showed it twice. It is now recorded once,
+        with its spend.
+    - timestamp: '2026-12-04T10:48:04.000Z'
+      title: Show response-cache hits and refused calls' spend on the IDE Surface
+      description: >-
+        A response-cache hit and the spend of a call refused after a model call had run
+        were recorded on the Catalogue member only, so the IDE Surface that dispatched
+        them showed less traffic and cost than its members. Both now appear in the IDE
+        Surface's own Monitoring and activity log, without adding to any total.
+    - timestamp: '2026-12-04T10:48:04.000Z'
+      title: Leave IDE Surfaces out of the Tasks page's request, token and cost totals
+      description: >-
+        The Tasks page's totals added every Surface's stats, so a call an IDE Surface
+        dispatched counted twice. They, and the Dashboard's response-cache totals, now
+        leave out IDE Surfaces, whose stats repeat their members' calls.
+    - timestamp: '2026-12-04T11:04:36.000Z'
+      title: Show each Member's and Team's enforced figure on the Members and Teams lists
+      description: >-
+        The lists' budget bars summed telemetry for the calendar month, so a Member whose
+        budget period resets on another day showed a different figure from the one the
+        budget enforces, and usage an earlier version counted twice inflated the bars. The
+        bars now show the enforced figures from the new usage routes.
+    - timestamp: '2026-12-04T11:04:36.000Z'
+      title: Count a Team's per-Member usage rows within that Team only
+      description: >-
+        A Team's Usage tab showed each Member's usage across all their Teams, so a Member
+        on several projects showed the same figure in every Team. Usage is now also
+        recorded per Member within each Team, and the rows read it. Usage recorded
+        before upgrading has no such series.
+    - timestamp: '2026-12-04T13:10:00.000Z'
+      title: Say when budget figures could not be loaded instead of showing empty bars
+      description: >-
+        When the Members or Teams list could not read the enforced budget figures, every
+        budget bar showed 0%, which looked like no spend. The lists now show a notice
+        that the figures could not be loaded and a dash in place of each bar.
+    - timestamp: '2026-12-04T13:10:00.000Z'
+      title: Wait for the Surface list before showing totals that leave out IDE Surfaces
+      description: >-
+        The Dashboard's response-cache totals and the Tasks page's request, token and
+        cost totals leave out IDE Surfaces, but while the Surface list was loading, or
+        if it failed, they showed the totals with IDE Surfaces included, counting their
+        calls twice. The Dashboard's cache cards now wait for the list and the Tasks
+        totals show a dash until it loads.
+  removed: []
+  security: []
+  breaking: []

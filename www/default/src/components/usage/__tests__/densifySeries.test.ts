@@ -21,20 +21,32 @@ describe('densifySeries', () => {
     const jun30 = jun27 + 3 * DAY;
     const out = densifySeries(
       usage([
-        { t: jun27, cost: 1, tokens: 10, requests: 2 },
-        { t: jun30, cost: 4, tokens: 40, requests: 5 },
+        { t: jun27, cost: 1, billed_cost: 1, tokens: 10, requests: 2 },
+        { t: jun30, cost: 4, billed_cost: 4, tokens: 40, requests: 5 },
       ])
     );
     expect(out.points.map(p => p.t)).toEqual([jun27, jun27 + DAY, jun27 + 2 * DAY, jun30]);
     // Real samples are preserved; the two inserted gap buckets are zeroed.
-    expect(out.points[0]).toEqual({ t: jun27, cost: 1, tokens: 10, requests: 2 });
-    expect(out.points[1]).toEqual({ t: jun27 + DAY, cost: 0, tokens: 0, requests: 0 });
-    expect(out.points[2]).toEqual({ t: jun27 + 2 * DAY, cost: 0, tokens: 0, requests: 0 });
-    expect(out.points[3]).toEqual({ t: jun30, cost: 4, tokens: 40, requests: 5 });
+    expect(out.points[0]).toEqual({ t: jun27, cost: 1, billed_cost: 1, tokens: 10, requests: 2 });
+    expect(out.points[1]).toEqual({
+      t: jun27 + DAY,
+      cost: 0,
+      billed_cost: 0,
+      tokens: 0,
+      requests: 0,
+    });
+    expect(out.points[2]).toEqual({
+      t: jun27 + 2 * DAY,
+      cost: 0,
+      billed_cost: 0,
+      tokens: 0,
+      requests: 0,
+    });
+    expect(out.points[3]).toEqual({ t: jun30, cost: 4, billed_cost: 4, tokens: 40, requests: 5 });
   });
 
   it('leaves a series with fewer than two points unchanged', () => {
-    const one = usage([{ t: 1_719_446_400, cost: 1, tokens: 1, requests: 1 }]);
+    const one = usage([{ t: 1_719_446_400, cost: 1, billed_cost: 1, tokens: 1, requests: 1 }]);
     expect(densifySeries(one).points).toHaveLength(1);
     expect(densifySeries(usage([])).points).toHaveLength(0);
   });
@@ -43,8 +55,8 @@ describe('densifySeries', () => {
     const t0 = 1_719_446_400;
     const out = densifySeries(
       usage([
-        { t: t0 + DAY, cost: 2, tokens: 0, requests: 1 },
-        { t: t0, cost: 1, tokens: 0, requests: 1 },
+        { t: t0 + DAY, cost: 2, billed_cost: 2, tokens: 0, requests: 1 },
+        { t: t0, cost: 1, billed_cost: 1, tokens: 0, requests: 1 },
       ])
     );
     expect(out.points.map(p => p.t)).toEqual([t0, t0 + DAY]);
@@ -58,8 +70,8 @@ describe('densifySeries', () => {
       resolution: '30s',
       step_secs: 30,
       points: [
-        { t: t0, cost: 1, tokens: 0, requests: 1 },
-        { t: t0 + 31_536_000, cost: 1, tokens: 0, requests: 1 },
+        { t: t0, cost: 1, billed_cost: 1, tokens: 0, requests: 1 },
+        { t: t0 + 31_536_000, cost: 1, billed_cost: 1, tokens: 0, requests: 1 },
       ],
     };
     expect(densifySeries(sparse).points).toHaveLength(2);
@@ -73,24 +85,42 @@ describe('densifySeries', () => {
     const day0 = 1_719_446_400; // day-aligned
     const from = day0; // window covers three day-buckets: day0, +1d, +2d
     const to = day0 + 2 * DAY;
-    const out = densifySeries(usage([{ t: day0 + DAY, cost: 5, tokens: 50, requests: 3 }]), {
-      from,
-      to,
-    });
+    const out = densifySeries(
+      usage([{ t: day0 + DAY, cost: 5, billed_cost: 5, tokens: 50, requests: 3 }]),
+      {
+        from,
+        to,
+      }
+    );
     // Grid: day0, day0+DAY, day0+2*DAY (floor(to/DAY)*DAY) → three equal slots.
     expect(out.points.map(p => p.t)).toEqual([day0, day0 + DAY, day0 + 2 * DAY]);
-    expect(out.points[0]).toEqual({ t: day0, cost: 0, tokens: 0, requests: 0 });
-    expect(out.points[1]).toEqual({ t: day0 + DAY, cost: 5, tokens: 50, requests: 3 });
-    expect(out.points[2]).toEqual({ t: day0 + 2 * DAY, cost: 0, tokens: 0, requests: 0 });
+    expect(out.points[0]).toEqual({ t: day0, cost: 0, billed_cost: 0, tokens: 0, requests: 0 });
+    expect(out.points[1]).toEqual({
+      t: day0 + DAY,
+      cost: 5,
+      billed_cost: 5,
+      tokens: 50,
+      requests: 3,
+    });
+    expect(out.points[2]).toEqual({
+      t: day0 + 2 * DAY,
+      cost: 0,
+      billed_cost: 0,
+      tokens: 0,
+      requests: 0,
+    });
   });
 
   it('fills leading and trailing empty spans across a window with one data point', () => {
     // A single data point mid-window still yields a full grid across the window.
     const day0 = 1_719_446_400;
-    const out = densifySeries(usage([{ t: day0 + 2 * DAY, cost: 1, tokens: 1, requests: 1 }]), {
-      from: day0,
-      to: day0 + 4 * DAY,
-    });
+    const out = densifySeries(
+      usage([{ t: day0 + 2 * DAY, cost: 1, billed_cost: 1, tokens: 1, requests: 1 }]),
+      {
+        from: day0,
+        to: day0 + 4 * DAY,
+      }
+    );
     expect(out.points.map(p => p.t)).toEqual([
       day0,
       day0 + DAY,
@@ -115,7 +145,7 @@ describe('densifySeries', () => {
         key: 'surfaces:all',
         resolution: '1h',
         step_secs: HOUR,
-        points: [{ t: day0 + 16 * HOUR, cost: 1, tokens: 1, requests: 1 }],
+        points: [{ t: day0 + 16 * HOUR, cost: 1, billed_cost: 1, tokens: 1, requests: 1 }],
       },
       { from, to }
     );
@@ -142,7 +172,7 @@ describe('densifySeries', () => {
         key: 'surfaces:all',
         resolution: '1h',
         step_secs: HOUR,
-        points: [{ t: day0 + 16 * HOUR, cost: 1, tokens: 1, requests: 1 }],
+        points: [{ t: day0 + 16 * HOUR, cost: 1, billed_cost: 1, tokens: 1, requests: 1 }],
       },
       { from, to }
     );

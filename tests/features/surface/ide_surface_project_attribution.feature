@@ -17,7 +17,33 @@ Feature: IDE Surface project attribution
     And provider "bravo" received 1 chat completion request
     And team "payments" accounting reports 10 total tokens
     And team "search" accounting reports 0 total tokens
+    And the Teams usage list reports 10 total tokens for team "payments"
+    And the Teams usage list reports 0 total tokens for team "search"
+    And the Members usage list reports 10 total tokens for member "dana"
+    And team "payments" telemetry attributes 10 tokens to member "dana"
+    And team "search" telemetry attributes 0 tokens to member "dana"
     And the spend report attributes 10 tokens to team "payments"
+    And LLM Surface "alpha-chat" telemetry reports 10 total tokens
+    And IDE Surface "developer-tools" telemetry reports 10 total tokens
+    And the spend report counts 10 tokens across every Surface
+
+  Scenario: A streamed request's usage counts once against the project it names
+    Given provider "bravo" can stream chat completion "Hello from bravo"
+    And the operator can use the Admin API
+    And the operator has published LLM Surface "alpha-chat" for route "/ide-alpha-chat" targeting provider "bravo"
+    And LLM Surface "alpha-chat" enforces member and team usage
+    And member "dana" is identified by header "X-Caller-Email" value "dana@example.com"
+    And team "payments" contains member "dana" without a usage cap
+    And team "search" contains member "dana" without a usage cap
+    And the operator has published IDE Surface "developer-tools" for route "/ide-chat"
+    And IDE Surface "developer-tools" publishes LLM Surface "alpha-chat" as model "alpha"
+    And IDE Surface "developer-tools" attributes usage to the project each request names
+    When member "dana" streams model "alpha" through IDE Surface "developer-tools" for project "payments"
+    Then the caller receives an OpenAI-compatible event stream containing "Hello from bravo"
+    And the spend report attributes 10 tokens to team "payments"
+    And the spend report attributes 0 tokens to team "search"
+    And IDE Surface "developer-tools" telemetry reports 10 total tokens
+    And the spend report counts 10 tokens across every Surface
 
   Scenario: A caller cannot charge a project they are not part of
     Given provider "bravo" can return chat completions

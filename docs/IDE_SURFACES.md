@@ -227,12 +227,24 @@ The IDE front door's credential authenticates the caller only:
 
 Every dispatched execution is recorded on the member Surface and mirrored onto
 the IDE Surface (`mirror_front_door_execution`): usage telemetry, operational
-metrics, cost, the activity log and a `[PIPE:{ide}]` log line. Failures and
-guard rejections are mirrored too. So the IDE Surface's own Monitoring and Logs
-show its traffic, and the cost recorded on it equals the member's cost for the
-same execution. The caller's Member and Team usage and rejection series are recorded
-from the member Surface only, so a dispatched call counts once in them and in the spend
-report.
+metrics, cost, the activity log and a `[PIPE:{ide}]` log line. The log line names
+the member and gives the call's input, output, prompt-cache write (with its 1-hour
+part, on a stream) and cache read tokens beside its cost, since the cost includes
+cache tokens the token count leaves out. Failures, guard rejections with the spend
+they incurred, and response-cache hits are mirrored too. So the IDE Surface's own
+Monitoring and Logs show its traffic, and the cost recorded on it equals the member's
+cost for the same execution.
+
+The mirror feeds only the IDE Surface's own series (`surface:{ide}`, its stages,
+`ops:surface:{ide}` and `rejection:surface:{ide}:*`), and its connection record is
+tagged `front_door`. The member's record is the one that counts the call in the
+appliance-wide series (`surfaces:all`, `ops:all`, `rejection:all:*`), the Dashboard's
+appliance-wide totals and charts, the Prometheus, OpenTelemetry and CloudWatch
+exports, and the caller's Member and Team series, so each dispatched call is counted
+there once. The spend report lists the IDE Surface's row but leaves it out of its
+totals. Usage recorded by Agent Stream 1.0.2 and earlier can still count such a call
+twice; the dashboard and the spend report mark it
+([USAGE_LIMITS_AND_ATTRIBUTION.md](USAGE_LIMITS_AND_ATTRIBUTION.md#usage-recorded-by-agent-stream-102-and-earlier)).
 
 ## Anthropic pass-through
 

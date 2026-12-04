@@ -224,11 +224,28 @@ impl AdminClient {
         path: &str,
         token: &str,
     ) -> RecordedResponse {
+        self.get_admin_json_with_bearer_and_headers(path, token, [])
+            .await
+    }
+
+    /// GET an admin route with management access token `token`, sending
+    /// `headers` too, such as the tenant header a resource-restricted token
+    /// requires.
+    pub async fn get_admin_json_with_bearer_and_headers<'a, const N: usize>(
+        &self,
+        path: &str,
+        token: &str,
+        headers: [(&'a str, &'a str); N],
+    ) -> RecordedResponse {
         let url = format!("{}{}{}", self.base_url, self.admin_prefix, path);
-        let response = self
+        let mut request = self
             .client
             .get(url)
-            .bearer_auth(token)
+            .bearer_auth(token);
+        for (name, value) in headers {
+            request = request.header(name, value);
+        }
+        let response = request
             .send()
             .await
             .expect("management access-token request should complete");

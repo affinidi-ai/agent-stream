@@ -1,4 +1,5 @@
 import type { EntityStatus } from '../../generated/EntityStatus';
+import type { MemberUsageReport } from '../../components/usage/usageReports';
 
 export interface Team {
   id: string;
@@ -15,22 +16,17 @@ export interface Team {
   updated_at?: string;
 }
 
-export interface MemberUsageReport {
-  member_id: string;
-  label: string;
-  total_cost: number;
-  total_tokens: number;
-  monthly_budget_usd?: number | null;
-  monthly_token_cap?: number | null;
-}
-
-export interface TeamUsageReport {
+/** A team's usage for the current UTC calendar month, as `/teams/usage` lists it. */
+export interface TeamUsageSummary {
   team_id: string;
   name: string;
   total_cost: number;
   total_tokens: number;
   monthly_budget_usd?: number | null;
   monthly_token_cap?: number | null;
+}
+
+export interface TeamUsageReport extends TeamUsageSummary {
   members: MemberUsageReport[];
 }
 

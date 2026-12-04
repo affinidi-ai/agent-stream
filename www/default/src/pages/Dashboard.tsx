@@ -23,6 +23,7 @@ import { useChartAxisColors } from '../utils/chartTheme';
 import RejectionBreakdown from '../components/usage/RejectionBreakdown';
 import RejectionTimeline from '../components/usage/RejectionTimeline';
 import TimeRangeScrubber, { type SparkMetric } from '../components/usage/TimeRangeScrubber';
+import UsageHistoryNotice from '../components/usage/UsageHistoryNotice';
 import { useChartKind } from '../components/usage/chartPrefs';
 import { useDragWindow } from '../components/usage/useDragWindow';
 import { useOpsSeries } from '../components/usage/useOpsSeries';
@@ -42,6 +43,7 @@ import {
 } from '../components/usage/usageSeries';
 import { CHART_PALETTE, UI_COLORS } from '../utils/uiPalette';
 import { formatBytes } from '../utils/stringUtils';
+import { useIdeSurfaceIds, withoutIdeSurfaces } from '../utils/ideSurfaceStats';
 
 // Register Chart.js components
 ChartJS.register(
@@ -72,6 +74,7 @@ const Dashboard: React.FC = () => {
 
   // Get the currently active stats (global or filtered)
   const stats = getCurrentStats();
+  const ideSurfaceIds = useIdeSurfaceIds();
 
   // Mark as loaded once we have stats
   if (stats && !hasLoadedOnce.current) {
@@ -771,21 +774,30 @@ const Dashboard: React.FC = () => {
 
   // stats is already declared at the top of the component
   const pipeStats = stats?.metrics?.pipe_stats ?? [];
-  // Response-cache effectiveness summed across every surface.
-  const cacheTotals = (pipeStats as any[]).reduce(
-    (acc, p) => ({
-      hits: acc.hits + (p.cache_hits ?? 0),
-      savedCost: acc.savedCost + (p.cache_saved_cost ?? 0),
-      savedTokens: acc.savedTokens + (p.cache_saved_tokens ?? 0),
-      requests: acc.requests + (p.total_requests ?? 0),
-    }),
-    { hits: 0, savedCost: 0, savedTokens: 0, requests: 0 }
-  );
+  // Response-cache effectiveness summed across every surface. IDE Surfaces are
+  // left out: their stats repeat calls their Catalogue members already hold. No
+  // totals until the IDE Surfaces are known.
+  const cacheTotals =
+    withoutIdeSurfaces(pipeStats as any[], ideSurfaceIds)?.reduce(
+      (acc, p) => ({
+        hits: acc.hits + (p.cache_hits ?? 0),
+        savedCost: acc.savedCost + (p.cache_saved_cost ?? 0),
+        savedTokens: acc.savedTokens + (p.cache_saved_tokens ?? 0),
+        requests: acc.requests + (p.total_requests ?? 0),
+      }),
+      { hits: 0, savedCost: 0, savedTokens: 0, requests: 0 }
+    ) ?? null;
 
   return (
     <div className="container-fluid" data-testid="page-dashboard">
       {/* Statistics Cards Row */}
       <div id="statistics-section"></div>
+
+      <UsageHistoryNotice
+        windowSecs={win.committed.windowSecs}
+        endOffset={win.committed.endOffset}
+        data-testid="dashboard-usage-history-notice"
+      />
 
       {/* Pipe Metrics Row — always shown */}
       <div className="row">
@@ -887,13 +899,15 @@ const Dashboard: React.FC = () => {
       </div>
 
       {/* Response-cache effectiveness across all surfaces. */}
-      <CacheStatsCards
-        variant="stat"
-        cacheHits={cacheTotals.hits}
-        cacheSavedCost={cacheTotals.savedCost}
-        cacheSavedTokens={cacheTotals.savedTokens}
-        totalRequests={cacheTotals.requests}
-      />
+      {cacheTotals && (
+        <CacheStatsCards
+          variant="stat"
+          cacheHits={cacheTotals.hits}
+          cacheSavedCost={cacheTotals.savedCost}
+          cacheSavedTokens={cacheTotals.savedTokens}
+          totalRequests={cacheTotals.requests}
+        />
+      )}
 
       {/* Charts: every chart shares one dragged window (the rail under each) */}
       <div id="metrics-section"></div>

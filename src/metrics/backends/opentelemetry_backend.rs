@@ -325,7 +325,10 @@ impl MetricsBackend for OpenTelemetryMetricsBackend {
         trace!("Exporting {} connections to OpenTelemetry", connections.len());
 
         // Export connection metrics
-        for conn in connections {
+        for conn in connections
+            .iter()
+            .filter(|conn| conn.counts_appliance_wide())
+        {
             self.record_connection(conn);
         }
 

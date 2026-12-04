@@ -2723,6 +2723,7 @@ pub async fn run_axum_proxy(
             .storage_paths
             .telemetry
             .clone();
+        crate::telemetry::init_usage_history(&telemetry_path, chrono::Utc::now().timestamp()).await;
         let telemetry_store = Arc::new(crate::telemetry::TelemetryStore::new(telemetry_path).await);
         promotion_reloads.push(telemetry_store.clone());
         crate::telemetry::set_global_telemetry_store(telemetry_store);

@@ -9,9 +9,11 @@
 //! future surface type inherits time-series for free by emitting the same
 //! `(key, cost, tokens)` samples.
 
+mod history;
 mod store;
 mod types;
 
+pub use history::{double_counted_before, init_usage_history};
 pub use store::{TelemetryStore, global_telemetry_store, set_global_telemetry_store};
 pub use types::SeriesResponse;
 
@@ -104,6 +106,15 @@ pub fn member_key(member_id: &str) -> String {
 /// Series key for one team's spend/tokens aggregated across every surface.
 pub fn team_key(team_id: &str) -> String {
     format!("team:{team_id}")
+}
+
+/// Series key for one member's spend/tokens attributed to one team, so a team's
+/// view breaks its own usage down by member.
+pub fn team_member_key(
+    team_id: &str,
+    member_id: &str,
+) -> String {
+    format!("team:{team_id}:member:{member_id}")
 }
 
 /// Reserved category id recorded once per rejection (in addition to each
@@ -216,35 +227,80 @@ pub async fn record_rejection(
         .await;
 }
 
+/// The rejection samples for an IDE Surface's copy of a call it dispatched:
+/// its own surface and stage scopes only, since its Catalogue member's
+/// record counts the rejection appliance-wide and against the member and teams.
+fn build_front_door_rejection_samples(
+    pipe_id: &str,
+    stage_label: &str,
+    categories: &[String],
+) -> Vec<(String, f64, u64)> {
+    let appliance_wide = rejection_all_key("");
+    build_rejection_samples(pipe_id, stage_label, categories, None, &[])
+        .into_iter()
+        .filter(|(key, _, _)| !key.starts_with(&appliance_wide))
+        .collect()
+}
+
+/// Record a rejection on a call an IDE Surface dispatched under the IDE
+/// Surface's own scopes, like [`record_front_door_execution`].
+pub async fn record_front_door_rejection(
+    pipe_id: &str,
+    stage_label: &str,
+    categories: &[String],
+) {
+    let Some(store) = global_telemetry_store() else {
+        return;
+    };
+    let samples = build_front_door_rejection_samples(pipe_id, stage_label, categories);
+    store
+        .record_many(&samples, chrono::Utc::now())
+        .await;
+}
+
 /// Garbage-collect a soft-deleted member's usage series (memory + disk). The
 /// member record is retained as `status: deleted`, but its graph can never
-/// accrue again, so the series is dropped to bound store growth. Removes both
-/// the member grand total and every per-surface (`member:{id}:surface:*`) series.
-/// No-op when no telemetry store is registered.
+/// accrue again, so the series is dropped to bound store growth. Removes the
+/// member grand total, every per-surface (`member:{id}:surface:*`) series and
+/// the member's series in each team (`team:*:member:{id}`). No-op when no
+/// telemetry store is registered.
 pub async fn remove_member_series(member_id: &str) {
     if let Some(store) = global_telemetry_store() {
-        let exact = member_key(member_id);
-        let prefix = format!("{exact}:");
-        let rejection_prefix = format!("rejection:member:{member_id}:");
         store
-            .delete_series_matching(&KeyMatch::Any(vec![
-                KeyMatch::Exact(exact),
-                KeyMatch::Prefix(prefix),
-                KeyMatch::Prefix(rejection_prefix),
-            ]))
+            .delete_series_matching(&member_series(member_id))
             .await;
     }
 }
 
-/// Garbage-collect a soft-deleted team's usage series (memory + disk).
+fn member_series(member_id: &str) -> KeyMatch {
+    let exact = member_key(member_id);
+    let prefix = format!("{exact}:");
+    KeyMatch::Any(vec![
+        KeyMatch::Exact(exact),
+        KeyMatch::Prefix(prefix),
+        KeyMatch::Suffix(format!(":member:{member_id}")),
+        KeyMatch::Prefix(format!("rejection:member:{member_id}:")),
+    ])
+}
+
+/// Garbage-collect a soft-deleted team's usage series (memory + disk),
+/// including each member's series in the team.
 pub async fn remove_team_series(team_id: &str) {
     if let Some(store) = global_telemetry_store() {
-        let exact = team_key(team_id);
-        let rejection_prefix = format!("rejection:team:{team_id}:");
         store
-            .delete_series_matching(&KeyMatch::Any(vec![KeyMatch::Exact(exact), KeyMatch::Prefix(rejection_prefix)]))
+            .delete_series_matching(&team_series(team_id))
             .await;
     }
+}
+
+fn team_series(team_id: &str) -> KeyMatch {
+    let exact = team_key(team_id);
+    let prefix = format!("{exact}:");
+    KeyMatch::Any(vec![
+        KeyMatch::Exact(exact),
+        KeyMatch::Prefix(prefix),
+        KeyMatch::Prefix(format!("rejection:team:{team_id}:")),
+    ])
 }
 
 /// Garbage-collect a soft-deleted surface's usage series — its grand total, every
@@ -326,8 +382,8 @@ fn build_samples(
             .unwrap_or_default(),
     );
     // surfaces:all + surface grand total + up to 4 stages + (member grand total
-    // & member-per-surface) + one per team.
-    let mut samples: Vec<(String, Sample)> = Vec::with_capacity(2 + keys.stages.len() + 2 + team_ids.len());
+    // & member-per-surface) + per team (and the member within it).
+    let mut samples: Vec<(String, Sample)> = Vec::with_capacity(2 + keys.stages.len() + 2 + 2 * team_ids.len());
     samples.push((all_surfaces_key(), total));
     samples.push((keys.surface.clone(), total));
     for (key, stage) in keys.stages.iter().zip(stages) {
@@ -344,6 +400,9 @@ fn build_samples(
     }
     for team in team_ids {
         samples.push((team_key(team), total));
+        if let Some(member) = member_id {
+            samples.push((team_member_key(team, member), total));
+        }
     }
     samples
 }
@@ -371,6 +430,43 @@ pub async fn record_pipe_execution(
     };
     let keys = surface_keys(pipe_id);
     let samples = build_samples(&keys, pipe_id, [llm, judge, jury, decider], key_source, member_id, team_ids);
+    store
+        .record_samples(samples, chrono::Utc::now())
+        .await;
+}
+
+/// The samples for an IDE Surface's copy of a call it dispatched: its own
+/// grand total and stages only. The Catalogue member that served the call
+/// records it appliance-wide and against the caller's member and teams.
+fn front_door_samples(
+    keys: &SurfaceKeys,
+    pipe_id: &str,
+    stages: [&StageUsage; 4],
+    key_source: Option<KeySource>,
+) -> Vec<(String, Sample)> {
+    let all_surfaces = all_surfaces_key();
+    build_samples(keys, pipe_id, stages, key_source, None, &[])
+        .into_iter()
+        .filter(|(key, _)| *key != all_surfaces)
+        .collect()
+}
+
+/// Record a call an IDE Surface dispatched under the IDE Surface's own series,
+/// so its Monitoring tab shows the call while the appliance-wide, member and
+/// team series count it once, from its Catalogue member's record.
+pub async fn record_front_door_execution(
+    pipe_id: &str,
+    llm: &StageUsage,
+    judge: &StageUsage,
+    jury: &StageUsage,
+    decider: &StageUsage,
+    key_source: Option<KeySource>,
+) {
+    let Some(store) = global_telemetry_store() else {
+        return;
+    };
+    let keys = surface_keys(pipe_id);
+    let samples = front_door_samples(&keys, pipe_id, [llm, judge, jury, decider], key_source);
     store
         .record_samples(samples, chrono::Utc::now())
         .await;
@@ -451,9 +547,99 @@ mod tests {
         assert!(sample_keys.contains(&"member:m1:surface:p1"));
         assert!(sample_keys.contains(&"team:t1"));
         assert!(sample_keys.contains(&"team:t2"));
+        assert!(sample_keys.contains(&"team:t1:member:m1"));
+        assert!(sample_keys.contains(&"team:t2:member:m1"));
         // Member/team carry the grand total, not a stage figure.
         let member = sample(&s, "member:m1");
         assert_eq!((member.cost, member.tokens), (2.0, 20));
+        let in_team = sample(&s, "team:t1:member:m1");
+        assert_eq!((in_team.cost, in_team.tokens, in_team.requests), (2.0, 20, 1));
+    }
+
+    #[test]
+    fn samples_without_a_member_record_no_member_in_team() {
+        let keys = compute_surface_keys("p1");
+        let teams = vec!["t1".to_string()];
+        let idle = StageUsage::default();
+        let llm = usage(1.0, 1.0, 10, KeySourceCounts::one(KeySource::Platform));
+        let s = build_samples(&keys, "p1", [&llm, &idle, &idle, &idle], Some(KeySource::Platform), None, &teams);
+        assert!(sample_keys(&s).contains(&"team:t1"));
+        assert!(
+            !sample_keys(&s)
+                .iter()
+                .any(|k| k.starts_with("team:t1:"))
+        );
+    }
+
+    #[test]
+    fn member_gc_covers_the_member_in_every_team_but_no_other_member() {
+        let gc = member_series("m1");
+        for key in ["member:m1", "member:m1:surface:p1", "team:t1:member:m1", "rejection:member:m1:pii"] {
+            assert!(gc.matches(key), "{key} is the member's");
+        }
+        for key in ["member:m10", "team:t1:member:m10", "team:t1", "rejection:member:m10:pii"] {
+            assert!(!gc.matches(key), "{key} is not the member's");
+        }
+    }
+
+    #[test]
+    fn team_gc_covers_its_members_series_but_no_other_team() {
+        let gc = team_series("t1");
+        for key in ["team:t1", "team:t1:member:m1", "rejection:team:t1:pii"] {
+            assert!(gc.matches(key), "{key} is the team's");
+        }
+        for key in ["team:t10", "team:t10:member:m1", "member:m1"] {
+            assert!(!gc.matches(key), "{key} is not the team's");
+        }
+    }
+
+    #[test]
+    fn front_door_samples_record_only_the_ide_surface_series() {
+        let keys = compute_surface_keys("ide1");
+        let idle = StageUsage::default();
+        let llm = usage(2.0, 0.0, 20, KeySourceCounts::one(KeySource::Client));
+        let s = front_door_samples(&keys, "ide1", [&llm, &idle, &idle, &idle], Some(KeySource::Client));
+        assert_eq!(sample_keys(&s), vec!["surface:ide1", "surface:ide1:stage:llm"]);
+        let total = sample(&s, "surface:ide1");
+        assert_eq!((total.cost, total.tokens, total.requests), (2.0, 20, 1));
+        assert_eq!(total.billed_cost(), 0.0);
+        assert_eq!(total.key_sources, KeySourceCounts::one(KeySource::Client));
+    }
+
+    #[test]
+    fn a_dispatched_call_counts_once_in_member_team_and_appliance_series() {
+        let teams = vec!["t1".to_string()];
+        let idle = StageUsage::default();
+        let llm = usage(0.5, 0.5, 40, KeySourceCounts::one(KeySource::Platform));
+        let member_surface = build_samples(
+            &compute_surface_keys("llm1"),
+            "llm1",
+            [&llm, &idle, &idle, &idle],
+            Some(KeySource::Platform),
+            Some("m1"),
+            &teams,
+        );
+        let front_door = front_door_samples(
+            &compute_surface_keys("ide1"),
+            "ide1",
+            [&llm, &idle, &idle, &idle],
+            Some(KeySource::Platform),
+        );
+        let recorded: Vec<&str> = sample_keys(&member_surface)
+            .into_iter()
+            .chain(sample_keys(&front_door))
+            .collect();
+        for key in ["surfaces:all", "member:m1", "team:t1", "surface:llm1", "surface:ide1"] {
+            assert_eq!(
+                recorded
+                    .iter()
+                    .filter(|k| **k == key)
+                    .count(),
+                1,
+                "{key} counts the call once"
+            );
+        }
+        assert!(!recorded.contains(&"member:m1:surface:ide1"));
     }
 
     #[test]
@@ -545,6 +731,32 @@ mod tests {
         assert!(keys.contains(&"rejection:member:m1:_total"));
         assert!(keys.contains(&"rejection:team:t1:pii"));
         assert!(keys.contains(&"rejection:team:t1:_total"));
+    }
+
+    #[test]
+    fn a_front_door_rejection_counts_only_on_the_ide_surface() {
+        let cats = vec!["pii".to_string()];
+        let s = build_front_door_rejection_samples("ide1", "regex_request", &cats);
+        let mut keys: Vec<&str> = s
+            .iter()
+            .map(|(k, _, _)| k.as_str())
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec![
+                "rejection:surface:ide1:_total",
+                "rejection:surface:ide1:pii",
+                "rejection:surface:ide1:stage:regex_request:_total",
+                "rejection:surface:ide1:stage:regex_request:pii",
+            ]
+        );
+        assert!(
+            build_rejection_samples("llm1", "regex_request", &cats, None, &[])
+                .iter()
+                .any(|(k, _, _)| k == "rejection:all:pii"),
+            "the member's record still counts it appliance-wide"
+        );
     }
 
     #[test]

@@ -89,6 +89,7 @@ scripts work is in [`docs/development/DEVELOPMENT.md`](docs/development/DEVELOPM
 - **Dashboard UI (`www/default/src/**`)** follows the existing dashboard design conventions: reuse the shared shell components, tokens, and dark theme already in the tree; keep page entry files orchestration-focused and extract sections, hooks, helpers, and local types as pages grow.
 - **Unreadable audit rows:** both dashboard audit views show `UnreadableAuditRowsNotice` when an audit page reports `unreadable_rows`, and nothing otherwise. Details are in [`www/default/AGENTS.md`](www/default/AGENTS.md).
 - **Delete confirmation:** `DeleteButton` can show a visible notice during its confirm step (`confirmNotice`, in a `role="status"` region that stays mounted). Wording that says what deleting a user does comes from `www/default/src/utils/userDelete.ts` and follows the user's sign-in method and the delete outcome; a deleted user's kept record shows a `DELETED` badge and has no delete button. Details are in [`www/default/AGENTS.md`](www/default/AGENTS.md).
+- **Budget bars** draw billed cost, which is what Member and Team budgets count; Usage tabs show catalog Spend with the billed part beside it. Details in [`www/default/AGENTS.md`](www/default/AGENTS.md).
 
 - **IDE Surface dispatch settings** (Anthropic pass-through, project attribution) live on the Catalogue panel,
   not the Access Point; details in [`www/default/AGENTS.md`](www/default/AGENTS.md).
