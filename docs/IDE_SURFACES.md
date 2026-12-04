@@ -228,12 +228,12 @@ The IDE front door's credential authenticates the caller only:
 Every dispatched execution is recorded on the member Surface and mirrored onto
 the IDE Surface (`mirror_front_door_execution`): usage telemetry, operational
 metrics, cost, the activity log and a `[PIPE:{ide}]` log line. The log line names
-the member and gives the call's input, output, prompt-cache write (with its 1-hour
-part, on a stream) and cache read tokens beside its cost, since the cost includes
-cache tokens the token count leaves out. Failures, guard rejections with the spend
-they incurred, and response-cache hits are mirrored too. So the IDE Surface's own
-Monitoring and Logs show its traffic, and the cost recorded on it equals the member's
-cost for the same execution.
+the member and gives the call's input tokens, with the prompt-cache writes (and
+their 1-hour part, on a stream) and reads they include, and its output tokens
+beside its cost, so the cost can be checked against the provider's prices.
+Failures, guard rejections with the spend they incurred, and response-cache hits
+are mirrored too. So the IDE Surface's own Monitoring and Logs show its traffic,
+and the cost recorded on it equals the member's cost for the same execution.
 
 The mirror feeds only the IDE Surface's own series (`surface:{ide}`, its stages,
 `ops:surface:{ide}` and `rejection:surface:{ide}:*`), and its connection record is

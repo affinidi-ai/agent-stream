@@ -4927,8 +4927,8 @@ async fn mirror_front_door_execution(
     );
 
     info!(
-        "[PIPE:{}] Dispatched request completed on member surface '{}' — {} tokens (input {}, output {}, cache write {}, cache read {}), ${:.6}",
-        ide_id, member_pipe_id, total_tokens, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cost
+        "[PIPE:{}] Dispatched request completed on member surface '{}' — {} tokens (input {} with cache write {} and cache read {}, output {}), ${:.6}",
+        ide_id, member_pipe_id, total_tokens, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, cost
     );
 }
 
@@ -5571,11 +5571,12 @@ async fn stream_chat_completion(
         // path splits).
         // The tokens the upstream reported, or, on a key that bills, an
         // estimate when it reported none (recorded as estimated below).
-        let (input_tokens, output_tokens, usage_estimated) = outcome.billed_tokens(stream_key_source, &stream_estimate);
+        let (billed_input_tokens, output_tokens, usage_estimated) =
+            outcome.billed_tokens(stream_key_source, &stream_estimate);
         if usage_estimated {
             warn!(
                 pipe = ?pipe_id_owned,
-                input_tokens,
+                input_tokens = billed_input_tokens,
                 output_tokens,
                 "platform-key stream ended without usage: billed an estimate"
             );
@@ -5586,7 +5587,7 @@ async fn stream_chat_completion(
             own_price_honoured,
             &provider,
             &model,
-            input_tokens,
+            billed_input_tokens,
             output_tokens,
         ) + crate::pipes::streaming::cache_cost_for_tokens(
             pricing.as_ref(),
@@ -5595,9 +5596,10 @@ async fn stream_chat_completion(
             &model,
             outcome.cache,
         );
+        let stream_cache = outcome.cache;
+        let input_tokens = stream_cache.counted_input(billed_input_tokens);
         let cost = stream_llm_cost + judge_cost + decider_cost;
         let total_tokens = input_tokens + output_tokens + judge_tokens + decider_tokens;
-        let stream_cache = outcome.cache;
         let latency_ms = start.elapsed().as_millis() as u64;
         // The streamed call's own usage, billed by the source of its key; the
         // Judge and Decider bill by theirs.
@@ -5777,6 +5779,12 @@ async fn stream_chat_completion(
         {
             // Rebuilt in the shape the buffered path stores, so one lookup can
             // serve either and `replay_completion_as_sse` can frame it back.
+            let mut usage = serde_json::json!({
+                "prompt_tokens": billed_input_tokens,
+                "completion_tokens": output_tokens,
+                "total_tokens": billed_input_tokens + output_tokens,
+            });
+            stream_cache.annotate_openai_usage(&mut usage);
             let response_value = serde_json::json!({
                 "object": "chat.completion",
                 "model": cache_model,
@@ -5785,11 +5793,7 @@ async fn stream_chat_completion(
                     "message": { "role": "assistant", "content": text },
                     "finish_reason": "stop",
                 }],
-                "usage": {
-                    "prompt_tokens": input_tokens,
-                    "completion_tokens": output_tokens,
-                    "total_tokens": input_tokens + output_tokens,
-                },
+                "usage": usage,
             });
             cache.put_with_provenance(
                 key.clone(),
@@ -5915,15 +5919,15 @@ async fn stream_chat_completion(
                     );
 
                     info!(
-                        "[PIPE:{}] Dispatched stream completed on member surface '{}' — {} tokens (input {}, output {}, cache write {} of which 1h {}, cache read {}), ${:.6}",
+                        "[PIPE:{}] Dispatched stream completed on member surface '{}' — {} tokens (input {} with cache write {} of which 1h {} and cache read {}, output {}), ${:.6}",
                         ide_id,
                         pipe_id_owned,
                         total_tokens,
                         input_tokens,
-                        output_tokens,
                         stream_cache.write,
                         stream_cache.write_1h,
                         stream_cache.read,
+                        output_tokens,
                         cost
                     );
                 }
