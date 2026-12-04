@@ -23,3 +23,22 @@ changes:
         A model named in a model catalog installed notice skipped its own deprecated-stage notice
         even when the installed notice could not be written. Those models now get their own
         deprecated-stage notice and model.deprecated event in that case.
+    - timestamp: '2026-12-04T10:00:00.000Z'
+      title: Send deprecation notices when users already had the install notice
+      description: >-
+        Reinstalling a model list that users already had a notice for left them with the first notice,
+        which may not name a model that newly affects their Surfaces, yet that model's deprecated-stage
+        notice was skipped. Models are now treated as announced only when every recipient got the new
+        notice.
+    - timestamp: '2026-12-04T10:00:00.000Z'
+      title: Show the base Router on a Variant canvas saved without it
+      description: >-
+        A Variant saved before a Router was added to the base had no Router node on its canvas, so a
+        deprecated Router target showed no warning there. Variants never override the routing rules,
+        so a Variant canvas now gets the base Router node when it has none.
+    - timestamp: '2026-12-04T10:00:00.000Z'
+      title: Name failover and load-balancing models as backups in the Surface editor
+      description: >-
+        When the model being removed is a failover or load-balancing target, the LLM popover and
+        panel now say the LLM falls back to it and ask to replace that target, instead of telling
+        the operator to change the main model, which would not remove it.

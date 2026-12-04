@@ -364,7 +364,9 @@ backend order. It has a sidebar summary (`RouterPanel`) and a full-page rule edi
 (`RouterFullscreenPanel`, reusing `RoutingRulesControls`, with the **Attachment type** match
 kind and a greyed **Text → base** option). `routing_rules` stays a base form field, shared
 with variant-catalogue sync; the node carries only the enable flag and saves via
-`routerEnabledFromCanvas`. Per-Variant modality and realtime settings round-trip through
+`routerEnabledFromCanvas`. Variants never override `routing_rules`, so a Variant canvas
+saved without the Router gets the base canvas's Router node on load
+(`snapshotFromWireVariant`). Per-Variant modality and realtime settings round-trip through
 the Variant canvas snapshot and `buildPipeVariantOverrides`
 (`src/components/builder/pipe-variants/pipeVariantMapping.ts`).
 
@@ -468,10 +470,15 @@ Retirement notices come from `GET /v1/pipes-model-lifecycle` through
   model.", a close button (`node-attention-popover-close-button`, hides it for that model
   until the page reloads) and **Open LLM** (`node-attention-popover-open-button`), which
   selects the node and opens its panel. The popover is hidden while the node is selected.
+  When the reference removed earliest is a failover or load-balancing target
+  (`NodeLifecycleModel.backup`), it reads "This LLM falls back to **{model}**, which will be
+  removed on {date}. After that, requests sent to it fail. Open the LLM to replace it in
+  failover or load balancing."
 - The LLM panel (`PipeUpstreamPanel`) shows `pipe-upstream-model-removal` from
   `modelLifecycleModels` / `removalPanelText`: "{model} will be removed on {date}" and
   "Choose another model in Model below, then save.", "**{model}** selected. Save the Surface
-  to apply it.", or "**{model}** is also being removed. Choose another model."; the Model
+  to apply it.", or "**{model}** is also being removed. Choose another model."; for a backup
+  target, "Replace it in failover or load balancing, then save."; the Model
   select (`pipe-upstream-model-select`) gets an amber border while a deprecated or retired
   model is picked. After a save, `usePipeSave` hands the refetched lifecycle usage to
   `useModelLifecycle.apply`, so the ring, popover and warning clear once the Surface no
