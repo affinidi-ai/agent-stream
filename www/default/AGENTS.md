@@ -226,7 +226,13 @@ host its member calls, which anyone who can edit the member can repoint.
 `project_attribution`) and, below it, **Require every request to name a project**
 (`ide-catalog-project-required-toggle`, node field `project_required`, disabled until
 project attribution is on) save as `project_attribution: { enabled: true, required? }`,
-left out while off.
+left out while off; turning project attribution off clears the required switch (one
+`updateFields` call). The help text names **Surface use contributes to team quotas** as the
+setting every member needs, and the required switch's help says a request without the header
+gets 400 `project_required`, so clients that cannot send custom headers, the Agent Stream
+VS Code extension among them, cannot use the Surface. While project attribution is on, a
+warning (`ide-catalog-project-attribution-warning`) says a request is charged to and checked
+against the named Team only, while the Member's own budget and caps still apply.
 
 ### Caller Context
 

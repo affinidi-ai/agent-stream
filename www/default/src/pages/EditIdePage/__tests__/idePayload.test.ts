@@ -215,6 +215,25 @@ describe('composeIdePayload', () => {
     expect(dispatchConfig(nodesFromIde(sourceConfig, routing)).project_attribution).toBeUndefined();
   });
 
+  it('drops a stored required project when project attribution is not enabled', () => {
+    const stored = (project_attribution: { enabled?: boolean; required?: boolean }) =>
+      nodesFromIde(
+        {
+          ...sourceConfig,
+          pipe_type: {
+            ...sourceConfig.pipe_type,
+            config: { ...sourceConfig.pipe_type!.config, project_attribution },
+          },
+        },
+        routing
+      );
+
+    expect(
+      dispatchConfig(stored({ enabled: false, required: true })).project_attribution
+    ).toBeUndefined();
+    expect(dispatchConfig(stored({ required: true })).project_attribution).toBeUndefined();
+  });
+
   it('omits source_auth when no caller-context node is present', () => {
     const nodes = nodesFromIde(sourceConfig, routing);
     const payload = composeIdePayload({
