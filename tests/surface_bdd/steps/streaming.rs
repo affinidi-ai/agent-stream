@@ -39,6 +39,21 @@ async fn provider_can_stream_chat_completion(
         .await;
 }
 
+#[given(expr = "provider {string} cuts off its Anthropic event streams before their final usage")]
+async fn provider_cuts_off_anthropic_streams_before_final_usage(
+    world: &mut SurfaceWorld,
+    provider_name: String,
+) {
+    world
+        .ensure_provider(&provider_name)
+        .await;
+    world
+        .provider(&provider_name)
+        .server
+        .cut_anthropic_streams_after_message_start()
+        .await;
+}
+
 #[given(expr = "provider {string} is unavailable for streaming chat completions")]
 async fn provider_is_unavailable_for_streaming_chat_completions(
     world: &mut SurfaceWorld,

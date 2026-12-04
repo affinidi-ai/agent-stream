@@ -120,6 +120,37 @@ async fn assert_surface_total_tokens(
     assert_eq!(stats_tokens(&stats), expected_tokens, "expected total token accounting, got {stats}");
 }
 
+#[then(expr = "LLM Surface {string} telemetry reports {int} input tokens")]
+async fn telemetry_reports_input_tokens(
+    world: &mut SurfaceWorld,
+    surface_name: String,
+    expected_tokens: u64,
+) {
+    let input_tokens = |stats: &serde_json::Value| {
+        stats["total_input_tokens"]
+            .as_u64()
+            .unwrap_or(0)
+    };
+    let stats = settled_pipe_stats(world, &surface_name, |stats| input_tokens(stats) >= expected_tokens).await;
+    assert_eq!(input_tokens(&stats), expected_tokens, "expected input token accounting, got {stats}");
+}
+
+#[then(expr = "the answer's usage reports {int} prompt tokens and {int} completion tokens")]
+async fn answers_usage_reports_tokens(
+    world: &mut SurfaceWorld,
+    prompt_tokens: u64,
+    completion_tokens: u64,
+) {
+    let response = caller_response(world);
+    assert_eq!(response.status, 200, "expected a successful answer, got {}: {}", response.status, response.text);
+    let usage = &response.body["usage"];
+    assert_eq!(usage["prompt_tokens"], prompt_tokens, "unexpected prompt tokens in the answer's usage: {usage}");
+    assert_eq!(
+        usage["completion_tokens"], completion_tokens,
+        "unexpected completion tokens in the answer's usage: {usage}"
+    );
+}
+
 #[then(expr = "team {string} accounting reports {int} total tokens")]
 async fn team_accounting_reports_total_tokens(
     world: &mut SurfaceWorld,

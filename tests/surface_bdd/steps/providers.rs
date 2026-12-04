@@ -13,6 +13,38 @@ async fn provider_can_return_chat_completions(
         .await;
 }
 
+#[given(expr = "provider {string} answers chat completions in the Anthropic Messages format")]
+async fn provider_answers_chat_completions_in_anthropic_format(
+    world: &mut SurfaceWorld,
+    provider_name: String,
+) {
+    world
+        .ensure_provider(&provider_name)
+        .await;
+    world
+        .provider(&provider_name)
+        .server
+        .answer_chat_completions_in_anthropic_format()
+        .await;
+}
+
+#[given(expr = "provider {string} reports prompt-cache usage of {int} written and {int} read tokens")]
+async fn provider_reports_prompt_cache_usage(
+    world: &mut SurfaceWorld,
+    provider_name: String,
+    written: u64,
+    read: u64,
+) {
+    world
+        .ensure_provider(&provider_name)
+        .await;
+    world
+        .provider(&provider_name)
+        .server
+        .report_anthropic_cache_usage(written, read)
+        .await;
+}
+
 #[given(expr = "provider {string} takes {int} seconds to return chat completions")]
 async fn provider_takes_seconds_to_return_chat_completions(
     world: &mut SurfaceWorld,
