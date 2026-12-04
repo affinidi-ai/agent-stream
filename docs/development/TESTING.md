@@ -219,6 +219,12 @@ GitHub Actions runs on every pull request and every push to `main`.
 | [`pr-title.yml`](../../.github/workflows/pr-title.yml) | The pull request title follows Conventional Commits |
 | [`release-guards.yml`](../../.github/workflows/release-guards.yml) | Every workflow `toolchain:` pin matches `rust-version` in `Cargo.toml` |
 
+[`codeql.yml`](../../.github/workflows/codeql.yml) is the exception: it runs CodeQL once a week
+(Mondays 02:00 UTC) against `main`, through pipeline-rust's reusable workflow, and can be
+started by hand from the Actions tab. It never runs on pull requests. CodeQL default setup must
+stay disabled in the repository settings, or GitHub rejects its results. Findings appear under
+**Security → Code scanning**.
+
 Frontend and Rust jobs are skipped on a pull request that does not touch their files. The
 appliance testkit and Playwright tests are not run in CI; run them before a release (see
 [`RELEASING.md`](RELEASING.md)). The changelog job needs the pull request to add or change
