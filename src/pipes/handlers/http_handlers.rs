@@ -5779,6 +5779,12 @@ async fn stream_chat_completion(
         {
             // Rebuilt in the shape the buffered path stores, so one lookup can
             // serve either and `replay_completion_as_sse` can frame it back.
+            let mut usage = serde_json::json!({
+                "prompt_tokens": billed_input_tokens,
+                "completion_tokens": output_tokens,
+                "total_tokens": billed_input_tokens + output_tokens,
+            });
+            stream_cache.annotate_openai_usage(&mut usage);
             let response_value = serde_json::json!({
                 "object": "chat.completion",
                 "model": cache_model,
@@ -5787,11 +5793,7 @@ async fn stream_chat_completion(
                     "message": { "role": "assistant", "content": text },
                     "finish_reason": "stop",
                 }],
-                "usage": {
-                    "prompt_tokens": billed_input_tokens,
-                    "completion_tokens": output_tokens,
-                    "total_tokens": billed_input_tokens + output_tokens,
-                },
+                "usage": usage,
             });
             cache.put_with_provenance(
                 key.clone(),

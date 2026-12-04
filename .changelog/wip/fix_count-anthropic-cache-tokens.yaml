@@ -11,6 +11,22 @@ changes:
         had already reported at their own prices, so the cached part of the prompt was
         priced twice. The estimate now leaves out the reported cache tokens before it is
         priced as input.
+    - timestamp: '2026-12-04T16:00:00.000Z'
+      title: Count a refused Sandbox call's model spend toward its Surface's limits
+      description: >-
+        A Sandbox call refused or failed after its model call ran, for example blocked by
+        a Jury or a response guard, recorded none of the tokens and spend that call
+        incurred, so repeated refused calls never advanced the Surface's usage_limits or
+        cost budget. That spend now counts toward them and appears in the Surface's usage
+        under the built-in Sandbox Member and Team, as it does on a live call.
+    - timestamp: '2026-12-04T16:00:00.000Z'
+      title: Keep prompt-cache counts in a cached streamed answer's usage
+      description: >-
+        A streamed answer stored in the response cache kept only its prompt, completion
+        and total tokens, so a later hit served without the provider's prompt-cache
+        write and read counts, and an Anthropic client lost cache_creation_input_tokens
+        and cache_read_input_tokens. The stored usage now carries them as a buffered
+        answer's does.
   removed: []
   security: []
   breaking:

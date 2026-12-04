@@ -534,14 +534,6 @@ async fn chat_completion(
     tokio::time::sleep(delay).await;
 
     if *state
-        .chat_completions_in_anthropic_format
-        .lock()
-        .await
-    {
-        return anthropic_answer(&state, &body).await;
-    }
-
-    if *state
         .unavailable_for_chat_completions
         .lock()
         .await
@@ -575,6 +567,14 @@ async fn chat_completion(
             })),
         )
             .into_response();
+    }
+
+    if *state
+        .chat_completions_in_anthropic_format
+        .lock()
+        .await
+    {
+        return anthropic_answer(&state, &body).await;
     }
 
     let rejected_response_pattern = state

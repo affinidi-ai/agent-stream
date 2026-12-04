@@ -456,6 +456,64 @@ async fn record_usage_limit_block(
     }
 }
 
+/// Record a Sandbox call's main-LLM spend in the Surface's usage-limit
+/// buckets (stage and cumulative) and, when it has one, its monthly cost
+/// budget. Judge and Jury spend lands in their own buckets, so only the main
+/// stage counts here.
+async fn record_sandbox_llm_spend(
+    tracker: &crate::pipes::budget_tracker::BudgetTracker,
+    pipe: &crate::pipes::config::PipeConfig,
+    llm: &StageUsage,
+) {
+    if let Some(cost_config) = &pipe.cost_tracking
+        && cost_config.enabled
+        && llm.cost > 0.0
+        && let Err(e) = tracker
+            .record_cost(
+                pipe.id.clone(),
+                pipe.name.clone(),
+                llm.cost,
+                cost_config.monthly_budget_usd,
+                cost_config.alert_threshold_percent,
+            )
+            .await
+    {
+        error!("[PIPE:{}] Failed to record budget usage: {}", pipe.id, e);
+    }
+    tracker
+        .record_llm_usage(&pipe.id, llm.cost, llm.total_tokens())
+        .await;
+}
+
+/// Record the spend a Sandbox execution incurred before it was refused or
+/// failed: its main-LLM spend against the Surface's limits and budget and,
+/// with metrics on, every stage's usage under the built-in sandbox Member
+/// and Team, as a completed Sandbox call records it.
+async fn record_sandbox_incurred_usage(
+    tracker: &crate::pipes::budget_tracker::BudgetTracker,
+    pipe: &crate::pipes::config::PipeConfig,
+    usage: &crate::pipes::executor::RejectedExecutionUsage,
+) {
+    if usage.is_empty() {
+        return;
+    }
+    record_sandbox_llm_spend(tracker, pipe, &usage.llm).await;
+    if pipe.enable_metrics {
+        let sandbox_teams = [crate::teams::types::SANDBOX_TEAM_ID.to_string()];
+        crate::telemetry::record_pipe_execution(
+            &pipe.id,
+            &usage.llm,
+            &usage.judge,
+            &usage.jury,
+            &usage.decider,
+            usage.key_source(),
+            Some(crate::members::types::SANDBOX_MEMBER_ID),
+            &sandbox_teams,
+        )
+        .await;
+    }
+}
+
 /// Execute a request through a pipe
 pub async fn execute_pipe(
     State(state): State<IdentityApiState>,
@@ -535,7 +593,7 @@ async fn execute_pipe_in_context(
     let governance_request = governance_active.then(|| request.request.clone());
 
     // Execute request
-    let (response, metrics) = match executor
+    let execution = match executor
         .execute_with_path_and_auth(
             request.request,
             default_path,
@@ -548,6 +606,14 @@ async fn execute_pipe_in_context(
         )
         .await
     {
+        Ok(result) => Ok(result),
+        Err(e) => {
+            let (e, incurred) = e.take_incurred();
+            record_sandbox_incurred_usage(&state.budget_tracker, &pipe_config, &incurred).await;
+            Err(e)
+        }
+    };
+    let (response, metrics) = match execution {
         Ok(result) => result,
         Err(PipeError::RateLimitExceeded(msg)) => {
             // Trigger error integration
@@ -789,41 +855,7 @@ async fn execute_pipe_in_context(
         }
     }
 
-    // Record budget usage. The legacy cost-tracking budget meters the main-LLM
-    // stage only — Judge and Jury spend lands in their own usage-limit buckets
-    // (see record_stage_usage), so metrics.cost (the grand total) must not be used
-    // here or their cost would be counted against the LLM cost budget.
-    if let Some(cost_config) = &pipe_config.cost_tracking
-        && cost_config.enabled
-        && metrics.llm_usage.cost > 0.0
-        && let Err(e) = state
-            .budget_tracker
-            .record_cost(
-                pipe_id.clone(),
-                pipe_config.name.clone(),
-                metrics.llm_usage.cost,
-                cost_config.monthly_budget_usd,
-                cost_config.alert_threshold_percent,
-            )
-            .await
-    {
-        error!("[PIPE:{}] Failed to record budget usage: {}", pipe_id, e);
-    }
-
-    // Accumulate LLM-stage spend/tokens into the usage-limit buckets (stage + cumulative)
-    // so cost/token caps can trip on the next call. The main LLM stage always counts both
-    // real spend and tokens. Reads metrics.llm_usage only — Judge/Jury record their own
-    // buckets — so the grand totals are never double-counted here.
-    state
-        .budget_tracker
-        .record_llm_usage(
-            &pipe_id,
-            metrics.llm_usage.cost,
-            metrics
-                .llm_usage
-                .total_tokens(),
-        )
-        .await;
+    record_sandbox_llm_spend(&state.budget_tracker, &pipe_config, &metrics.llm_usage).await;
 
     // Trigger pipe.executed integration
     info!("[PIPE:{}] Checking if should trigger pipe.executed integration", pipe_id);
@@ -1006,7 +1038,7 @@ async fn execute_pipe_stream_in_context(
     // Force streaming on so the executor takes the SSE path.
     let mut request_body = request.request;
     request_body["stream"] = serde_json::json!(true);
-    let upstream = match executor
+    let execution = match executor
         .execute_streaming(
             request_body,
             default_path,
@@ -1015,6 +1047,14 @@ async fn execute_pipe_stream_in_context(
         )
         .await
     {
+        Ok(upstream) => Ok(upstream),
+        Err(e) => {
+            let (e, incurred) = e.take_incurred();
+            record_sandbox_incurred_usage(&state.budget_tracker, &pipe_config, &incurred).await;
+            Err(e)
+        }
+    };
+    let upstream = match execution {
         Ok(upstream) => upstream,
         Err(PipeError::PromptGuardRejected {
             status_code,
@@ -1097,33 +1137,6 @@ async fn execute_pipe_stream_in_context(
             return (StatusCode::SERVICE_UNAVAILABLE, msg).into_response();
         }
         Err(e) => {
-            // Judge/Decider may have already run (billable LLM calls) before this
-            // later infrastructure failure — attribute that already-incurred
-            // spend to the built-in sandbox member/team before it's otherwise
-            // lost, mirroring the buffered sandbox path's per-stage recording.
-            let (incurred_usage, e) = match e {
-                PipeError::WithIncurredUsage { inner, usage } => (Some(usage), *inner),
-                other => (None, other),
-            };
-            if let Some(usage) = incurred_usage
-                && pipe_config.enable_metrics
-            {
-                let pipe_id_for_usage = pipe_id.clone();
-                tokio::spawn(async move {
-                    let sandbox_teams = [crate::teams::types::SANDBOX_TEAM_ID.to_string()];
-                    crate::telemetry::record_pipe_execution(
-                        &pipe_id_for_usage,
-                        &usage.llm,
-                        &usage.judge,
-                        &usage.jury,
-                        &usage.decider,
-                        usage.key_source(),
-                        Some(crate::members::types::SANDBOX_MEMBER_ID),
-                        &sandbox_teams,
-                    )
-                    .await;
-                });
-            }
             error!("[PIPE:{}] Streaming execution failed: {}", pipe_id, e);
             crate::governance::capture_failure(
                 governance_stream_active,
@@ -1559,8 +1572,91 @@ pub struct BudgetUsageResponse {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_caller_auth_header, sandbox_trace_id};
+    use super::{build_caller_auth_header, record_sandbox_incurred_usage, sandbox_trace_id};
     use crate::observability::trace_context::normalize_trace_id;
+    use crate::pipes::budget_tracker::BudgetTracker;
+    use crate::pipes::config::{
+        CUMULATIVE_SCOPE_KEY, CostTrackingConfig, PipeConfig, PipeType, StageUsage, UsageStage,
+    };
+    use crate::pipes::executor::RejectedExecutionUsage;
+    use crate::pipes::key_source::KeySource;
+
+    fn budgeted_surface() -> PipeConfig {
+        let mut pipe = PipeConfig::new(
+            "sandbox-surface".to_string(),
+            "Sandbox surface".to_string(),
+            PipeType::Webhook {
+                endpoint: "https://example.com".to_string(),
+            },
+        );
+        pipe.enable_metrics = false;
+        pipe.cost_tracking = Some(CostTrackingConfig {
+            enabled: true,
+            input_price_per_1k: None,
+            output_price_per_1k: None,
+            monthly_budget_usd: Some(100.0),
+            alert_threshold_percent: Some(80),
+        });
+        pipe
+    }
+
+    #[tokio::test]
+    async fn a_refused_sandbox_call_counts_the_model_spend_it_incurred_toward_the_surface_limits() {
+        let tracker = BudgetTracker::new();
+        let pipe = budgeted_surface();
+        let usage = RejectedExecutionUsage {
+            llm: StageUsage::call(3011, 7, 0.25, 40, KeySource::Platform),
+            judge: StageUsage::call(50, 2, 0.01, 5, KeySource::Platform),
+            ..Default::default()
+        };
+
+        record_sandbox_incurred_usage(&tracker, &pipe, &usage).await;
+
+        for scope in [UsageStage::Llm.scope_key(), CUMULATIVE_SCOPE_KEY] {
+            assert_eq!(
+                tracker
+                    .scope_usage(&pipe.id, scope)
+                    .await,
+                (0.25, 3018),
+                "scope {scope}"
+            );
+        }
+        let budget = tracker
+            .get_usage(&pipe.id)
+            .await
+            .expect("the main call's spend reaches the cost budget");
+        assert_eq!(budget.total_spent, 0.25);
+    }
+
+    #[tokio::test]
+    async fn a_sandbox_call_refused_before_the_model_ran_leaves_the_surface_limits_untouched() {
+        let tracker = BudgetTracker::new();
+        let pipe = budgeted_surface();
+
+        record_sandbox_incurred_usage(&tracker, &pipe, &RejectedExecutionUsage::default()).await;
+        let judge_only = RejectedExecutionUsage {
+            judge: StageUsage::call(50, 2, 0.01, 5, KeySource::Platform),
+            ..Default::default()
+        };
+        record_sandbox_incurred_usage(&tracker, &pipe, &judge_only).await;
+
+        for scope in [UsageStage::Llm.scope_key(), CUMULATIVE_SCOPE_KEY] {
+            assert_eq!(
+                tracker
+                    .scope_usage(&pipe.id, scope)
+                    .await,
+                (0.0, 0),
+                "scope {scope}"
+            );
+        }
+        assert!(
+            tracker
+                .get_usage(&pipe.id)
+                .await
+                .is_none(),
+            "no main-call spend reaches the budget"
+        );
+    }
 
     /// Whether `id` is a trace id in its written form: 32 lowercase
     /// hexadecimal digits, not all zero.

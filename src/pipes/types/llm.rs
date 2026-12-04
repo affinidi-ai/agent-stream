@@ -1312,6 +1312,27 @@ impl CacheTokens {
         self.write == 0 && self.read == 0
     }
 
+    /// Add these counts to an OpenAI-shaped `usage` under the names an
+    /// Anthropic answer converted to that shape carries: reads as
+    /// `prompt_tokens_details.cached_tokens` and `cache_read_input_tokens`,
+    /// writes as `cache_creation_input_tokens` with their TTL breakdown.
+    pub fn annotate_openai_usage(
+        &self,
+        usage: &mut serde_json::Value,
+    ) {
+        if self.read > 0 {
+            usage["prompt_tokens_details"] = serde_json::json!({ "cached_tokens": self.read });
+            usage["cache_read_input_tokens"] = serde_json::json!(self.read);
+        }
+        if self.write > 0 {
+            usage["cache_creation_input_tokens"] = serde_json::json!(self.write);
+            usage["cache_creation"] = serde_json::json!({
+                "ephemeral_5m_input_tokens": self.write - self.write_1h,
+                "ephemeral_1h_input_tokens": self.write_1h,
+            });
+        }
+    }
+
     /// The input tokens a call counts: `uncached` (the provider's reported
     /// input) plus these cache tokens. OpenAI counts cached tokens in its
     /// prompt tokens and Anthropic reports them apart, so adding them back
@@ -1763,6 +1784,25 @@ mod pricing_tests {
         }}));
         assert_eq!((misreported.write, misreported.read), (MAX_REPORTED_CACHE_TOKENS, MAX_REPORTED_CACHE_TOKENS));
         assert_eq!(misreported.counted_input(2), 2 + 2 * MAX_REPORTED_CACHE_TOKENS);
+    }
+
+    #[test]
+    fn annotated_usage_carries_the_cache_counts_as_a_converted_anthropic_answer_does() {
+        let cache = CacheTokens {
+            write: 1000,
+            write_1h: 400,
+            read: 2000,
+        };
+        let mut usage = json!({ "prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18 });
+        cache.annotate_openai_usage(&mut usage);
+        assert_eq!(usage["prompt_tokens"], json!(11), "the provider's input stays as reported");
+        assert_eq!(usage["prompt_tokens_details"]["cached_tokens"], json!(2000));
+        assert_eq!(usage["cache_creation"]["ephemeral_5m_input_tokens"], json!(600));
+        assert_eq!(CacheTokens::of_usage(&usage), cache, "the counts read back unchanged");
+
+        let mut plain = json!({ "prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18 });
+        CacheTokens::default().annotate_openai_usage(&mut plain);
+        assert_eq!(plain, json!({ "prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18 }));
     }
 
     #[test]

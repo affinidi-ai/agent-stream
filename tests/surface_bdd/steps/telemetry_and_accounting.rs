@@ -151,6 +151,22 @@ async fn answers_usage_reports_tokens(
     );
 }
 
+#[then(expr = "the answer's usage reports {int} prompt-cache write and {int} prompt-cache read tokens")]
+async fn answers_usage_reports_prompt_cache_tokens(
+    world: &mut SurfaceWorld,
+    written: u64,
+    read: u64,
+) {
+    let response = caller_response(world);
+    assert_eq!(response.status, 200, "expected a successful answer, got {}: {}", response.status, response.text);
+    let usage = &response.body["usage"];
+    assert_eq!(
+        usage["cache_creation_input_tokens"], written,
+        "unexpected prompt-cache writes in the answer's usage: {usage}"
+    );
+    assert_eq!(usage["cache_read_input_tokens"], read, "unexpected prompt-cache reads in the answer's usage: {usage}");
+}
+
 #[then(expr = "team {string} accounting reports {int} total tokens")]
 async fn team_accounting_reports_total_tokens(
     world: &mut SurfaceWorld,

@@ -19,6 +19,7 @@ Feature: Anthropic prompt-cache accounting
     When the caller sends a chat completion request to LLM Surface "accounted-chat"
     Then the caller receives a successful chat completion from provider "bravo"
     And the answer's usage reports 11 prompt tokens and 7 completion tokens
+    And the answer's usage reports 1000 prompt-cache write and 2000 prompt-cache read tokens
     And the response reports 3011 input tokens, 7 output tokens, and 3018 total tokens
     And LLM Surface "accounted-chat" telemetry reports 3011 input tokens
     And LLM Surface "accounted-chat" telemetry reports 3018 total tokens
@@ -34,6 +35,7 @@ Feature: Anthropic prompt-cache accounting
     Then the response reports a cache hit
     And the caller receives a successful chat completion from provider "bravo"
     And the answer's usage reports 11 prompt tokens and 7 completion tokens
+    And the answer's usage reports 1000 prompt-cache write and 2000 prompt-cache read tokens
     And the response reports 3011 input tokens, 7 output tokens, and 3018 total tokens
     And provider "bravo" received 1 chat completion request
 
@@ -44,4 +46,6 @@ Feature: Anthropic prompt-cache accounting
     And the operator can use the Admin API
     And the operator has published Anthropic LLM Surface "accounted-chat" for route "/accounted-chat" targeting provider "bravo"
     When the caller requests a streamed chat completion from LLM Surface "accounted-chat"
-    Then LLM Surface "accounted-chat" telemetry reports 3011 input tokens
+    Then the response status is 200
+    And provider "bravo" received 1 chat completion request
+    And LLM Surface "accounted-chat" telemetry reports 3011 input tokens
