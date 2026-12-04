@@ -16,6 +16,7 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::auth_manager::pat::{PatContext, PatResourceScope};
+use crate::gate::Gate;
 use crate::secrets::SecretsStore;
 use crate::tenancy::{
     PatTenantContext, ResourceKind, can_access, can_reference, scope_allows_resource, tenant_for_create,
@@ -54,30 +55,53 @@ pub struct CredentialProviderState {
     pub oauth_callback_route: String,
 }
 
+/// Why a credential provider's Secret references were refused.
+enum SecretReferenceDenial {
+    /// A referenced Secret is missing, or outside the provider's tenant or the
+    /// caller's resource scope.
+    NotAccessible,
+    /// The secrets store could not be read.
+    LookupFailed,
+}
+
+impl IntoResponse for SecretReferenceDenial {
+    fn into_response(self) -> Response {
+        match self {
+            Self::NotAccessible => {
+                (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "Secret reference is not accessible" })))
+                    .into_response()
+            }
+            Self::LookupFailed => {
+                (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Internal server error" })))
+                    .into_response()
+            }
+        }
+    }
+}
+
 async fn validate_secret_references(
     state: &CredentialProviderState,
     tenant_id: Option<&str>,
     references: impl IntoIterator<Item = Option<&str>>,
     context: &Option<Extension<PatTenantContext>>,
     scope: &Option<Extension<PatResourceScope>>,
-) -> Result<(), Response> {
+) -> Gate<SecretReferenceDenial> {
     for secret_id in references
         .into_iter()
         .flatten()
     {
-        let secret = state
+        let secret = match state
             .secrets_store
             .get_by_secret_id(secret_id)
             .await
-            .map_err(|error| {
+        {
+            Ok(Some(secret)) => secret,
+            Ok(None) => return Gate::Deny(SecretReferenceDenial::NotAccessible),
+            Err(error) => {
                 warn!(%error, "Failed to validate credential provider Secret reference");
-                (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Internal server error" })))
-                    .into_response()
-            })?
-            .ok_or_else(|| {
-                (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "Secret reference is not accessible" })))
-                    .into_response()
-            })?;
+                return Gate::Deny(SecretReferenceDenial::LookupFailed);
+            }
+        };
         if !can_reference(tenant_id, secret.tenant_id.as_deref())
             || !scope_allows_resource(
                 resource_scope(scope),
@@ -86,14 +110,10 @@ async fn validate_secret_references(
                 &secret.secret_id,
             )
         {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": "Secret reference is not accessible" })),
-            )
-                .into_response());
+            return Gate::Deny(SecretReferenceDenial::NotAccessible);
         }
     }
-    Ok(())
+    Gate::Continue
 }
 
 /// Validate a set of named URL fields against the SSRF blocklist.
@@ -196,7 +216,7 @@ pub async fn create_provider(
         return resp;
     }
 
-    if let Err(response) = validate_secret_references(
+    if let Gate::Deny(denial) = validate_secret_references(
         &state,
         req.tenant_id.as_deref(),
         [
@@ -212,7 +232,7 @@ pub async fn create_provider(
     )
     .await
     {
-        return response;
+        return denial.into_response();
     }
 
     // Check for duplicate provider_id
@@ -443,7 +463,7 @@ pub async fn update_provider(
         updated_at: Utc::now(),
     };
 
-    if let Err(response) = validate_secret_references(
+    if let Gate::Deny(denial) = validate_secret_references(
         &state,
         updated.tenant_id.as_deref(),
         [
@@ -462,7 +482,7 @@ pub async fn update_provider(
     )
     .await
     {
-        return response;
+        return denial.into_response();
     }
 
     match state

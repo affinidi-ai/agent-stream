@@ -7,9 +7,10 @@ use std::time::{Duration, Instant};
 
 use bdd_support::{
     appliance_process::read_log_tail,
-    config::{EncryptionSettings, write_scenario_config},
+    config::{EncryptionSettings, endpoint_allowlist, provider_endpoint_allowlist, write_scenario_config},
     mock_llm::MockLlmProvider,
     ports::reserve_free_port,
+    redis_stream::{RedisStreamStandIn, StreamEntry},
 };
 
 #[test]
@@ -119,6 +120,20 @@ fn scenario_config_can_enable_terms() {
     .expect("network config should be JSON");
 
     assert_eq!(network["terms"], true);
+}
+
+#[test]
+fn endpoint_allowlist_lists_integration_endpoints_after_the_providers() {
+    let provider = "http://127.0.0.1:1000".to_string();
+    let integration = "http://127.0.0.1:2000".to_string();
+
+    let allowlist = endpoint_allowlist(std::slice::from_ref(&provider), std::slice::from_ref(&integration));
+    let entries: Vec<&str> = allowlist.split(',').collect();
+
+    assert_eq!(entries.first(), Some(&provider.as_str()), "{allowlist}");
+    assert_eq!(entries.last(), Some(&integration.as_str()), "{allowlist}");
+    assert_eq!(endpoint_allowlist(&[], std::slice::from_ref(&integration)), integration);
+    assert_eq!(endpoint_allowlist(std::slice::from_ref(&provider), &[]), provider_endpoint_allowlist(&[provider]));
 }
 
 #[test]
@@ -277,6 +292,63 @@ async fn mock_provider_records_file_and_audio_requests_by_method_and_path() {
             .received_chat_completions()
             .await
             .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn redis_stream_stand_in_records_each_entry_and_waits_for_a_late_one() {
+    let stand_in = RedisStreamStandIn::start().await;
+    assert!(
+        stand_in
+            .url()
+            .starts_with("redis://127.0.0.1:"),
+        "{}",
+        stand_in.url()
+    );
+    assert_eq!(
+        stand_in.allowlist_entry(),
+        stand_in
+            .url()
+            .replacen("redis://", "http://", 1)
+    );
+    let client = redis::Client::open(stand_in.url()).expect("the stand-in URL should be a Redis URL");
+    let mut connection = client
+        .get_multiplexed_async_connection()
+        .await
+        .expect("the Redis client should connect to the stand-in");
+    let id: String = redis::AsyncCommands::xadd(&mut connection, "events", "*", &[("data", "{\"event\":1}")])
+        .await
+        .expect("XADD should be answered with an entry id");
+    assert_eq!(id, "1-0");
+    assert_eq!(
+        stand_in.entries(),
+        vec![StreamEntry {
+            stream: "events".to_string(),
+            fields: vec![("data".to_string(), "{\"event\":1}".to_string())],
+        }]
+    );
+    assert_eq!(stand_in.entries()[0].field("data"), Some("{\"event\":1}"));
+
+    let late = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let _: String = redis::AsyncCommands::xadd(&mut connection, "late", "*", &[("data", "later")])
+            .await
+            .expect("the late XADD should be answered");
+    });
+    let found = stand_in
+        .wait_for(Duration::from_secs(5), |entry| entry.stream == "late")
+        .await
+        .expect("the late entry should arrive");
+    assert_eq!(found.field("data"), Some("later"));
+    late.await
+        .expect("late sender should finish");
+
+    assert!(
+        stand_in
+            .wait_for(Duration::from_millis(200), |entry| entry.stream == "never")
+            .await
+            .is_none(),
+        "an entry that never came is reported as absent"
     );
 }
 

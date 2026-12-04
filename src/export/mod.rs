@@ -580,6 +580,49 @@ mod tests {
         }
     }
 
+    /// The audit log rows exported from a file holding a row written before,
+    /// then `middle`, then a row written after it.
+    fn exported_audit_rows(middle: &str) -> Vec<String> {
+        let content = format!(
+            "{}\n{middle}\n{}\n",
+            r#"{"timestamp":"2026-08-07T00:00:00Z","event":"token_injected","via_fabric":false}"#,
+            r#"{"event_id":"0f9c4d2e-6b1a-4c55-9d0e-7a2b8c1d3e44","occurred_at":"2026-08-07T00:00:01Z","event":"token_injected","via_fabric":false}"#
+        );
+        let exported = redact_file_content(Path::new("audit/delegation-audit.jsonl"), content.as_bytes()).unwrap();
+        let rows: Vec<String> = String::from_utf8(exported)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        let before: serde_json::Value = serde_json::from_str(&rows[0]).unwrap();
+        assert_eq!(before["timestamp"], "2026-08-07T00:00:00Z");
+        let after: serde_json::Value = serde_json::from_str(&rows[2]).unwrap();
+        assert_eq!(after["event_id"], "0f9c4d2e-6b1a-4c55-9d0e-7a2b8c1d3e44", "the row written after it is exported");
+        assert_eq!(after["occurred_at"], "2026-08-07T00:00:01Z");
+        rows
+    }
+
+    #[test]
+    fn an_audit_row_that_is_not_json_is_exported_as_a_marker_between_the_rows_around_it() {
+        let rows = exported_audit_rows(
+            r#"{"event_id":"5b7e1c3a-2d4f-4e6a-8b9c-0d1e2f3a4b5c","occurred_at":"2026-08-07T00:00:00Z","event":"tok"#,
+        );
+
+        assert_eq!(rows[1], UNPARSEABLE_LINE);
+    }
+
+    #[test]
+    fn an_audit_row_without_a_time_is_exported_between_the_rows_around_it() {
+        let rows = exported_audit_rows(
+            r#"{"event_id":"5b7e1c3a-2d4f-4e6a-8b9c-0d1e2f3a4b5c","event":"token_injected","via_fabric":false}"#,
+        );
+
+        let middle: serde_json::Value = serde_json::from_str(&rows[1]).unwrap();
+        assert_eq!(middle["event_id"], "5b7e1c3a-2d4f-4e6a-8b9c-0d1e2f3a4b5c");
+    }
+
     #[test]
     fn credential_stores_and_key_files_never_reach_the_export() {
         let dir = TempDir::new().unwrap();

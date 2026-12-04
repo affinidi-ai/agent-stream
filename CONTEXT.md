@@ -117,11 +117,15 @@ deny is final. On traffic from peer appliances, Trust Fabric policy runs first.
 | **Governance Record** | A signed, tamper-evident record of one model interaction: prompt, stage outcomes, completion, and metrics, issued as a W3C Verifiable Credential signed by the Appliance DID. |
 | **Hash chain** | The per-Surface chain linking each Governance Record to the one before it, so deleting or reordering a record is detectable. |
 | **Chain verification** | Checking the signatures and links of a Surface's Governance Records. |
+| **Trace** | One request and everything done for it, on every appliance it crosses, named by one trace id that every record of it carries. A Caller can name the trace its request continues; otherwise Agent Stream starts one. |
+| **Span** | One appliance's handling of one call within a Trace, with its own span id. Agent Stream gives each request to a Surface its own span. |
+| **Parent span** | The span a Caller names as the one its request was made from, within the same Trace. A record of the request points to it; it is the Caller's claim, not proof of where the request came from. |
 | **Multimedia store** | Storage for media attached to recorded interactions, encrypted when encryption at rest is enabled. |
 | **LLM drift** | A change over time in how a model behaves on a Surface, measured against a **Baseline** across **drift dimensions**. |
 | **Drift Harness** | The Surface element that captures traffic and replays it to evaluate drift. |
 | **Integration** | A configured destination for events and exports, such as a webhook, Slack, email, or a stream. |
 | **Event** | Something that happened, such as a Surface execution or a budget breach, carrying runtime values that Integrations deliver. Distinct from an in-dashboard notification. |
+| **Event id** | The identifier Agent Stream gives an integration event when it is created, the same on every delivery of that event. |
 | **Runtime variable** | A named value carried by an Event, such as `SURFACE_ID`, that an Integration template can insert. |
 
 ## Trust fabric

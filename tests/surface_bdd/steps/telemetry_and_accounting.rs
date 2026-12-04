@@ -45,6 +45,20 @@ async fn response_reports_token_usage(
     );
 }
 
+#[then(expr = "the response reports the caller's trace id without hyphens")]
+async fn response_reports_the_callers_trace_id_without_hyphens(world: &mut SurfaceWorld) {
+    let response = caller_response(world);
+    let trace_id = &caller_trace(world).trace_id;
+    assert_eq!(
+        response
+            .headers
+            .get("x-agent-stream-trace-id"),
+        Some(trace_id),
+        "expected the response to report trace id {trace_id:?}, got headers {:?}",
+        response.headers
+    );
+}
+
 #[then(expr = "the response reports a cost of {float} dollars")]
 async fn response_reports_cost(
     world: &mut SurfaceWorld,

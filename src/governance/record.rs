@@ -261,6 +261,10 @@ pub struct GovernanceRecord {
     /// Correlating request trace id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace_id: Option<String>,
+    /// `span_id`, `parent_span_id` and `trace_source` of the request whose trace
+    /// id the record carries; absent for a record of no request.
+    #[serde(flatten)]
+    pub span: crate::observability::request_context::RequestSpan,
     /// Surface (pipe) id the interaction ran on.
     pub surface_id: String,
     /// Human-readable surface name at capture time.
@@ -272,6 +276,11 @@ pub struct GovernanceRecord {
     /// What `caller_identity_hash` was computed over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller_identity_kind: Option<super::attribution::CallerIdentityKind>,
+    /// Whether the caller was named from a verified source (a JWT claim, an
+    /// mTLS certificate field or an API key's name) rather than a request
+    /// header or body field; absent when the record names no caller kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_identity_verified: Option<bool>,
     /// Keyed hash of the authenticated caller shared with Agent Gateway, when a
     /// shared secret is configured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -509,10 +518,12 @@ mod tests {
         GovernanceRecord {
             record_id: "rec-1".to_string(),
             trace_id: Some("trace-1".to_string()),
+            span: Default::default(),
             surface_id: "surf-1".to_string(),
             surface_name: Some("Cost-guarded GPT".to_string()),
             caller_identity_hash: Some("abc123".to_string()),
             caller_identity_kind: None,
+            caller_identity_verified: None,
             principal_key: None,
             attribution: Default::default(),
             timestamp: "2026-08-12T00:00:00Z".to_string(),
@@ -705,6 +716,16 @@ mod tests {
     }
 
     #[test]
+    fn a_record_hash_is_stable_for_a_fixed_record() {
+        let mut rec = sample_record();
+        assert_eq!(rec.finalize(), "sha256:b576d0fbb8e34f85560b8865c1b977994dd958612eddcb12c31bbd12f4d7594b");
+        assert!(rec.verify_content_hash());
+
+        rec.surface_id = "surf-2".to_string();
+        assert_ne!(rec.finalize(), "sha256:b576d0fbb8e34f85560b8865c1b977994dd958612eddcb12c31bbd12f4d7594b");
+    }
+
+    #[test]
     fn finalize_is_deterministic() {
         let mut a = sample_record();
         let mut b = sample_record();
@@ -723,7 +744,18 @@ mod tests {
         let mut rec = sample_record();
         rec.finalize();
         let legacy = serde_json::to_value(&rec).unwrap();
-        for key in ["caller_identity_kind", "principal_key", "member_id", "team_ids", "team_names", "tenant_id"] {
+        for key in [
+            "span_id",
+            "parent_span_id",
+            "trace_source",
+            "caller_identity_kind",
+            "caller_identity_verified",
+            "principal_key",
+            "member_id",
+            "team_ids",
+            "team_names",
+            "tenant_id",
+        ] {
             assert!(legacy.get(key).is_none(), "{key} is absent when unset");
         }
         assert!(
@@ -745,6 +777,7 @@ mod tests {
     fn attribution_and_block_evidence_are_recorded_flat_and_hashed() {
         let mut rec = sample_record();
         rec.caller_identity_kind = Some(super::super::attribution::CallerIdentityKind::Member);
+        rec.caller_identity_verified = Some(false);
         rec.principal_key = Some("pk".to_string());
         rec.attribution.member_id = Some("m-1".to_string());
         rec.attribution.team_ids = vec!["t-1".to_string()];
@@ -759,6 +792,7 @@ mod tests {
 
         let value = serde_json::to_value(&rec).unwrap();
         assert_eq!(value["caller_identity_kind"], "member");
+        assert_eq!(value["caller_identity_verified"], false);
         assert_eq!(value["principal_key"], "pk");
         assert_eq!(value["member_id"], "m-1");
         assert_eq!(value["team_ids"], json!(["t-1"]));

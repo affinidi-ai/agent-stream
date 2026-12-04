@@ -13,7 +13,7 @@ use crate::auth_manager::pat::{PatContext, PatResourceScope};
 use crate::auth_manager::route_declarations::scope_gate;
 use crate::config::GatewayConfig;
 use crate::integrations::audit_integration_triggers::{AUDIT_CATEGORY, is_audit_integration};
-use crate::integrations::destinations;
+use crate::integrations::{destinations, stream_publishers};
 use crate::rbac::Feature;
 use crate::secrets::{RevealSecretValues, SecretsStore};
 use crate::storage::integration_credentials::{
@@ -492,6 +492,7 @@ pub async fn create_notifier(
     }
 
     apply_credential_rules(&req.integration_type, &mut req.configuration, None, NewCredentials::ReferencesOnly)?;
+    check_stream_settings(&req.integration_type, &req.configuration)?;
     // Before any reference is resolved, so a caller without secrets.view cannot
     // tell from the answer which secrets exist.
     AuditCaller::new(&guard, &caller, &pat)
@@ -541,6 +542,19 @@ pub async fn create_notifier(
     tracing::info!("Created integration '{}' ({})", integration.name, integration.id);
 
     Ok((StatusCode::CREATED, Json(integration.into())))
+}
+
+/// Refuse stream settings a delivery could not use, with an answer that names
+/// the setting and never a value it was sent.
+fn check_stream_settings(
+    integration_type: &str,
+    configuration: &JsonValue,
+) -> Result<(), (StatusCode, String)> {
+    if integration_type != "stream" {
+        return Ok(());
+    }
+    stream_publishers::check_saved_settings(configuration)
+        .map_err(|refused| (StatusCode::BAD_REQUEST, refused.to_string()))
 }
 
 /// Refuse a new or changed destination the strict outbound policy does not
@@ -666,6 +680,7 @@ pub async fn update_notifier(
         Some(&existing),
         NewCredentials::ReferencesOnly,
     )?;
+    check_stream_settings(&req.integration_type, &req.configuration)?;
     // Before any reference is resolved, as on create.
     audit_caller
         .require_secret_pairing_access(reveal_secret_values, &req.integration_type, &req.configuration, Some(&existing))
@@ -908,6 +923,7 @@ mod tests {
     use super::test_caller::{TestCaller, signed_in};
     use super::*;
     use crate::auth::types::UserRole;
+    use crate::integrations::stream_publishers::KafkaSettingsError;
 
     async fn unguarded_storage() -> (tempfile::TempDir, Arc<IntegrationStorage>, Arc<GatewayConfig>) {
         let dir = tempfile::tempdir().unwrap();
@@ -1535,6 +1551,132 @@ mod tests {
                 assert_eq!(&saved[key], value, "{stored_configuration}: {key}");
             }
         }
+    }
+
+    fn kafka_stream(settings: JsonValue) -> JsonValue {
+        let mut configuration =
+            serde_json::json!({ "platform": "kafka", "topic": "events", "brokers": "93.184.216.34:9092" });
+        for (key, value) in settings
+            .as_object()
+            .into_iter()
+            .flatten()
+        {
+            configuration[key] = value.clone();
+        }
+        configuration
+    }
+
+    #[tokio::test]
+    async fn a_kafka_stream_is_saved_only_with_a_known_security_protocol_and_tls_verification() {
+        let (_dir, storage, config) = unguarded_storage().await;
+        let (status, _) =
+            create(&storage, &config, "stream", kafka_stream(serde_json::json!({ "security_protocol": "ssl" })))
+                .await
+                .unwrap();
+        assert_eq!(status, StatusCode::CREATED);
+        let unbounded = "ssl_without_verification_".repeat(100);
+
+        for (settings, refusal) in [
+            (serde_json::json!({ "security_protocol": unbounded }), KafkaSettingsError::UnknownSecurityProtocol),
+            (
+                serde_json::json!({ "security_protocol": "ssl", "enable.ssl.certificate.verification": false }),
+                KafkaSettingsError::TlsVerificationSetting,
+            ),
+        ] {
+            let refused = create(&storage, &config, "stream", kafka_stream(settings.clone()))
+                .await
+                .unwrap_err();
+            assert_eq!(refused, (StatusCode::BAD_REQUEST, refusal.to_string()), "{settings}");
+        }
+        assert_eq!(
+            storage
+                .list()
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn a_kafka_sasl_password_is_saved_only_as_a_secret_reference() {
+        let (_dir, storage, config) = unguarded_storage().await;
+        let scram = |settings: JsonValue| {
+            let mut configuration = kafka_stream(serde_json::json!({
+                "security_protocol": "sasl_ssl",
+                "sasl_mechanism": "SCRAM-SHA-512",
+                "sasl_username": "svc",
+            }));
+            for (key, value) in settings
+                .as_object()
+                .into_iter()
+                .flatten()
+            {
+                configuration[key] = value.clone();
+            }
+            configuration
+        };
+        let (status, Json(view)) =
+            create(&storage, &config, "stream", scram(serde_json::json!({ "sasl_password_secret_id": "smtp-global" })))
+                .await
+                .unwrap();
+        assert_eq!(status, StatusCode::CREATED);
+        let answered = serde_json::to_string(&view).unwrap();
+        assert!(!answered.contains("global-pass"), "{answered}");
+        let saved = saved_configuration(&storage, &view.integration().id).await;
+        assert_eq!(saved["sasl_password_secret_id"], "smtp-global");
+        assert!(
+            saved
+                .get("sasl_password")
+                .is_none(),
+            "{saved}"
+        );
+
+        for (settings, refusal) in [
+            (serde_json::json!({ "sasl_password": "hunter2-literal" }), KafkaSettingsError::LiteralSaslPassword),
+            (serde_json::json!({ "sasl_password": "${KAFKA_PASSWORD}" }), KafkaSettingsError::LiteralSaslPassword),
+            (
+                serde_json::json!({ "sasl_mechanism": "OAUTHBEARER", "sasl_password_secret_id": "smtp-global" }),
+                KafkaSettingsError::UnknownSaslMechanism,
+            ),
+            (
+                serde_json::json!({ "sasl_mechanism": null, "sasl_password_secret_id": "smtp-global" }),
+                KafkaSettingsError::MissingSaslMechanism,
+            ),
+            (serde_json::json!({}), KafkaSettingsError::MissingSaslPassword),
+        ] {
+            let refused = create(&storage, &config, "stream", scram(settings.clone()))
+                .await
+                .unwrap_err();
+            assert_eq!(refused, (StatusCode::BAD_REQUEST, refusal.to_string()), "{settings}");
+        }
+        assert_eq!(
+            storage
+                .list()
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn an_edit_to_an_unknown_kafka_security_protocol_is_refused() {
+        let (_dir, storage, config) = unguarded_storage().await;
+        let stored = seed_integration(&storage, "stream", kafka_stream(serde_json::json!({}))).await;
+
+        let refused = update(
+            &storage,
+            &config,
+            &stored.id,
+            "stream",
+            kafka_stream(serde_json::json!({ "security_protocol": "tls" })),
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(refused, (StatusCode::BAD_REQUEST, KafkaSettingsError::UnknownSecurityProtocol.to_string()));
+        assert_eq!(saved_configuration(&storage, &stored.id).await, kafka_stream(serde_json::json!({})));
     }
 
     #[tokio::test]

@@ -25,10 +25,10 @@ mod sink;
 mod store;
 
 pub use anchor::ChainAnchor;
-pub use attribution::{CallerIdentityKind, CallerKey, UsageAttribution};
+pub use attribution::{CallerIdentity, CallerIdentityKind, CallerKey, UsageAttribution};
 pub use capture::{
-    CaptureInput, InteractionOutcome, capture, capture_failure, capture_failure_with_metrics, capture_policy_denial,
-    capture_with_id, init_store, is_ready, new_record_id, store,
+    CaptureInput, InteractionOutcome, caller_identity, capture, capture_failure, capture_failure_with_metrics,
+    capture_policy_denial, capture_with_id, init_store, is_ready, new_record_id, store,
 };
 pub use config::{BodyCapture, CapturePolicy, GovernanceExport, GovernanceRecordingConfig, RecordScope};
 pub use credential::{GovernanceSigner, build_record_credential};

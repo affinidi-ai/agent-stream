@@ -15,7 +15,7 @@ use crate::members::types::{ANONYMOUS_MEMBER_ID, Member};
 use crate::source_auth::AuthenticatedIdentity;
 use crate::teams::TeamAttributionConfig;
 use crate::teams::call_budget::CallBudget;
-use crate::teams::caller_identity::extract_first_caller_identity;
+use crate::teams::caller_identity::extract_first_caller;
 use crate::teams::global_member_rate_limiter;
 use crate::teams::store::global_team_store;
 use crate::teams::types::{ANONYMOUS_TEAM_ID, Team};
@@ -48,6 +48,32 @@ pub struct TeamUsageContext {
     /// surface that enforces quotas; `None` when nothing is enforced. Run the
     /// execution inside [`crate::teams::call_budget::scope`] with it.
     pub call_budget: Option<Arc<CallBudget>>,
+    /// Whether the member was named from a verified source; see
+    /// [`MemberNamedBy`].
+    pub member_verified: bool,
+}
+
+/// How the team gate named the request's member.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MemberNamedBy {
+    /// An identifier from one of the surface's caller identity sources.
+    Source { verified: bool },
+    /// Auto-provisioned from the authenticated identity.
+    AutoProvisioning,
+    /// No caller matched: the built-in anonymous member.
+    Anonymous,
+}
+
+impl MemberNamedBy {
+    /// Whether a member named this way was named from a verified source.
+    fn verified(self) -> bool {
+        match self {
+            Self::Source { verified } => verified,
+            // Auto-provisioning reads only the authenticated identity.
+            Self::AutoProvisioning => true,
+            Self::Anonymous => false,
+        }
+    }
 }
 
 /// Outcome of the pre-execution team check.
@@ -118,24 +144,32 @@ pub async fn team_pre_check_for_model(
     // member when the caller can't be extracted or matched. When the caller is
     // unrecognised but verified and the surface opts into auto-provisioning, a
     // member may be minted on first sight instead.
-    let extracted = extract_first_caller_identity(&attr.caller_identity_sources, headers, identity, body);
+    let extracted = extract_first_caller(&attr.caller_identity_sources, headers, identity, body);
     let resolved = match &extracted {
-        Some(value) => {
+        Some(caller) => {
             member_store
-                .find_for_gate(value)
+                .find_for_gate(&caller.identifier)
                 .await
         }
         None => None,
     };
-    let (member, provisioned) = match resolved {
-        Some(m) => (m, None),
+    let (member, provisioned, named_by) = match resolved {
+        Some(m) => (
+            m,
+            None,
+            MemberNamedBy::Source {
+                verified: extracted
+                    .as_ref()
+                    .is_some_and(|caller| caller.verified),
+            },
+        ),
         None => match maybe_auto_provision(attr, identity).await {
-            Some((m, info)) => (m, info),
+            Some((m, info)) => (m, info, MemberNamedBy::AutoProvisioning),
             None => match member_store
                 .get(ANONYMOUS_MEMBER_ID)
                 .await
             {
-                Some(m) => (m, None),
+                Some(m) => (m, None, MemberNamedBy::Anonymous),
                 // Anonymous member not seeded: the team system is off, which
                 // a surface that enforces usage may not run without.
                 None => return gate_unavailable(attr, "the anonymous member is not seeded"),
@@ -224,6 +258,7 @@ pub async fn team_pre_check_for_model(
         teams,
         provisioned,
         call_budget,
+        member_verified: named_by.verified(),
     })
 }
 
@@ -473,6 +508,14 @@ mod tests {
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
         }
+    }
+
+    #[test]
+    fn an_auto_provisioned_member_is_verified() {
+        assert!(MemberNamedBy::AutoProvisioning.verified());
+        assert!(MemberNamedBy::Source { verified: true }.verified(), "a JWT claim, mTLS field or API key name");
+        assert!(!MemberNamedBy::Source { verified: false }.verified(), "a request header or body field");
+        assert!(!MemberNamedBy::Anonymous.verified(), "the anonymous member names no caller");
     }
 
     #[test]

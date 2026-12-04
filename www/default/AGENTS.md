@@ -64,7 +64,11 @@ buttons, empty states, list/table, page shell) and a new-page recipe, see
     the general variables plus the category's own), so a sample only uses
     variables that category can substitute. A category variable only some of its
     events fill (`EVENT_SPECIFIC_VARIABLES`: `OUTCOME`, filled on `user.deleted`)
-    is left out, since the sample serves every event. Every sample leads with
+    is left out, since the sample serves every event. A Stream/Webhook payload
+    sample writes no `timestamp` key: the appliance sets each such delivery's
+    top-level `event_id` and `occurred_at`. Email and Slack samples, and the
+    content placeholders, show the time as `${OCCURRED_AT}`, never the
+    deprecated `${TIMESTAMP}`. Every sample leads with
     `appliance_id: ${APPLIANCE_ID}` (a general variable the backend fills on
     every delivery and never takes from event or caller values: the **Appliance
     ID** set in Settings › System Settings (`appliance_id`,
@@ -104,8 +108,17 @@ buttons, empty states, list/table, page shell) and a new-page recipe, see
     `useSecretOptions` reloads the secrets when the window regains focus; it
     reads them only with `secrets.view`, waiting for permissions to load, and the
     link shows only with `secrets.edit`) bound
-    to `<key>_secret_id`. The SMTP password is required on create; the SASL
-    password is optional; both are optional on edit. Kinesis has no credential
+    to `<key>_secret_id`. The SMTP password is required on create, and so is the
+    SASL password of a Kafka stream with a SASL security protocol; both are
+    optional on edit. A Kafka stream offers **Security Protocol**
+    (`stream-kafka-security-protocol`: plaintext, ssl, sasl_plaintext, sasl_ssl)
+    and, for a SASL protocol, **SASL Mechanism** (`stream-kafka-sasl-mechanism`:
+    PLAIN, SCRAM-SHA-256, SCRAM-SHA-512) with the username
+    (`stream-sasl-username-input`) and password secret; it saves
+    `security_protocol` instead of `auth_type`, and a stream saved with only
+    `auth_type` opens as the protocol the server reads from it
+    (`sendsSaslCredentials` in `StreamIntegrationForm.tsx` decides for the Edit
+    page's save check). Pulsar keeps its Authentication Type select. Kinesis has no credential
     fields: it uses the appliance's AWS credential chain (environment, profile or
     IAM role). Integration URLs (Slack `webhook_url`, Webhook `url`, Stream
     `redis_url`) are accepted only as secret references: each is a
@@ -422,6 +435,11 @@ has no rollback button.
 
 ## Monitoring pages
 
+- **Audit views**: the Audit Log page (`src/pages/AuditPage/`) and the Credential Delegation
+  Audit Log (`CredentialAuditTab.tsx`) show `UnreadableAuditRowsNotice`
+  (`components/shared/`, `audit-unreadable-rows` and `credential-audit-unreadable-rows`), a
+  `role="status"` warning with the page's `unreadable_rows`, only when the server reports
+  rows it could not read.
 - **Governance Records** (`src/pages/GovernanceRecordsPage/`, route `/governance`, sidebar
   under Monitoring, gated by `governance.view`): pick a recorded Surface by name, scan its
   signed records (cards show Surface name, description, id, and interaction time), inspect

@@ -175,19 +175,42 @@ pub fn capture_with_id(
         if let Some(request) = request {
             attribute_to_request(&mut record, request).await;
         }
-        match store
-            .record(record, retention_days)
-            .await
-        {
-            Ok(stored) => {
-                if let Some(export) = export.filter(|e| !e.is_empty()) {
-                    super::sink::export(&export, &stored).await;
-                }
-            }
-            Err(e) => warn!(error = %e, "failed to persist governance record"),
-        }
+        persist_then_export(
+            &store,
+            record,
+            retention_days,
+            export,
+            crate::integrations::pipe_integration_triggers::delivery_slots(),
+        )
+        .await;
     });
     true
+}
+
+/// Persist `record`, then export it when `export` names a target. The record
+/// is always stored first; its integration deliveries take one of `slots` and
+/// are dropped and counted when none is free. Answers the task running those
+/// deliveries, when one was admitted.
+async fn persist_then_export(
+    store: &GovernanceStore,
+    record: GovernanceRecord,
+    retention_days: u32,
+    export: Option<super::config::GovernanceExport>,
+    slots: &std::sync::Arc<tokio::sync::Semaphore>,
+) -> Option<tokio::task::JoinHandle<()>> {
+    match store
+        .record(record, retention_days)
+        .await
+    {
+        Ok(stored) => {
+            let export = export.filter(|e| !e.is_empty())?;
+            super::sink::export(&export, stored, slots)
+        }
+        Err(e) => {
+            warn!(error = %e, "failed to persist governance record");
+            None
+        }
+    }
 }
 
 /// Convenience for the blocked/failed paths: submit a record for an interaction
@@ -449,10 +472,12 @@ fn build_record(
     GovernanceRecord {
         record_id: uuid::Uuid::new_v4().to_string(),
         trace_id: input.trace_id,
+        span: Default::default(),
         surface_id: input.surface_id,
         surface_name: input.surface_name,
         caller_identity_hash,
         caller_identity_kind: None,
+        caller_identity_verified: None,
         principal_key: None,
         attribution: Default::default(),
         timestamp: chrono::Utc::now().to_rfc3339(),
@@ -468,10 +493,11 @@ fn build_record(
 }
 
 /// Attribute a record to the request it was captured in: the request's trace id
-/// (unless the capture named one), its canonical caller, the caller's
-/// `principal_key`, and the member, teams and tenant. Inside a request the
-/// canonical caller replaces whatever caller the capture named, so every record
-/// a person produces carries the same hash.
+/// (unless the capture named one), the request's span when the record carries
+/// its trace id, its canonical caller, the caller's `principal_key`, and the
+/// member, teams and tenant. Inside a request the canonical caller replaces
+/// whatever caller the capture named, so every record a person produces carries
+/// the same hash.
 async fn attribute_to_request(
     record: &mut GovernanceRecord,
     request: crate::observability::request_context::RequestContext,
@@ -479,12 +505,32 @@ async fn attribute_to_request(
     if record.trace_id.is_none() && !request.trace_id.is_empty() {
         record.trace_id = Some(request.trace_id.clone());
     }
-    if let Some(caller) = request.caller().await {
-        record.caller_identity_hash = Some(hash_caller(&caller.value));
-        record.caller_identity_kind = Some(caller.kind);
+    record.span = crate::observability::request_context::RequestSpan::of_trace(&request, record.trace_id.as_deref());
+    let caller = caller_identity(&request).await;
+    if caller
+        .caller_identity_kind
+        .is_some()
+    {
+        record.caller_identity_hash = caller.caller_identity_hash;
+        record.caller_identity_kind = caller.caller_identity_kind;
+        record.caller_identity_verified = caller.caller_identity_verified;
     }
     record.principal_key = request.principal_key;
     record.attribution = request.usage;
+}
+
+/// The caller `request` names, as governance records and pipe events carry
+/// it: the peppered hash of its canonical key, the key's kind, and whether a
+/// verified source named it. Empty when the request names no caller.
+pub async fn caller_identity(request: &crate::observability::request_context::RequestContext) -> super::CallerIdentity {
+    match request.caller().await {
+        Some(caller) => super::CallerIdentity {
+            caller_identity_hash: Some(hash_caller(&caller.value)),
+            caller_identity_kind: Some(caller.kind),
+            caller_identity_verified: Some(request.is_verified(&caller)),
+        },
+        None => super::CallerIdentity::default(),
+    }
 }
 
 /// Digest the exact serialized bytes of a JSON body (compact form).
@@ -948,6 +994,55 @@ mod tests {
         })
     }
 
+    /// A store in `root`, a record of surface `s1` with its own id, and an
+    /// export to one integration.
+    fn stored_with_export(
+        root: &std::path::Path
+    ) -> (GovernanceStore, GovernanceRecord, crate::governance::config::GovernanceExport) {
+        let store = GovernanceStore::new(root, crate::governance::store::tests::signer(), None);
+        let mut record = record_for(None);
+        record.record_id = new_record_id();
+        let export = crate::governance::config::GovernanceExport {
+            otel: false,
+            integrations: vec!["governance-webhook".to_string()],
+        };
+        (store, record, export)
+    }
+
+    #[tokio::test]
+    async fn a_record_is_stored_when_no_delivery_slot_is_free_for_its_export() {
+        let root = tempfile::tempdir().expect("a temporary directory");
+        let (store, record, export) = stored_with_export(root.path());
+        let record_id = record.record_id.clone();
+        let no_free_slot = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+
+        let delivery = persist_then_export(&store, record, 0, Some(export), &no_free_slot).await;
+
+        assert!(delivery.is_none(), "an export past the cap was admitted");
+        let stored = store
+            .get("s1", &record_id, None)
+            .await
+            .expect("the store reads");
+        assert!(stored.is_some(), "the record was not stored");
+    }
+
+    #[tokio::test]
+    async fn a_record_export_holds_a_delivery_slot_until_it_finishes() {
+        let root = tempfile::tempdir().expect("a temporary directory");
+        let (store, record, export) = stored_with_export(root.path());
+        let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+
+        let delivery = persist_then_export(&store, record, 0, Some(export), &slots)
+            .await
+            .expect("the export took the free slot");
+
+        assert_eq!(slots.available_permits(), 0, "the export runs without a slot");
+        delivery
+            .await
+            .expect("the export finishes");
+        assert_eq!(slots.available_permits(), 1, "the export kept its slot");
+    }
+
     #[tokio::test]
     async fn a_record_is_attributed_to_its_request() {
         use crate::observability::request_context::RequestContext;
@@ -998,6 +1093,94 @@ mod tests {
                 .team_names,
             vec!["Payments".to_string()]
         );
+    }
+
+    #[tokio::test]
+    async fn a_record_says_whether_its_caller_was_verified() {
+        use crate::governance::CallerIdentityKind;
+        use crate::observability::request_context::RequestContext;
+        let mut by_api_key = RequestContext {
+            trace_id: "trace-1".to_string(),
+            ..Default::default()
+        };
+        by_api_key.set_identity(Some(&crate::source_auth::AuthenticatedIdentity::ApiKey {
+            key_name: "billing-bot".to_string(),
+        }));
+        let member_named = |verified: bool| {
+            let mut request = by_api_key.clone();
+            request.usage.member_id = Some("m-1".to_string());
+            request.member_verified = Some(verified);
+            request
+        };
+        let no_caller = RequestContext {
+            trace_id: "trace-1".to_string(),
+            ..Default::default()
+        };
+
+        for (request, kind, verified) in [
+            (by_api_key.clone(), Some(CallerIdentityKind::ApiKey), Some(true)),
+            (member_named(false), Some(CallerIdentityKind::Member), Some(false)),
+            (member_named(true), Some(CallerIdentityKind::Member), Some(true)),
+            (no_caller, None, None),
+        ] {
+            let mut record = record_for(None);
+            attribute_to_request(&mut record, request).await;
+            assert_eq!(record.caller_identity_kind, kind);
+            assert_eq!(record.caller_identity_verified, verified, "{kind:?}");
+            record.finalize();
+            assert!(record.verify_content_hash(), "the record hashes and verifies with the field");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_record_captured_in_a_request_carries_its_span_ids() {
+        use crate::observability::request_context::RequestContext;
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            "traceparent",
+            axum::http::HeaderValue::from_static("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
+        );
+        let request = RequestContext::for_request(&headers);
+
+        let mut record = record_for(None);
+        let unattributed_hash = record.clone().finalize();
+        attribute_to_request(&mut record, request.clone()).await;
+        assert_eq!(record.trace_id.as_deref(), Some("4bf92f3577b34da6a3ce929d0e0e4736"));
+        assert_eq!(record.span.span_id.as_deref(), Some(request.span_id.as_str()));
+        assert_eq!(
+            record
+                .span
+                .parent_span_id
+                .as_deref(),
+            Some("00f067aa0ba902b7")
+        );
+        let hash = record.finalize();
+        assert_ne!(hash, unattributed_hash, "the span ids are hashed");
+        assert!(record.verify_content_hash());
+        let value = serde_json::to_value(&record).unwrap();
+        assert_eq!(value["span_id"], request.span_id.as_str());
+        assert_eq!(value["parent_span_id"], "00f067aa0ba902b7");
+        assert_eq!(value["trace_source"], "header");
+
+        let mut of_another_trace = record_for(None);
+        of_another_trace.trace_id = Some("0af7651916cd43dd8448eb211c80319c".to_string());
+        attribute_to_request(&mut of_another_trace, request).await;
+        assert_eq!(
+            of_another_trace.span,
+            Default::default(),
+            "a record of another trace takes no span of this request"
+        );
+
+        let mut without_a_span = record_for(None);
+        attribute_to_request(
+            &mut without_a_span,
+            RequestContext {
+                trace_id: "4bf92f3577b34da6a3ce929d0e0e4736".to_string(),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert_eq!(without_a_span.span, Default::default(), "a context without a span gives none");
     }
 
     #[tokio::test]

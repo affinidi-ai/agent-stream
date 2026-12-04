@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use tracing::{error, info, warn};
 
+use super::event_stamp::stamped;
 use super::filesystem::FileSystemNotificationStore;
 use crate::auth::storage::{DeleteOutcome, UserData};
 use crate::auth_manager::types::User;
@@ -93,7 +94,6 @@ fn user_event_values(
         ("OLD_STATE".to_string(), state(old_state)),
         ("NEW_STATE".to_string(), state(new_state)),
         ("EVENT_TYPE".to_string(), event_type.to_string()),
-        ("TIMESTAMP".to_string(), chrono::Utc::now().to_rfc3339()),
         (
             "OUTCOME".to_string(),
             outcome
@@ -114,12 +114,15 @@ fn user_event_values(
     ])
 }
 
-/// Internal helper to trigger integrations with the 'user' category
+/// Internal helper to trigger integrations with the 'user' category. Called
+/// once per event, which it stamps, so every integration gets the same
+/// `EVENT_ID` and `OCCURRED_AT`.
 async fn trigger_user_integrations(
     _integration_store: &FileSystemNotificationStore,
     runtime_values: &HashMap<String, String>,
     event_type: &str,
 ) {
+    let runtime_values = stamped(runtime_values.clone());
     // Get integration storage to list all integrations
     let storage = match crate::storage::get_integration_storage() {
         Some(storage) => storage,

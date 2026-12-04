@@ -5,6 +5,7 @@ use tracing::{debug, info, warn};
 
 use super::messages::ReceivedMessage;
 use super::types::GatewayConnectionPoint;
+use crate::integrations::event_stamp::EventStamp;
 
 /// Webhook delivery client
 #[derive(Clone)]
@@ -180,7 +181,9 @@ impl WebhookClient {
         Ok(())
     }
 
-    /// Build template variables map from connection point and message data
+    /// Build template variables map from connection point and message data.
+    /// The message is the event: its id and the time it was received are its
+    /// `EVENT_ID` and `OCCURRED_AT`, whatever the configured variables say.
     fn build_template_variables(
         &self,
         connection_point: &GatewayConnectionPoint,
@@ -234,6 +237,13 @@ impl WebhookClient {
             }
         }
 
+        EventStamp {
+            event_id: message.id.clone(),
+            occurred_at: message
+                .received_at
+                .to_rfc3339(),
+        }
+        .insert_into(&mut variables);
         variables
     }
 
@@ -298,36 +308,32 @@ impl WebhookClient {
         vars.insert("MESSAGE_TYPE".to_string(), json!(message.message_type));
         vars.insert("FROM_DID".to_string(), json!(message.from_did));
         vars.insert("MESSAGE_BODY".to_string(), message.message_body.clone());
-        vars.insert(
-            "RECEIVED_AT".to_string(),
-            json!(
-                message
-                    .received_at
-                    .to_rfc3339()
-            ),
-        );
 
-        // Timestamp variables
-        let now = chrono::Utc::now();
-        vars.insert("TIMESTAMP".to_string(), json!(now.to_rfc3339()));
+        // Every time variable is the instant the message was received, the event's OCCURRED_AT
+        let received = message.received_at;
+        vars.insert("RECEIVED_AT".to_string(), json!(received.to_rfc3339()));
+        vars.insert("TIMESTAMP".to_string(), json!(received.to_rfc3339()));
         vars.insert(
             "DATE".to_string(),
             json!(
-                now.format("%Y-%m-%d")
+                received
+                    .format("%Y-%m-%d")
                     .to_string()
             ),
         );
         vars.insert(
             "TIME".to_string(),
             json!(
-                now.format("%H:%M:%S")
+                received
+                    .format("%H:%M:%S")
                     .to_string()
             ),
         );
         vars.insert(
             "DATETIME".to_string(),
             json!(
-                now.format("%Y-%m-%d %H:%M:%S")
+                received
+                    .format("%Y-%m-%d %H:%M:%S")
                     .to_string()
             ),
         );
@@ -339,5 +345,99 @@ impl WebhookClient {
 impl Default for WebhookClient {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gateways::connection_points::messages::MessageMetadata;
+    use crate::gateways::connection_points::types::ConnectionPointType;
+
+    fn point_and_message() -> (GatewayConnectionPoint, ReceivedMessage) {
+        let point = GatewayConnectionPoint::new(
+            "gateway-1".to_string(),
+            "mediator-1".to_string(),
+            "did:example:point".to_string(),
+            "Point".to_string(),
+            String::new(),
+            "oob-1".to_string(),
+            "https://example.com/oob".to_string(),
+            json!({}),
+            None,
+            ConnectionPointType::User,
+            String::new(),
+        );
+        let message = ReceivedMessage::new(
+            point.id.clone(),
+            "gateway-1".to_string(),
+            "https://didcomm.org/basicmessage/2.0/message".to_string(),
+            "didcomm-1".to_string(),
+            None,
+            None,
+            Some("did:example:sender".to_string()),
+            Vec::new(),
+            json!({ "content": "hello" }),
+            MessageMetadata {
+                encrypted: true,
+                authenticated: true,
+                from_key: None,
+                non_repudiation: false,
+                anonymous_sender: false,
+                extra: json!({}),
+            },
+        );
+        (point, message)
+    }
+
+    #[test]
+    fn a_message_delivery_carries_the_messages_id_and_receipt_time_over_configured_variables() {
+        let (point, message) = point_and_message();
+
+        let variables = WebhookClient::new().build_template_variables(
+            &point,
+            &message,
+            &json!({ "EVENT_ID": "replayed-id", "OCCURRED_AT": "yesterday" }),
+        );
+
+        assert_eq!(
+            (
+                variables
+                    .get("EVENT_ID")
+                    .cloned(),
+                variables
+                    .get("OCCURRED_AT")
+                    .cloned()
+            ),
+            (
+                Some(message.id.clone()),
+                Some(
+                    message
+                        .received_at
+                        .to_rfc3339()
+                )
+            )
+        );
+    }
+
+    #[test]
+    fn a_messages_date_and_time_are_when_it_was_received() {
+        let (point, mut message) = point_and_message();
+        message.received_at = chrono::DateTime::parse_from_rfc3339("2026-08-07T23:59:58Z")
+            .expect("a valid instant")
+            .to_utc();
+
+        let variables = WebhookClient::new().build_template_variables(&point, &message, &json!({}));
+
+        let value = |name: &str| {
+            variables
+                .get(name)
+                .cloned()
+                .unwrap_or_default()
+        };
+        assert_eq!(value("DATE"), "2026-08-07");
+        assert_eq!(value("TIME"), "23:59:58");
+        assert_eq!(value("DATETIME"), "2026-08-07 23:59:58");
+        assert_eq!(value("OCCURRED_AT"), "2026-08-07T23:59:58+00:00");
     }
 }

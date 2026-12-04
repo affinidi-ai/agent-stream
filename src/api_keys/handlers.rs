@@ -17,6 +17,7 @@ use super::models::CreateApiKeyRequest;
 use super::parent::ApiKeyParents;
 use super::traits::ApiKeyStore;
 use crate::auth_manager::pat::PatResourceScope;
+use crate::gate::Gate;
 use crate::tenancy::{PatTenantContext, ResourceKind, can_access, scope_allows_resource};
 
 /// Shared state for API key handlers
@@ -77,37 +78,56 @@ fn collection_key_allowed(
     (unrestricted || allowed_agents.contains(agent_id)) && api_key_allowed(key_id, context, scope)
 }
 
+/// Why a request was refused access to an agent's API keys.
+enum AgentDenial {
+    /// No surface owns the agent.
+    NotFound { agent_id: String },
+    /// The agent belongs to a tenant the caller cannot reach: `403` for a
+    /// mutation, `404` for a read.
+    NotAccessible { mutation: bool },
+    /// The agent's owning surfaces could not be read.
+    LookupFailed,
+}
+
+impl IntoResponse for AgentDenial {
+    fn into_response(self) -> axum::response::Response {
+        match self {
+            Self::NotFound { agent_id } => ApiKeyError::AgentNotFound { agent_id }.into_response(),
+            Self::NotAccessible { mutation } => {
+                let status = if mutation {
+                    StatusCode::FORBIDDEN
+                } else {
+                    StatusCode::NOT_FOUND
+                };
+                (status, Json(serde_json::json!({ "error": "Agent not accessible" }))).into_response()
+            }
+            Self::LookupFailed => (StatusCode::INTERNAL_SERVER_ERROR, "Internal server error").into_response(),
+        }
+    }
+}
+
 async fn authorize_agent(
     parents: &ApiKeyParents,
     agent_id: &str,
     context: &Option<Extension<PatTenantContext>>,
     mutation: bool,
-) -> Result<(), axum::response::Response> {
+) -> Gate<AgentDenial> {
     match parents
         .tenants(agent_id)
         .await
     {
-        Ok(tenants) if tenants.is_empty() => {
-            Err(ApiKeyError::AgentNotFound { agent_id: agent_id.to_string() }.into_response())
-        }
+        Ok(tenants) if tenants.is_empty() => Gate::Deny(AgentDenial::NotFound { agent_id: agent_id.to_string() }),
         Ok(tenants)
             if tenants
                 .iter()
                 .all(|tenant_id| can_access(tenant_id.as_deref(), tenant_context(context))) =>
         {
-            Ok(())
+            Gate::Continue
         }
-        Ok(_) => {
-            let status = if mutation {
-                StatusCode::FORBIDDEN
-            } else {
-                StatusCode::NOT_FOUND
-            };
-            Err((status, Json(serde_json::json!({ "error": "Agent not accessible" }))).into_response())
-        }
+        Ok(_) => Gate::Deny(AgentDenial::NotAccessible { mutation }),
         Err(error) => {
             error!(agent_id = %agent_id, %error, "Failed to resolve API-key parent surface");
-            Err((StatusCode::INTERNAL_SERVER_ERROR, "Internal server error").into_response())
+            Gate::Deny(AgentDenial::LookupFailed)
         }
     }
 }
@@ -145,8 +165,8 @@ pub async fn list_keys(
     context: Option<Extension<PatTenantContext>>,
     scope: Option<Extension<PatResourceScope>>,
 ) -> impl IntoResponse {
-    if let Err(response) = authorize_agent(&parents, &agent_id, &context, false).await {
-        return response;
+    if let Gate::Deny(denial) = authorize_agent(&parents, &agent_id, &context, false).await {
+        return denial.into_response();
     }
     match store.list(&agent_id).await {
         Ok(mut keys) => {
@@ -196,8 +216,8 @@ pub async fn create_key(
     scope: Option<Extension<PatResourceScope>>,
     Json(request): Json<CreateApiKeyRequest>,
 ) -> impl IntoResponse {
-    if let Err(response) = authorize_agent(&parents, &agent_id, &context, true).await {
-        return response;
+    if let Gate::Deny(denial) = authorize_agent(&parents, &agent_id, &context, true).await {
+        return denial.into_response();
     }
     // Enforce the appliance API-key limit (plus the cross-store secrets total).
     if let Err(e) = crate::config::enforce_add("secrets.apikeys").await {
@@ -241,8 +261,8 @@ pub async fn get_key(
     context: Option<Extension<PatTenantContext>>,
     scope: Option<Extension<PatResourceScope>>,
 ) -> impl IntoResponse {
-    if let Err(response) = authorize_agent(&parents, &agent_id, &context, false).await {
-        return response;
+    if let Gate::Deny(denial) = authorize_agent(&parents, &agent_id, &context, false).await {
+        return denial.into_response();
     }
     if !api_key_allowed(&key_id, &context, &scope) {
         return ApiKeyError::not_found(&key_id).into_response();
@@ -268,8 +288,8 @@ pub async fn revoke_key(
     scope: Option<Extension<PatResourceScope>>,
     Json(request): Json<ActorRequest>,
 ) -> impl IntoResponse {
-    if let Err(response) = authorize_agent(&parents, &agent_id, &context, true).await {
-        return response;
+    if let Gate::Deny(denial) = authorize_agent(&parents, &agent_id, &context, true).await {
+        return denial.into_response();
     }
     if !api_key_allowed(&key_id, &context, &scope) {
         return (
@@ -298,8 +318,8 @@ pub async fn rotate_key(
     scope: Option<Extension<PatResourceScope>>,
     Json(request): Json<ActorRequest>,
 ) -> impl IntoResponse {
-    if let Err(response) = authorize_agent(&parents, &agent_id, &context, true).await {
-        return response;
+    if let Gate::Deny(denial) = authorize_agent(&parents, &agent_id, &context, true).await {
+        return denial.into_response();
     }
     if !api_key_allowed(&key_id, &context, &scope) {
         return (
@@ -335,8 +355,8 @@ pub async fn delete_key(
     context: Option<Extension<PatTenantContext>>,
     scope: Option<Extension<PatResourceScope>>,
 ) -> impl IntoResponse {
-    if let Err(response) = authorize_agent(&parents, &agent_id, &context, true).await {
-        return response;
+    if let Gate::Deny(denial) = authorize_agent(&parents, &agent_id, &context, true).await {
+        return denial.into_response();
     }
     if !api_key_allowed(&key_id, &context, &scope) {
         return (

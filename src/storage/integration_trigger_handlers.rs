@@ -172,8 +172,8 @@ pub async fn trigger_integration_handler(
     let reveals_detail = audit_caller
         .reveals_secret_detail(reveal_secret_values)
         .await?;
-    match trigger_authorized_integration(&integration_id, &payload.subject, &payload.message, &payload.variables).await
-    {
+    let variables = crate::integrations::event_stamp::stamped(payload.variables.clone());
+    match trigger_authorized_integration(&integration_id, &payload.subject, &payload.message, &variables).await {
         Ok(_) => Ok((
             StatusCode::OK,
             Json(TriggerResponse {

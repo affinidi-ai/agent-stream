@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use tracing::{error, info, warn};
 
+use super::event_stamp::stamped;
 use super::filesystem::FileSystemNotificationStore;
 use crate::gateways::types::Gateway;
 
@@ -16,7 +17,6 @@ pub async fn trigger_gateway_created(
     runtime_values.insert("NEW_STATE".to_string(), serde_json::to_string(&gateway).unwrap_or_default());
     runtime_values.insert("OLD_STATE".to_string(), String::new());
     runtime_values.insert("EVENT_TYPE".to_string(), "gateway.created".to_string());
-    runtime_values.insert("TIMESTAMP".to_string(), chrono::Utc::now().to_rfc3339());
 
     // Add gateway-specific variables
     runtime_values.insert("GATEWAY_ID".to_string(), gateway.id.clone());
@@ -42,7 +42,6 @@ pub async fn trigger_gateway_updated(
     runtime_values.insert("OLD_STATE".to_string(), serde_json::to_string(&old_gateway).unwrap_or_default());
     runtime_values.insert("NEW_STATE".to_string(), serde_json::to_string(&new_gateway).unwrap_or_default());
     runtime_values.insert("EVENT_TYPE".to_string(), "gateway.updated".to_string());
-    runtime_values.insert("TIMESTAMP".to_string(), chrono::Utc::now().to_rfc3339());
 
     // Add gateway-specific variables (use new_gateway for current values)
     runtime_values.insert("GATEWAY_ID".to_string(), new_gateway.id.clone());
@@ -79,7 +78,6 @@ pub async fn trigger_gateway_deleted(
     runtime_values.insert("OLD_STATE".to_string(), serde_json::to_string(&gateway).unwrap_or_default());
     runtime_values.insert("NEW_STATE".to_string(), String::new());
     runtime_values.insert("EVENT_TYPE".to_string(), "gateway.deleted".to_string());
-    runtime_values.insert("TIMESTAMP".to_string(), chrono::Utc::now().to_rfc3339());
 
     // Add gateway-specific variables
     runtime_values.insert("GATEWAY_ID".to_string(), gateway.id.clone());
@@ -111,7 +109,6 @@ pub async fn trigger_gateway_status_changed(
     runtime_values.insert("OLD_STATE".to_string(), serde_json::to_string(&old_gateway).unwrap_or_default());
     runtime_values.insert("NEW_STATE".to_string(), serde_json::to_string(&new_gateway).unwrap_or_default());
     runtime_values.insert("EVENT_TYPE".to_string(), "gateway.status_changed".to_string());
-    runtime_values.insert("TIMESTAMP".to_string(), chrono::Utc::now().to_rfc3339());
 
     // Add gateway-specific variables (use new_gateway for current values)
     runtime_values.insert("GATEWAY_ID".to_string(), new_gateway.id.clone());
@@ -142,7 +139,6 @@ pub async fn trigger_gateway_accessed(
     runtime_values.insert("NEW_STATE".to_string(), serde_json::to_string(&gateway).unwrap_or_default());
     runtime_values.insert("OLD_STATE".to_string(), String::new());
     runtime_values.insert("EVENT_TYPE".to_string(), "gateway.accessed".to_string());
-    runtime_values.insert("TIMESTAMP".to_string(), chrono::Utc::now().to_rfc3339());
 
     // Add gateway-specific variables
     runtime_values.insert("GATEWAY_ID".to_string(), gateway.id.clone());
@@ -155,12 +151,15 @@ pub async fn trigger_gateway_accessed(
     trigger_gateway_integrations(integration_store, &runtime_values, "gateway.accessed").await;
 }
 
-/// Internal helper to trigger integrations with the 'gateway' category
+/// Internal helper to trigger integrations with the 'gateway' category. Called
+/// once per event, which it stamps, so every integration gets the same
+/// `EVENT_ID` and `OCCURRED_AT`.
 async fn trigger_gateway_integrations(
     _integration_store: &FileSystemNotificationStore,
     runtime_values: &HashMap<String, String>,
     event_type: &str,
 ) {
+    let runtime_values = stamped(runtime_values.clone());
     // Get integration storage to list all integrations
     let storage = match crate::storage::get_integration_storage() {
         Some(storage) => storage,
