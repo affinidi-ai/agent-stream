@@ -98,7 +98,10 @@ impl PolicyInput {
 /// cover provider keys a caller may send (`x-api-key`, which the Anthropic
 /// ingress takes as the caller's own provider key, `x-goog-api-key`, Azure's
 /// `api-key`) and API-key front doors (`x-boris-api-key`).
-const SENSITIVE_HEADER_SUBSTRINGS: &[&str] = &["authorization", "cookie", "token", "api-key", "apikey"];
+/// `sec-websocket-protocol` carries a browser's realtime token as a
+/// `bearer.<token>` or `openai-insecure-api-key.<key>` subprotocol.
+const SENSITIVE_HEADER_SUBSTRINGS: &[&str] =
+    &["authorization", "cookie", "token", "api-key", "apikey", "sec-websocket-protocol"];
 
 /// Returns `true` if the lowercased header name is sensitive and should be stripped.
 fn is_sensitive_header(name: &str) -> bool {
@@ -438,6 +441,27 @@ mod tests {
             .into_iter()
             .collect();
         assert!(filter_sensitive_json_headers(Some(&json)).is_empty());
+    }
+
+    #[test]
+    fn filter_sensitive_headers_strips_a_websocket_token_subprotocol() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "sec-websocket-protocol",
+            "realtime, bearer.eyJ-token"
+                .parse()
+                .unwrap(),
+        );
+        headers.insert("sec-websocket-version", "13".parse().unwrap());
+
+        let result = filter_sensitive_headers(&headers, &[]);
+
+        assert_eq!(
+            result
+                .keys()
+                .collect::<Vec<_>>(),
+            vec!["sec-websocket-version"]
+        );
     }
 
     #[test]

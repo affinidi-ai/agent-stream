@@ -254,11 +254,11 @@ not `null`, so guard on presence before dereferencing.
 ```
 
 `http.headers` has every header whose lowercased name contains `authorization`, `cookie`,
-`token`, `api-key`, or `apikey` removed. On LLM and IDE Surfaces so is the header the
-Surface's source auth reads its credential from, whatever its name (for example
-`X-Agent-Stream-Key`), and on a request dispatched from an IDE Surface, the IDE Surface's
-source auth header is removed from every layer's input too. Use `input.source_auth` for the
-caller's identity.
+`token`, `api-key`, `apikey`, or `sec-websocket-protocol` (which carries a browser's
+realtime token) removed. On LLM and IDE Surfaces so is the header the Surface's source
+auth reads its credential from, whatever its name (for example `X-Agent-Stream-Key`), and
+on a request dispatched from an IDE Surface, the IDE Surface's source auth header is
+removed from every layer's input too. Use `input.source_auth` for the caller's identity.
 
 ### Field availability
 
