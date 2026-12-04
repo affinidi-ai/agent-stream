@@ -145,7 +145,7 @@ export const ideSourceDefinition: NodeDefinition = {
  * the claim that names the developer, and a lifetime the backend accepts.
  */
 function personalKeysIssues(
-  c: Record<string, any> | undefined,
+  c: Record<string, unknown> | undefined,
   inlineSignIn: boolean
 ): Array<{ field: string; message: string }> {
   if (c?.personal_keys !== true) return [];

@@ -45,8 +45,10 @@ describe('personal keys on the Access Point', () => {
         })
       )
     ).toEqual({
-      jwt_verification_strategy_id: 'entra-strategy',
-      audiences: ['api://a', 'api://b'],
+      sign_in: {
+        jwt_verification_strategy_id: 'entra-strategy',
+        audiences: ['api://a', 'api://b'],
+      },
       identity_claim: 'email',
       lifetime_days: 7,
     });

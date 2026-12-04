@@ -113,7 +113,15 @@ export interface IdeConfigLike {
        */
       personal_keys?: {
         enabled?: boolean;
-        sign_in?: { jwt_verification_strategy_id?: string; audiences?: string[] };
+        /**
+         * `JwtBearerAuthConfig`: the panel edits the strategy and audiences;
+         * the other fields (token header and scheme) are kept as stored.
+         */
+        sign_in?: {
+          jwt_verification_strategy_id?: string;
+          audiences?: string[];
+          [field: string]: unknown;
+        };
         identity_claim?: string;
         lifetime_days?: number;
       } | null;
@@ -182,6 +190,7 @@ export function nodesFromIde(
       personal_keys_identity_claim: personalKeys?.identity_claim ?? DEFAULT_PERSONAL_KEY_CLAIM,
       personal_keys_lifetime_days:
         personalKeys?.lifetime_days ?? DEFAULT_PERSONAL_KEY_LIFETIME_DAYS,
+      personal_keys_sign_in: personalKeys?.sign_in ?? {},
     },
   };
 
@@ -647,8 +656,11 @@ export function splitAudiences(raw: unknown): string[] {
 
 /** Personal keys read back off the Access Point on save; `null` while off. */
 export interface IdePersonalKeysChange {
-  jwt_verification_strategy_id: string;
-  audiences: string[];
+  /** The stored sign-in check with the panel's strategy and audiences applied. */
+  sign_in: Record<string, unknown> & {
+    jwt_verification_strategy_id: string;
+    audiences: string[];
+  };
   identity_claim: string;
   lifetime_days: number;
 }
@@ -658,9 +670,16 @@ export function readIdePersonalKeys(nodes: CanvasNode[]): IdePersonalKeysChange 
   const c = (source?.config ?? {}) as Record<string, unknown>;
   if (c.personal_keys !== true) return null;
   const lifetime = Number(c.personal_keys_lifetime_days);
+  const stored =
+    c.personal_keys_sign_in !== null && typeof c.personal_keys_sign_in === 'object'
+      ? (c.personal_keys_sign_in as Record<string, unknown>)
+      : {};
   return {
-    jwt_verification_strategy_id: str(c.personal_keys_strategy_id).trim(),
-    audiences: splitAudiences(c.personal_keys_audiences),
+    sign_in: {
+      ...stored,
+      jwt_verification_strategy_id: str(c.personal_keys_strategy_id).trim(),
+      audiences: splitAudiences(c.personal_keys_audiences),
+    },
     identity_claim: str(c.personal_keys_identity_claim).trim() || DEFAULT_PERSONAL_KEY_CLAIM,
     lifetime_days: Number.isInteger(lifetime) ? lifetime : DEFAULT_PERSONAL_KEY_LIFETIME_DAYS,
   };

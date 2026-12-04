@@ -261,6 +261,49 @@ describe('composeIdePayload', () => {
     expect(dispatchConfig(nodesFromIde(sourceConfig, routing)).personal_keys).toBeUndefined();
   });
 
+  it('keeps the stored sign-in token header and scheme while the panel edits the audiences', () => {
+    const issuing: IdeConfigLike = {
+      ...sourceConfig,
+      pipe_type: {
+        ...sourceConfig.pipe_type,
+        config: {
+          ...sourceConfig.pipe_type!.config,
+          personal_keys: {
+            enabled: true,
+            sign_in: {
+              jwt_verification_strategy_id: 'entra-strategy',
+              audiences: ['api://agent-stream'],
+              token_header: 'X-Sign-In',
+              token_scheme: '',
+            },
+            identity_claim: 'email',
+            lifetime_days: 30,
+          },
+        },
+      },
+    };
+    const edited = nodesFromIde(issuing, routing).map(n =>
+      n.id === 'ide-source'
+        ? {
+            ...n,
+            config: { ...n.config, personal_keys_audiences: 'api://agent-stream, api://new' },
+          }
+        : n
+    );
+
+    expect(dispatchConfig(edited).personal_keys).toEqual({
+      enabled: true,
+      sign_in: {
+        jwt_verification_strategy_id: 'entra-strategy',
+        audiences: ['api://agent-stream', 'api://new'],
+        token_header: 'X-Sign-In',
+        token_scheme: '',
+      },
+      identity_claim: 'email',
+      lifetime_days: 30,
+    });
+  });
+
   it('omits source_auth when no caller-context node is present', () => {
     const nodes = nodesFromIde(sourceConfig, routing);
     const payload = composeIdePayload({
