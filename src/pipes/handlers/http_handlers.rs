@@ -2932,7 +2932,7 @@ async fn handle_chat_completions_inner(
                 .map(|r| r.effort_or_default()),
             reasoning_max_tokens: reasoning_ctx
                 .as_ref()
-                .map(|r| r.budget(None)),
+                .map(|r| r.policy_budget()),
             requested_models: routing_prefs
                 .as_ref()
                 .filter(|p| !p.models.is_empty())
