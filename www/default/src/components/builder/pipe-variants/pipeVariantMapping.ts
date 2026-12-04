@@ -165,8 +165,35 @@ function snapshotFromWireVariant(
   next.prompt_guard = ov.prompt_guard !== undefined ? (ov.prompt_guard as any) : base.prompt_guard;
   next.judge = ov.judge !== undefined ? (ov.judge as any) : base.judge;
   next.jury = ov.jury !== undefined ? (ov.jury as any) : base.jury;
-  next.canvas = ov.canvas !== undefined ? ov.canvas : base.canvas;
+  next.canvas = ov.canvas !== undefined ? withInheritedNodes(ov.canvas, base.canvas) : base.canvas;
   return next;
+}
+
+/** Nodes for base blocks a Variant never overrides. */
+const INHERITED_NODE_TYPES = new Set(['pipe-router']);
+
+type CanvasNodes = Array<{ type?: string } | null>;
+
+const canvasNodes = (canvas: unknown): CanvasNodes | null => {
+  const nodes = (canvas as { nodes?: unknown } | null)?.nodes;
+  return Array.isArray(nodes) ? nodes : null;
+};
+
+/**
+ * A Variant's saved canvas plus the base nodes for blocks it never overrides,
+ * so a Variant saved before such a block was added to the base still shows it.
+ */
+function withInheritedNodes(variantCanvas: unknown, baseCanvas: unknown): unknown {
+  const nodes = canvasNodes(variantCanvas);
+  const baseNodes = canvasNodes(baseCanvas);
+  if (!nodes || !baseNodes) return variantCanvas;
+  const present = new Set(nodes.map(node => node?.type));
+  const missing = baseNodes.filter(
+    node => node?.type && INHERITED_NODE_TYPES.has(node.type) && !present.has(node.type)
+  );
+  return missing.length > 0
+    ? { ...(variantCanvas as object), nodes: [...nodes, ...missing] }
+    : variantCanvas;
 }
 
 /** Strip a provider's version prefix from a wire `endpoint_path`. */

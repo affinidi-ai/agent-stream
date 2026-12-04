@@ -490,19 +490,16 @@ fn update_notification(
     notification
 }
 
-/// Give `notice` to each of its recipients who has no notice for the same
-/// publication (sequence and `version_id`) and outcome, read or unread. A
-/// deleted one counts as none, so it is created again. Returns how many were
-/// created.
-pub(crate) async fn notify_update(
+/// The users who already have a notice for the same publication (sequence and
+/// `version_id`) and outcome as `notice`, read or unread. A deleted one counts
+/// as none.
+pub(crate) async fn update_notified(
     store: &dyn NotificationStore,
-    users: &PasskeyStorage,
-    rbac: &RbacConfig,
     notice: &UpdateNotice,
-) -> Result<usize> {
+) -> Result<HashSet<String>> {
     let outcome = notice.outcome.as_str();
     let version_id = display_text(&notice.manifest.version_id);
-    let notified: HashSet<String> = store
+    Ok(store
         .list_all(false)
         .await?
         .into_iter()
@@ -521,7 +518,18 @@ pub(crate) async fn notify_update(
                     == Some(version_id.as_str())
         })
         .map(|notification| notification.user_id)
-        .collect();
+        .collect())
+}
+
+/// Give `notice` to each of its recipients not in [`update_notified`], so a
+/// deleted notice is created again. Returns how many were created.
+pub(crate) async fn notify_update(
+    store: &dyn NotificationStore,
+    users: &PasskeyStorage,
+    rbac: &RbacConfig,
+    notice: &UpdateNotice,
+) -> Result<usize> {
+    let notified = update_notified(store, notice).await?;
     let everyone = notice.outcome == UpdateOutcome::Installed;
     let mut created = 0;
     for recipient in recipients(users, rbac, everyone).await? {
@@ -1043,6 +1051,40 @@ pub(crate) mod tests {
                 .await
                 .unwrap(),
             0
+        );
+    }
+
+    #[tokio::test]
+    async fn update_notified_lists_the_users_holding_a_notice_for_the_publication() {
+        let f = fixture().await;
+        add_user(&f.users, "admin", UserRole::Administrator, UserStatus::Approved).await;
+        let rbac = RbacConfig::default();
+        assert!(
+            update_notified(&f.store, &installed(5))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        notify_update(&f.store, &f.users, &rbac, &installed(5))
+            .await
+            .unwrap();
+        assert_eq!(
+            update_notified(&f.store, &installed(5))
+                .await
+                .unwrap(),
+            HashSet::from(["admin".to_string()])
+        );
+        assert!(
+            update_notified(&f.store, &installed(6))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            update_notified(&f.store, &held_back(5))
+                .await
+                .unwrap()
+                .is_empty()
         );
     }
 

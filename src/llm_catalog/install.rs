@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use tracing::{info, warn};
 
-use super::notifications::{RetiringModel, UpdateNotice, mark_update_notifications_read, named_models, notify_update};
+use super::notifications::{
+    RetiringModel, UpdateNotice, mark_update_notifications_read, named_models, notify_update, update_notified,
+};
 use super::refresh::RefreshOutcome;
 use super::review::lifecycle_providers;
 use super::store::LlmProviderCatalog;
@@ -46,8 +48,9 @@ fn retiring_models(affected: &[AffectedPipe]) -> Vec<RetiringModel> {
 }
 
 /// The models whose deprecated stage `notice` reported: those it names once
-/// it was `delivered`, none otherwise, so a notice that could not be given
-/// never silences their own deprecated-stage notices.
+/// it was `delivered`, none otherwise, so a notice that could not be given,
+/// or that users already held in an earlier form, never silences their own
+/// deprecated-stage notices.
 fn announced_models(
     notice: &UpdateNotice,
     delivered: bool,
@@ -148,14 +151,22 @@ impl PostInstall {
         }
     }
 
-    /// Give `notice` to its recipients and return whether it was given. A
-    /// failure is logged.
+    /// Give `notice` to its recipients and return whether every recipient
+    /// now holds this notice, not one given earlier for the same publication
+    /// whose message may name other models. A failure is logged.
     pub(crate) async fn notify(
         &self,
         notice: &UpdateNotice,
     ) -> bool {
         let Some(store) = self.notifications.as_ref() else {
             return false;
+        };
+        let fresh = match update_notified(store.as_ref(), notice).await {
+            Ok(notified) => notified.is_empty(),
+            Err(e) => {
+                warn!(error = %e, "Model list notifications could not be read");
+                false
+            }
         };
         match notify_update(store.as_ref(), &self.users, &self.rbac, notice).await {
             Ok(created) => {
@@ -166,7 +177,7 @@ impl PostInstall {
                         .publication_sequence,
                     "Model list notifications given"
                 );
-                true
+                fresh
             }
             Err(e) => {
                 warn!(error = %e, "Model list notifications could not be given");

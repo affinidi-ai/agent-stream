@@ -201,7 +201,7 @@ describe('modelLifecycle', () => {
         ref('/pipe_type/provider/model'),
         ref('/judge/llm/model'),
         ref('/failover/targets/0/llm/model'),
-        ref('/variants/0/pipe_type/provider/model'),
+        ref('/variants/0/overrides/pipe_type/provider/model'),
       ];
       expect(
         nodeLifecycleBadges(references, unsaved.variantIndex, unsaved.overrides, BEFORE_RETIREMENT)
@@ -211,7 +211,7 @@ describe('modelLifecycle', () => {
       ).toEqual(['pipe-upstream']);
       expect(
         nodeLifecycleModels(
-          [ref('/variants/0/judge/llm/model')],
+          [ref('/variants/0/overrides/judge/llm/model')],
           unsaved.variantIndex,
           unsaved.overrides
         )
@@ -366,6 +366,46 @@ describe('modelLifecycle', () => {
         'pipe-upstream': { model: 'o3', status: 'deprecated', retires_at: '2027-01-15T00:00:00Z' },
       });
       expect(nodeLifecycleModels(references, 0, { pipe_type: {}, judge: {} })).toEqual({});
+    });
+
+    it('marks an inherited failover or load-balancing target as a backup', () => {
+      const references = [
+        ref('/failover/targets/0/llm/model', { model: 'o3' }),
+        ref('/variants/0/overrides/pipe_type/provider/model', {
+          model: 'gpt-x',
+          retires_at: '2027-03-31T00:00:00Z',
+        }),
+      ];
+      expect(nodeLifecycleModels(references, 0, { complete: true, pipe_type: {} })).toEqual({
+        'pipe-upstream': {
+          model: 'o3',
+          status: 'deprecated',
+          retires_at: '2027-01-15T00:00:00Z',
+          backup: true,
+        },
+      });
+      expect(
+        nodeLifecycleModels([ref('/load_balancing/targets/1/llm/model')], null)['pipe-upstream']
+          .backup
+      ).toBe(true);
+      expect(
+        nodeLifecycleModels([ref('/pipe_type/provider/model')], null)['pipe-upstream'].backup
+      ).toBeUndefined();
+    });
+
+    it('words the popover and panel for a backup target, not the main model', () => {
+      const backup = { ...saved, backup: true };
+      expect(removalAttentionText(backup, 'LLM', NOW)).toEqual({
+        title: 'Model being removed',
+        lead: 'This LLM falls back to ',
+        emphasis: 'o4-mini',
+        detail:
+          ', which will be removed on 15 Jan 2027. After that, requests sent to it fail. Open the LLM to replace it in failover or load balancing.',
+      });
+      expect(removalPanelText(backup, 'o3', { status: 'active' }, NOW)).toEqual({
+        title: 'o4-mini will be removed on 15 Jan 2027',
+        detail: 'Replace it in failover or load balancing, then save.',
+      });
     });
 
     it('words the popover for a future and a past removal', () => {

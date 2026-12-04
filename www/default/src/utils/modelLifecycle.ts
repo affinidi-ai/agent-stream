@@ -312,10 +312,20 @@ export function nodeLifecycleBadges(
   );
 }
 
-/** The model one builder node uses that is being removed, with its lifecycle. */
+/**
+ * The model one builder node uses that is being removed, with its lifecycle.
+ * `backup` marks a failover or load-balancing target rather than the node's
+ * own model.
+ */
 export interface NodeLifecycleModel extends ModelLifecycleFields {
   model: string;
+  backup?: boolean;
 }
+
+const BACKUP_BLOCKS = new Set(['failover', 'load_balancing']);
+
+const isBackupPath = (path: string): boolean =>
+  BACKUP_BLOCKS.has((VARIANT_PREFIX.exec(path)?.[2] ?? path).split('/')[1]);
 
 /**
  * Per builder node used on one Variant (`null` = base), given that Variant's
@@ -334,6 +344,7 @@ export function nodeLifecycleModels(
       model: reference.model,
       status: reference.status,
       retires_at: reference.retires_at,
+      ...(isBackupPath(reference.path) && { backup: true }),
     };
   }
   return byNode;
@@ -346,6 +357,16 @@ export function removalAttentionText(
   now: number = Date.now()
 ): { title: string; lead: string; emphasis: string; detail: string } {
   const past = isRetired(model, now);
+  if (model.backup) {
+    return {
+      title: past ? 'Model removed' : 'Model being removed',
+      lead: `This ${nodeLabel} falls back to `,
+      emphasis: model.model,
+      detail: `, which ${removalPhrase(model, now)}. ${
+        past ? 'Requests sent to it fail.' : 'After that, requests sent to it fail.'
+      } Open the ${nodeLabel} to replace it in failover or load balancing.`,
+    };
+  }
   return {
     title: past ? 'Model removed' : 'Model being removed',
     lead: `This ${nodeLabel} uses `,
@@ -371,6 +392,9 @@ export function removalPanelText(
   now: number = Date.now()
 ): { title: string; emphasis?: string; detail: string } {
   const title = `${saved.model} ${removalPhrase(saved, now)}`;
+  if (saved.backup) {
+    return { title, detail: 'Replace it in failover or load balancing, then save.' };
+  }
   if (!selected || selected === saved.model) {
     return { title, detail: 'Choose another model in Model below, then save.' };
   }
