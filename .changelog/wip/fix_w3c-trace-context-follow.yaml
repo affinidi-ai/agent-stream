@@ -18,6 +18,12 @@ changes:
         failing after one attempt. The entry may already have been added when the
         connection was lost; the retry carries the same event_id, so a consumer can drop
         the copy.
+    - timestamp: '2026-12-04T12:00:00.000Z'
+      title: Warn at startup about TIMESTAMP in webhook custom headers
+      description: >-
+        The warning logged each time the appliance becomes Active, for a saved integration
+        that still uses the deprecated TIMESTAMP value, now also covers a webhook that uses it
+        only in a custom header. The warning still names the integration's id and name only.
   removed: []
   security: []
   breaking: []

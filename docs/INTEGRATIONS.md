@@ -521,9 +521,9 @@ exactly as it was signed. Slack, email and Langfuse messages are not changed.
 
 Templates read the two values as `EVENT_ID` and `OCCURRED_AT`. `TIMESTAMP` is a deprecated
 name for `OCCURRED_AT` and renders the same value. Each time the appliance becomes Active it
-logs one warning for each saved integration whose template still uses `TIMESTAMP`, or, on a
-webhook or a stream, writes a top-level `timestamp` key; the warning names the integration's
-id and name only.
+logs one warning for each saved integration whose template or webhook custom header still
+uses `TIMESTAMP`, or whose webhook or stream template writes a top-level `timestamp` key; the
+warning names the integration's id and name only.
 
 `pipe.executed`, `pipe.error`, the budget, usage-alert, drift and model lifecycle events
 also carry `event_id` and `occurred_at` in `NEW_STATE`.
