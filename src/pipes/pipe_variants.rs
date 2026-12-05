@@ -404,7 +404,14 @@ impl PipeConfig {
             resolved.cost_tracking = overrides.cost_tracking;
             resolved.usage_alerts = overrides.usage_alerts;
             resolved.cache = overrides.cache;
-            resolved.source_auth = overrides.source_auth;
+            // Caller authentication is never cleared by a snapshot: a Surface
+            // that declares it is never served unauthenticated through a Variant.
+            if overrides
+                .source_auth
+                .is_some()
+            {
+                resolved.source_auth = overrides.source_auth;
+            }
             resolved.opa_policy = overrides.opa_policy;
             resolved.realtime = overrides.realtime;
             resolved.audio_input = overrides.audio_input;
@@ -1200,6 +1207,72 @@ mod tests {
                 .pipe_type
                 .is_some()
         );
+    }
+
+    fn managed_key_auth(agent_id: &str) -> crate::source_auth::SourceAuthConfig {
+        serde_json::from_value(serde_json::json!({
+            "type": "api_key_provider",
+            "extraction": { "source": "http_header", "field": "X-Api-Key" },
+            "agent_id": agent_id,
+        }))
+        .expect("source auth deserializes")
+    }
+
+    fn complete_variant_with_source_auth(
+        base_auth: Option<crate::source_auth::SourceAuthConfig>,
+        variant_auth: Option<crate::source_auth::SourceAuthConfig>,
+    ) -> PipeConfig {
+        let mut pipe = base_pipe();
+        pipe.source_auth = base_auth;
+        let mut variant = variant_with_model("var-1", "fast", "gpt-4o-mini", "secret-fast");
+        variant.overrides.complete = true;
+        variant.overrides.source_auth = variant_auth;
+        pipe.variants = vec![variant];
+        pipe
+    }
+
+    #[test]
+    fn complete_snapshot_without_source_auth_keeps_base_source_auth() {
+        let base_auth = managed_key_auth("surface-1");
+        let pipe = complete_variant_with_source_auth(Some(base_auth.clone()), None);
+
+        let resolved = pipe
+            .resolve_variant(Some("fast"))
+            .expect("resolves");
+        assert_eq!(resolved.source_auth, Some(base_auth));
+    }
+
+    #[test]
+    fn complete_snapshot_default_variant_keeps_base_source_auth() {
+        let base_auth = managed_key_auth("surface-1");
+        let mut pipe = complete_variant_with_source_auth(Some(base_auth.clone()), None);
+        pipe.default_variant_id = Some("var-1".to_string());
+
+        let resolved = pipe
+            .resolve_variant(None)
+            .expect("resolves");
+        assert_eq!(resolved.source_auth, Some(base_auth));
+    }
+
+    #[test]
+    fn complete_snapshot_with_source_auth_uses_variant_source_auth() {
+        let variant_auth = managed_key_auth("surface-2");
+        let pipe = complete_variant_with_source_auth(Some(managed_key_auth("surface-1")), Some(variant_auth.clone()));
+
+        let resolved = pipe
+            .resolve_variant(Some("fast"))
+            .expect("resolves");
+        assert_eq!(resolved.source_auth, Some(variant_auth));
+    }
+
+    #[test]
+    fn complete_snapshot_on_unauthenticated_surface_stays_unauthenticated() {
+        let pipe = complete_variant_with_source_auth(None, None);
+
+        let resolved = pipe
+            .resolve_variant(Some("fast"))
+            .expect("resolves");
+        assert!(resolved.source_auth.is_none());
     }
 
     fn rate_limit(rpm: u32) -> RateLimit {

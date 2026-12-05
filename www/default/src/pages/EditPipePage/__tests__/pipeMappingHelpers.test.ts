@@ -1086,6 +1086,130 @@ describe('source_auth round-trip', () => {
     });
   });
 
+  const realCrypto = (globalThis as { crypto?: unknown }).crypto;
+  beforeAll(() => {
+    Object.defineProperty(globalThis, 'crypto', {
+      value: { randomUUID: () => 'minted-surface-id' },
+      configurable: true,
+    });
+  });
+  afterAll(() => {
+    Object.defineProperty(globalThis, 'crypto', { value: realCrypto, configurable: true });
+  });
+
+  const managedKeysForm = {
+    ...EMPTY_PIPE_FORM,
+    canvas: {
+      version: 1,
+      nodes: [
+        {
+          id: 'pipe-caller-auth',
+          type: 'pipe-caller-auth',
+          config: {
+            method_type: 'api_key_provider',
+            extraction_source: 'http_header',
+            extraction_field: 'X-Api-Key',
+          },
+        },
+      ],
+    },
+  } as any;
+
+  it('a new Surface with managed API keys saves them under the id it is created with', () => {
+    const payload = buildPipePayload({
+      formData: managedKeysForm,
+      integrations: [],
+      llmProviders: [],
+      isNew: true,
+    });
+    expect(payload.id).toBe('minted-surface-id');
+    expect(payload.source_auth).toEqual({
+      type: 'api_key_provider',
+      extraction: { source: 'http_header', field: 'X-Api-Key' },
+      agent_id: 'minted-surface-id',
+    });
+  });
+
+  it('an existing Surface with managed API keys keeps them under its own id', () => {
+    const payload = buildPipePayload({
+      formData: managedKeysForm,
+      integrations: [],
+      llmProviders: [],
+      isNew: false,
+      pipeId: 'existing-surface',
+    });
+    expect(payload.id).toBe('existing-surface');
+    expect(payload.source_auth).toMatchObject({
+      type: 'api_key_provider',
+      agent_id: 'existing-surface',
+    });
+  });
+
+  it('every saved Variant carries the base Surface caller authentication', () => {
+    const payload = buildPipePayload({
+      formData: managedKeysForm,
+      integrations: [],
+      llmProviders: [],
+      isNew: false,
+      pipeId: 'existing-surface',
+      variantsSlice: {
+        variants: [
+          { id: 'v1', alias: 'fast', overrides: { complete: true } },
+          { id: 'v2', alias: 'slow', overrides: { complete: true, source_auth: { type: 'none' } } },
+        ],
+        defaultVariantId: 'v1',
+        baseSnapshot: managedKeysForm,
+      },
+    });
+    const variants = payload.variants as Array<{ overrides: { source_auth?: unknown } }>;
+    expect(variants).toHaveLength(2);
+    for (const v of variants) {
+      expect(v.overrides.source_auth).toEqual(payload.source_auth);
+    }
+    expect(payload.source_auth).toMatchObject({ agent_id: 'existing-surface' });
+  });
+
+  it('a Variant carries no source_auth when the base Surface has none', () => {
+    const payload = buildPipePayload({
+      formData: EMPTY_PIPE_FORM,
+      integrations: [],
+      llmProviders: [],
+      isNew: false,
+      pipeId: 'existing-surface',
+      variantsSlice: {
+        variants: [{ id: 'v1', alias: 'fast', overrides: { complete: true, source_auth: {} } }],
+        defaultVariantId: null,
+        baseSnapshot: EMPTY_PIPE_FORM,
+      },
+    });
+    const variants = payload.variants as Array<{ overrides: Record<string, unknown> }>;
+    expect(payload.source_auth).toBeUndefined();
+    expect(variants[0].overrides).not.toHaveProperty('source_auth');
+    expect(variants[0].overrides.complete).toBe(true);
+  });
+
+  it('a new Surface with an incomplete JWT Caller Context writes no source_auth', () => {
+    const payload = buildPipePayload({
+      formData: {
+        ...EMPTY_PIPE_FORM,
+        canvas: {
+          version: 1,
+          nodes: [
+            {
+              id: 'pipe-caller-auth',
+              type: 'pipe-caller-auth',
+              config: { method_type: 'jwt_bearer', jwt_strategy_id: '' },
+            },
+          ],
+        },
+      } as any,
+      integrations: [],
+      llmProviders: [],
+      isNew: true,
+    });
+    expect(payload.source_auth).toBeUndefined();
+  });
+
   it('buildPipePayload omits source_auth when the canvas has no pipe-caller-auth node', () => {
     const payload = buildPipePayload({
       formData: EMPTY_PIPE_FORM,

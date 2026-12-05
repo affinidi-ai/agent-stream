@@ -273,7 +273,7 @@ export const IdeCatalogPanel: React.FC<ConfigPanelProps> = ({
     <div className="surface-config-panel">
       <div className="alert alert-info py-2 mb-3" style={{ fontSize: '11px' }}>
         <i className="fas fa-info-circle me-1" /> The catalogue publishes an OpenAI-compatible model
-        model list to IDEs such as VSCode, IntelliJ, Cursor.
+        list to IDEs such as VSCode, IntelliJ, Cursor.
       </div>
 
       <div className="d-flex justify-content-between align-items-center mb-1">

@@ -42,7 +42,8 @@ const CallerAuthFullscreen: React.FC<ConfigPanelProps> = ({
   protocol,
   closeFullscreenEditor,
 }) => {
-  const { surfaceId } = useParams<{ surfaceId: string }>();
+  const { pipeId } = useParams<{ pipeId: string }>();
+  const surfaceId = pipeId && pipeId !== 'new' ? pipeId : undefined;
   const method: MethodType = (config.method_type as MethodType) || 'jwt_bearer';
   const [jwtStrategies, setJwtStrategies] = useState<JwtVerificationStrategy[]>([]);
   const [certificates, setCertificates] = useState<Certificate[]>([]);
@@ -477,6 +478,7 @@ const CallerAuthFullscreen: React.FC<ConfigPanelProps> = ({
                   value={surfaceId || '(assigned when the surface is saved)'}
                   readOnly
                   disabled
+                  data-testid="caller-auth-agent-id"
                 />
                 <small className="form-text text-muted">
                   API keys for this surface are managed under its own ID — create them from the API
