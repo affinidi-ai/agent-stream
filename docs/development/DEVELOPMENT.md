@@ -31,6 +31,12 @@ both GNU and BSD `sed`. On macOS, `make config-certs` also adds the development 
 the system keychain; on Linux it leaves the trust store unchanged.
 [`GETTING_STARTED.md`](GETTING_STARTED.md#linux-native) covers the Linux build dependencies.
 
+The Git hooks in [`.pre-commit-config.yaml`](../../.pre-commit-config.yaml) are installed by
+`make install-deps` and `make install-git-hooks`. Pass `SKIP_GIT_HOOKS=1` to either target to keep
+your own hooks instead: the install is skipped, so this repository's pre-commit checks, the gitleaks
+secret scan included, do not run locally. Only `1`, `true` and `yes` skip the install; every other
+value installs the hooks, and `make install-git-hooks` installs them whenever you want them back.
+
 Run `make help` to list every available target with a short description.
 
 ## Native Development
@@ -348,6 +354,17 @@ make check
 make test-module test="<module name>"
 ```
 
+### Changelog Fragments
+
+```bash
+make lint-changelog
+```
+
+`make lint` ends with this check. It validates the fragments under `.changelog/wip/` the way CI
+does and requires one for the current branch; [`AGENTS.md`](../../AGENTS.md) defines their format. It
+needs PyYAML, either in the repository-local `.venv` that `make install-python-deps` creates or in a
+`python3` on `PATH` that already has it.
+
 ### Full Local Preflight
 
 ```bash
@@ -418,6 +435,7 @@ checks expected before a pull request.
 | `npm-install`, `npm-build`                        | Install the dashboard dependencies, or build the dashboard                                                                                                                   |
 | `fmt-www-all`, `npm-lint-www-all`                 | Format, or lint with autofix, Rust and every frontend app                                                                                                                    |
 | `audit-www-all`, `audit-fix`, `audit-fix-www-all` | Audit Rust and every frontend app, or update dependencies to patched versions and audit again                                                                                |
+| `shellcheck`                                      | Lint every tracked `*.sh` with ShellCheck at `--severity=warning`; sourced helpers without a shebang declare `# shellcheck shell=bash`. `make lint` runs it                    |
 | `verify-rust-deps`, `verify-xml-libs`             | Check the Rust toolchain dependencies, or that the XML libraries resolve to one Homebrew copy                                                                                |
 | `fix-xml-libs`                                    | (macOS) Rebuild `libxml`, `samael` and `sasl2-sys` and the binary, then rerun `verify-xml-libs`; use it after a wrong link or a `brew upgrade`                                |
 | `local`                                           | `fmt`, then the frontend and backend checks side by side, then the tests; logs in `tmp/local/<date>_<time>/`, `PARALLEL=0` runs the groups one at a time                   |

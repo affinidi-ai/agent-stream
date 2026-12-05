@@ -228,8 +228,9 @@ stay disabled in the repository settings, or GitHub rejects its results. Finding
 Frontend and Rust jobs are skipped on a pull request that does not touch their files. The
 appliance testkit and Playwright tests are not run in CI; run them before a release (see
 [`RELEASING.md`](RELEASING.md)). The changelog job needs the pull request to add or change
-its branch fragment, which `python3 .github/scripts/check_changelog_fragments.py` checks
-locally, and `python3 .github/scripts/check_docs.py` runs the docs check.
+its branch fragment. `make lint-changelog` validates the branch's fragment (every fragment on
+`main`), but does not check whether it changed.
+`python3 .github/scripts/check_docs.py` runs the docs check.
 
 ## Related
 
