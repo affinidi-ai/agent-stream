@@ -9,6 +9,12 @@ import { EmptyState } from '../components/shared/EmptyState';
 import { apiClient, ApiKeyMeta, ApiKeyCreated } from '../api';
 import SearchInput from '../components/shared/SearchInput';
 import { formatDateTime } from '../utils/stringUtils';
+import {
+  apiKeyStateBadge,
+  canRotateApiKey,
+  isApiKeyExpired,
+  isPersonalApiKey,
+} from '../utils/apiKeyStatus';
 import { CertificateKind, CERTIFICATE_KIND_LABEL } from '../types';
 import { showToast } from '../utils/toaster';
 import { apiKeySurfaceOptions, type ApiKeySurfaceOption } from './SecretsPage/apiKeySurfaceOptions';
@@ -246,7 +252,8 @@ const SecretsPage: React.FC = () => {
       key.client_id.toLowerCase().includes(searchLower) ||
       key.key_id.toLowerCase().includes(searchLower) ||
       surfaceName.toLowerCase().includes(searchLower) ||
-      key.status.toLowerCase().includes(searchLower) ||
+      apiKeyStateBadge(key).label.toLowerCase().includes(searchLower) ||
+      (isPersonalApiKey(key) && 'personal'.includes(searchLower)) ||
       Object.values(key.labels || {}).some(v => v.toLowerCase().includes(searchLower))
     );
   });
@@ -582,6 +589,7 @@ const SecretsPage: React.FC = () => {
                         <th>Surface</th>
                         <th>Status</th>
                         <th>Created</th>
+                        <th>Expires</th>
                         <th>Actions</th>
                       </tr>
                     </thead>
@@ -594,6 +602,15 @@ const SecretsPage: React.FC = () => {
                         >
                           <td>
                             <strong>{apiKey.client_id}</strong>
+                            {isPersonalApiKey(apiKey) && (
+                              <span
+                                className="badge text-bg-info ms-1"
+                                title="Issued by an IDE Surface when this developer signed in"
+                                data-testid={`api-key-personal-badge-${apiKey.key_id}`}
+                              >
+                                Personal
+                              </span>
+                            )}
                           </td>
                           <td>
                             <code className="text-muted">{apiKey.key_id}</code>
@@ -601,9 +618,10 @@ const SecretsPage: React.FC = () => {
                           <td>{surfaceNameMap[apiKey.agent_id] || apiKey.agent_id}</td>
                           <td>
                             <span
-                              className={`badge ${apiKey.status === 'active' ? 'text-bg-success' : 'text-bg-danger'}`}
+                              className={`badge ${apiKeyStateBadge(apiKey).className}`}
+                              data-testid={`api-key-status-${apiKey.key_id}`}
                             >
-                              {apiKey.status === 'active' ? 'Active' : 'Revoked'}
+                              {apiKeyStateBadge(apiKey).label}
                             </span>
                             {apiKey.needs_rotation && (
                               <span className="badge text-bg-warning ms-1">Rotate required</span>
@@ -612,24 +630,36 @@ const SecretsPage: React.FC = () => {
                           <td>
                             <small>{new Date(apiKey.created_at).toLocaleDateString()}</small>
                           </td>
+                          <td data-testid={`api-key-expires-${apiKey.key_id}`}>
+                            {apiKey.expires_at ? (
+                              <small
+                                className={isApiKeyExpired(apiKey) ? 'text-danger' : undefined}
+                              >
+                                {new Date(apiKey.expires_at).toLocaleDateString()}
+                              </small>
+                            ) : (
+                              <small className="text-muted">Never</small>
+                            )}
+                          </td>
                           <td onClick={e => e.stopPropagation()}>
                             {apiKey.status === 'active' && (
-                              <>
-                                <button
-                                  className="btn btn-outline-warning btn-sm me-1"
-                                  title="Revoke"
-                                  onClick={() => handleRevokeApiKey(apiKey.agent_id, apiKey.key_id)}
-                                >
-                                  <i className="fas fa-ban"></i>
-                                </button>
-                                <button
-                                  className="btn btn-outline-primary btn-sm me-1"
-                                  title="Rotate"
-                                  onClick={() => handleRotateApiKey(apiKey.agent_id, apiKey.key_id)}
-                                >
-                                  <i className="fas fa-sync-alt"></i>
-                                </button>
-                              </>
+                              <button
+                                className="btn btn-outline-warning btn-sm me-1"
+                                title="Revoke"
+                                onClick={() => handleRevokeApiKey(apiKey.agent_id, apiKey.key_id)}
+                              >
+                                <i className="fas fa-ban"></i>
+                              </button>
+                            )}
+                            {canRotateApiKey(apiKey) && (
+                              <button
+                                className="btn btn-outline-primary btn-sm me-1"
+                                title="Rotate"
+                                data-testid={`api-key-rotate-${apiKey.key_id}`}
+                                onClick={() => handleRotateApiKey(apiKey.agent_id, apiKey.key_id)}
+                              >
+                                <i className="fas fa-sync-alt"></i>
+                              </button>
                             )}
                             <DeleteButton
                               onDelete={() => handleDeleteApiKey(apiKey.agent_id, apiKey.key_id)}

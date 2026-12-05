@@ -2228,6 +2228,7 @@ mod tests {
                 client_auth: None,
                 anthropic_passthrough: None,
                 project_attribution: None,
+                personal_keys: None,
             },
         };
 

@@ -93,6 +93,9 @@ scripts work is in [`docs/development/DEVELOPMENT.md`](docs/development/DEVELOPM
 
 - **IDE Surface dispatch settings** (Anthropic pass-through, project attribution) live on the Catalogue panel,
   not the Access Point; details in [`www/default/AGENTS.md`](www/default/AGENTS.md).
+- **IDE Surface personal keys** live on the Access Point panel, below the OAuth metadata
+  they need. The API key views mark them **Personal**, show expiry, and offer no Rotate;
+  details in [`www/default/AGENTS.md`](www/default/AGENTS.md).
 
 For frontend work under `www/default/`, use the scoped instructions at
 [`www/default/AGENTS.md`](www/default/AGENTS.md). They cover the Surface builder elements,
@@ -122,7 +125,8 @@ body before the pipeline runs, and the response is converted back. See
 
 **Policy, source authentication, and credentials fail closed.** A Surface that declares
 source authentication is never served unauthenticated on its own Access Point, apart from the
-read-only GETs listed in [`docs/SOURCE_AUTH.md`](docs/SOURCE_AUTH.md) (when it is dispatched from
+read-only GETs and the personal-key `POST`, which checks a sign-in token instead, listed in
+[`docs/SOURCE_AUTH.md`](docs/SOURCE_AUTH.md) (when it is dispatched from
 an IDE Surface, the IDE Surface's source authentication applies instead),
 a policy that cannot be evaluated denies, and a secret a Surface references is sent only
 after its tenancy check passes. Choosing where a stored secret is sent needs `secrets.view`,

@@ -30,6 +30,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::jwt_bearer::models::JwtBearerAuthConfig;
+
 fn is_false(b: &bool) -> bool {
     !*b
 }
@@ -67,6 +69,79 @@ pub struct IdeCatalogConfig {
     /// Surface.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_attribution: Option<ProjectAttributionConfig>,
+
+    /// Personal keys issued to developers who sign in (see
+    /// [`PersonalKeysConfig`]). Absent, callers use keys an operator created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal_keys: Option<Box<PersonalKeysConfig>>,
+}
+
+/// The path, relative to an IDE Surface's route, that issues personal keys.
+pub const PERSONAL_KEY_PATH: &str = "/v1/personal-key";
+
+/// The longest a personal key may stay valid, in days.
+pub const MAX_PERSONAL_KEY_LIFETIME_DAYS: u32 = 90;
+
+fn default_identity_claim() -> String {
+    "email".to_string()
+}
+
+fn default_personal_key_lifetime_days() -> u32 {
+    30
+}
+
+/// Opt-in issuing of personal keys: a developer who signs in through the IDE
+/// Surface's client sign-in receives a managed API key of their own from
+/// [`PERSONAL_KEY_PATH`], which authenticates as the identity their sign-in
+/// token names (see [`crate::pipes::personal_keys`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PersonalKeysConfig {
+    #[serde(default)]
+    pub enabled: bool,
+
+    /// How the sign-in token presented to the issuing path is verified.
+    pub sign_in: JwtBearerAuthConfig,
+
+    /// The sign-in token claim that names the developer.
+    #[serde(default = "default_identity_claim")]
+    pub identity_claim: String,
+
+    /// Days an issued key stays valid, at most
+    /// [`MAX_PERSONAL_KEY_LIFETIME_DAYS`].
+    #[serde(default = "default_personal_key_lifetime_days")]
+    pub lifetime_days: u32,
+}
+
+impl PersonalKeysConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if self
+            .sign_in
+            .jwt_verification_strategy_id
+            .trim()
+            .is_empty()
+        {
+            return Err("personal keys need a JWT verification strategy for the sign-in token".to_string());
+        }
+        if self
+            .sign_in
+            .audiences
+            .iter()
+            .all(|audience| audience.trim().is_empty())
+        {
+            return Err("personal keys sign-in must list at least one accepted audience".to_string());
+        }
+        if self
+            .identity_claim
+            .trim()
+            .is_empty()
+        {
+            return Err("personal keys need the sign-in token claim that names the developer".to_string());
+        }
+        if !(1..=MAX_PERSONAL_KEY_LIFETIME_DAYS).contains(&self.lifetime_days) {
+            return Err(format!("personal keys must stay valid for 1 to {MAX_PERSONAL_KEY_LIFETIME_DAYS} days"));
+        }
+        Ok(())
+    }
 }
 
 /// Opt-in attribution of each request to one project: a Team of the caller's
@@ -111,6 +186,26 @@ impl IdeCatalogConfig {
         self.project_attribution
             .as_ref()
             .filter(|attribution| attribution.enabled)
+    }
+
+    /// The personal keys in force, when they are on.
+    pub fn personal_keys(&self) -> Option<&PersonalKeysConfig> {
+        self.personal_keys
+            .as_deref()
+            .filter(|keys| keys.enabled)
+    }
+
+    /// The bootstrap document this IDE Surface publishes, with any referenced
+    /// OAuth Identifier profiles resolved, or `None` when it configures no
+    /// client sign-in.
+    pub async fn published_bootstrap(&self) -> Option<IdeBootstrapResponse> {
+        let auth = resolve_client_auth(self.client_auth.clone()?).await;
+        let upstreams = resolve_upstreams(self.synthesized_upstreams()).await;
+        let mut bootstrap = IdeBootstrapResponse::for_client_and_upstreams(auth, upstreams);
+        if self.personal_keys().is_some() {
+            bootstrap.personal_key_path = Some(PERSONAL_KEY_PATH.to_string());
+        }
+        Some(bootstrap)
     }
 
     /// Whether the caller's own Anthropic credential is sent upstream (see
@@ -425,6 +520,12 @@ impl IdeCatalogConfig {
         if let Some(client_auth) = &self.client_auth {
             client_auth.validate()?;
         }
+        if let Some(keys) = self.personal_keys() {
+            keys.validate()?;
+            if self.client_auth.is_none() {
+                return Err("personal keys need client sign-in, which tells developers how to sign in".to_string());
+            }
+        }
         Ok(())
     }
 
@@ -547,6 +648,11 @@ pub struct IdeBootstrapResponse {
 
     /// Chat-completions dispatch path relative to the Access Point (`POST`).
     pub chat_path: String,
+
+    /// Path relative to the Access Point that issues a personal key (`POST`),
+    /// present only when the surface issues them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal_key_path: Option<String>,
 }
 
 impl IdeBootstrapResponse {
@@ -562,6 +668,7 @@ impl IdeBootstrapResponse {
             upstreams,
             models_path: "/v1/models".to_string(),
             chat_path: "/v1/chat/completions".to_string(),
+            personal_key_path: None,
         }
     }
 }
@@ -936,6 +1043,7 @@ mod tests {
             client_auth: None,
             anthropic_passthrough: None,
             project_attribution: None,
+            personal_keys: None,
         };
         let err = cfg.validate().unwrap_err();
         assert!(err.contains("duplicate entry"), "got: {err}");
@@ -978,6 +1086,7 @@ mod tests {
             client_auth: None,
             anthropic_passthrough: None,
             project_attribution: None,
+            personal_keys: None,
         };
         let err = dup.validate().unwrap_err();
         assert!(err.contains("duplicate entry"), "got: {err}");
@@ -1000,6 +1109,7 @@ mod tests {
             client_auth: None,
             anthropic_passthrough: None,
             project_attribution: None,
+            personal_keys: None,
         };
         assert!(
             blank
@@ -1045,6 +1155,7 @@ mod tests {
             client_auth: None,
             anthropic_passthrough: None,
             project_attribution: None,
+            personal_keys: None,
         };
         assert!(cfg.validate().is_ok());
     }
@@ -1075,6 +1186,7 @@ mod tests {
             client_auth: None,
             anthropic_passthrough: None,
             project_attribution: None,
+            personal_keys: None,
         };
         let json = serde_json::to_string(&cfg).unwrap();
         let back: IdeCatalogConfig = serde_json::from_str(&json).unwrap();
@@ -1170,12 +1282,162 @@ mod tests {
             }),
             anthropic_passthrough: None,
             project_attribution: None,
+            personal_keys: None,
         };
         assert!(
             cfg.validate()
                 .unwrap_err()
                 .contains("tenant_id"),
             "config validate should surface client_auth error"
+        );
+    }
+
+    fn personal_keys(enabled: bool) -> PersonalKeysConfig {
+        PersonalKeysConfig {
+            enabled,
+            sign_in: JwtBearerAuthConfig {
+                jwt_verification_strategy_id: "entra".into(),
+                audiences: vec!["api://agent-stream".into()],
+                ..Default::default()
+            },
+            identity_claim: "email".into(),
+            lifetime_days: 30,
+        }
+    }
+
+    fn entra_sign_in() -> IdeClientAuth {
+        IdeClientAuth {
+            provider: "entra".into(),
+            tenant_id: "tenant".into(),
+            client_id: "client".into(),
+            scopes: vec!["api://agent-stream/access_as_user".into()],
+            oauth_identifier_id: None,
+        }
+    }
+
+    #[test]
+    fn personal_keys_validate_their_sign_in_claim_and_lifetime() {
+        assert!(
+            personal_keys(true)
+                .validate()
+                .is_ok()
+        );
+
+        let mut no_strategy = personal_keys(true);
+        no_strategy
+            .sign_in
+            .jwt_verification_strategy_id = " ".into();
+        let mut no_audience = personal_keys(true);
+        no_audience
+            .sign_in
+            .audiences
+            .clear();
+        let mut any_audience = personal_keys(true);
+        any_audience
+            .sign_in
+            .audiences
+            .clear();
+        any_audience
+            .sign_in
+            .allow_missing_audience = true;
+        let mut blank_audience = personal_keys(true);
+        blank_audience
+            .sign_in
+            .audiences = vec![" ".into()];
+        let mut no_claim = personal_keys(true);
+        no_claim.identity_claim = "".into();
+        let mut forever = personal_keys(true);
+        forever.lifetime_days = MAX_PERSONAL_KEY_LIFETIME_DAYS + 1;
+        let mut instant = personal_keys(true);
+        instant.lifetime_days = 0;
+        for (config, needle) in [
+            (no_strategy, "JWT verification strategy"),
+            (no_audience, "audience"),
+            (any_audience, "audience"),
+            (blank_audience, "audience"),
+            (no_claim, "claim"),
+            (forever, "1 to 90 days"),
+            (instant, "1 to 90 days"),
+        ] {
+            let message = config.validate().unwrap_err();
+            assert!(message.contains(needle), "{message}");
+        }
+    }
+
+    #[test]
+    fn personal_keys_need_client_sign_in_only_while_on() {
+        let with = |enabled: bool, client_auth: Option<IdeClientAuth>| IdeCatalogConfig {
+            client_auth,
+            personal_keys: Some(Box::new(personal_keys(enabled))),
+            ..Default::default()
+        };
+        assert!(
+            with(true, None)
+                .validate()
+                .unwrap_err()
+                .contains("client sign-in")
+        );
+        assert!(
+            with(true, Some(entra_sign_in()))
+                .validate()
+                .is_ok()
+        );
+        assert!(
+            with(false, None)
+                .validate()
+                .is_ok()
+        );
+
+        let mut unchecked_while_off = with(false, None);
+        unchecked_while_off
+            .personal_keys
+            .as_mut()
+            .unwrap()
+            .lifetime_days = 0;
+        assert!(
+            unchecked_while_off
+                .validate()
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_bootstrap_names_the_personal_key_path_only_while_keys_are_on() {
+        let with = |keys: Option<Box<PersonalKeysConfig>>| IdeCatalogConfig {
+            client_auth: Some(entra_sign_in()),
+            personal_keys: keys,
+            ..Default::default()
+        };
+        let on = with(Some(Box::new(personal_keys(true))))
+            .published_bootstrap()
+            .await
+            .expect("published");
+        assert_eq!(
+            on.personal_key_path
+                .as_deref(),
+            Some("/v1/personal-key")
+        );
+        assert_eq!(serde_json::to_value(&on).unwrap()["personal_key_path"], "/v1/personal-key");
+
+        for keys in [None, Some(Box::new(personal_keys(false)))] {
+            let off = with(keys)
+                .published_bootstrap()
+                .await
+                .expect("published");
+            assert_eq!(off.personal_key_path, None);
+            assert!(
+                serde_json::to_value(&off)
+                    .unwrap()
+                    .get("personal_key_path")
+                    .is_none()
+            );
+        }
+        assert!(
+            IdeCatalogConfig::default()
+                .published_bootstrap()
+                .await
+                .is_none(),
+            "no bootstrap without client sign-in"
         );
     }
 
@@ -1215,6 +1477,7 @@ mod tests {
             }),
             anthropic_passthrough: None,
             project_attribution: None,
+            personal_keys: None,
         };
         let json = serde_json::to_string(&cfg).unwrap();
         assert!(json.contains("client_auth"), "json was: {json}");
@@ -1508,6 +1771,7 @@ mod tests {
             client_auth: None,
             anthropic_passthrough: None,
             project_attribution: None,
+            personal_keys: None,
         };
         let slots = cfg.synthesized_upstreams();
         assert_eq!(slots.len(), 1, "one synthesized slot from the member profile");
@@ -1531,6 +1795,7 @@ mod tests {
             client_auth: None,
             anthropic_passthrough: None,
             project_attribution: None,
+            personal_keys: None,
         };
         let slots = cfg.synthesized_upstreams();
         assert_eq!(slots.len(), 1, "two members sharing a profile yield one slot");

@@ -32,6 +32,7 @@ pub mod modality;
 pub mod model_lifecycle;
 pub mod model_usage;
 pub mod parsers;
+pub mod personal_keys;
 pub mod pipe_variants;
 pub mod policy_manager;
 pub mod prompt_guard;

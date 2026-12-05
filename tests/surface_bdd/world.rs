@@ -49,6 +49,8 @@ pub struct SurfaceWorld {
     pub caller_jwts: HashMap<String, String>,
     /// Each stored caller API key by its name, the secret that holds it.
     pub caller_api_keys: HashMap<String, String>,
+    /// The header and value of the personal key the developer last received.
+    pub personal_key: Option<(String, String)>,
     pub terms_enabled: bool,
     pub affinidi_cache_seeded: bool,
     pub affinidi_well_available: bool,
@@ -112,6 +114,7 @@ impl SurfaceWorld {
             management_tokens: HashMap::new(),
             caller_jwts: HashMap::new(),
             caller_api_keys: HashMap::new(),
+            personal_key: None,
             terms_enabled: false,
             affinidi_cache_seeded: false,
             affinidi_well_available: true,
