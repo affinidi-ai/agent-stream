@@ -159,8 +159,9 @@ changes:
       title: Keep deprecation notices for models an install notice does not name
       description: >-
         When more than 5 Surfaces are affected, the installed notice names only the first 3 retiring
-        models. The other models now still get their own deprecated-stage notice and
-        model.deprecated event instead of being treated as announced.
+        models, earliest retirement first. The other models now still get their own deprecated-stage
+        notice and model.deprecated event instead of being treated as announced, whatever their names'
+        alphabetical order.
     - timestamp: '2026-12-03T14:10:00.000Z'
       title: Apply the 30-day notice rule to the first catalog publication
       description: >-

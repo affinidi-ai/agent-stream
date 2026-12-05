@@ -34,10 +34,13 @@ import {
 } from '../components/builder/pipe-variants/usePipeVariantSnapshots';
 import { useModelLifecycle } from './EditPipePage/hooks/useModelLifecycle';
 import {
+  lifecycleVariant,
   modelRefTarget,
   nodeLifecycleBadges,
   nodeLifecycleModels,
   removalAttentionText,
+  type SavedVariant,
+  type VariantOverrides,
 } from '../utils/modelLifecycle';
 import {
   buildPipeVariantOverrides,
@@ -118,9 +121,18 @@ const EditPipePage: React.FC = () => {
   // active variant's resolved snapshot. After a save-triggered reload the
   // previously active variant is preserved; on first load there is nothing
   // to preserve and it falls back to the default variant (or base).
+  const [savedVariants, setSavedVariants] = React.useState<SavedVariant[]>([]);
   const handlePipeLoaded = React.useCallback(
     (pipe: Parameters<typeof parsePipeVariants>[0], mapped: typeof formData) => {
+      const wireVariants = (pipe as { variants?: Array<{ overrides?: VariantOverrides }> })
+        .variants;
+      const wireOverrides = Array.isArray(wireVariants)
+        ? wireVariants.map(variant => variant.overrides)
+        : [];
       const { variantForms, defaultVariantId } = parsePipeVariants(pipe, mapped, llmProviders);
+      setSavedVariants(
+        variantForms.map(({ meta }, index) => ({ id: meta.id, overrides: wireOverrides[index] }))
+      );
       const { activeForm } = snapshots.hydrate(mapped, variantForms, defaultVariantId, {
         preserveActiveId: activeVariantIdRef.current,
       });
@@ -613,17 +625,28 @@ const EditPipePage: React.FC = () => {
   const modelRef = searchParams.get('model_ref');
   // `view=canvas` switches to the referenced variant but stays on the canvas.
   const modelRefOnCanvas = searchParams.get('view') === 'canvas';
-  const activeVariantIndex = React.useMemo(() => {
-    const index = snapshots.variants.findIndex(v => v.id === snapshots.activeVariantId);
-    return index >= 0 ? index : null;
-  }, [snapshots.variants, snapshots.activeVariantId]);
+  const activeLifecycleVariant = React.useMemo(() => {
+    const activeId = snapshots.activeVariantId;
+    const isVariant = snapshots.variants.some(v => v.id === activeId);
+    return lifecycleVariant(savedVariants, isVariant ? activeId : null);
+  }, [savedVariants, snapshots.variants, snapshots.activeVariantId]);
   const modelLifecycleBadges = React.useMemo(
-    () => nodeLifecycleBadges(lifecycle.references, activeVariantIndex),
-    [lifecycle.references, activeVariantIndex]
+    () =>
+      nodeLifecycleBadges(
+        lifecycle.references,
+        activeLifecycleVariant.variantIndex,
+        activeLifecycleVariant.overrides
+      ),
+    [lifecycle.references, activeLifecycleVariant]
   );
   const modelLifecycleModels = React.useMemo(
-    () => nodeLifecycleModels(lifecycle.references, activeVariantIndex),
-    [lifecycle.references, activeVariantIndex]
+    () =>
+      nodeLifecycleModels(
+        lifecycle.references,
+        activeLifecycleVariant.variantIndex,
+        activeLifecycleVariant.overrides
+      ),
+    [lifecycle.references, activeLifecycleVariant]
   );
   const modelLifecycleAttention = React.useMemo(() => {
     const llm = modelLifecycleModels['pipe-upstream'];
@@ -640,10 +663,11 @@ const EditPipePage: React.FC = () => {
       const target = modelRefTarget(path);
       if (!target) return;
       const variantId =
-        target.variantIndex === null
-          ? BASE_VARIANT_ID
-          : snapshots.variants[target.variantIndex]?.id;
+        target.variantIndex === null ? BASE_VARIANT_ID : savedVariants[target.variantIndex]?.id;
       if (!variantId) return;
+      if (variantId !== BASE_VARIANT_ID && !snapshots.variants.some(v => v.id === variantId)) {
+        return;
+      }
       if (variantId !== (snapshots.activeVariantId ?? BASE_VARIANT_ID)) {
         handleSwitchVariant(variantId);
       } else if (onCanvas) {
@@ -658,6 +682,7 @@ const EditPipePage: React.FC = () => {
       openEditor(target.nodeId);
     },
     [
+      savedVariants,
       snapshots.variants,
       snapshots.activeVariantId,
       handleSwitchVariant,

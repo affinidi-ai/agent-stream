@@ -43,12 +43,19 @@ providers in `custom_llm.json`.
   LLM Surfaces list and **Needs attention** with the removal date on each
   affected row. In the editor, each affected node has a dashed amber ring, the
   LLM node shows a popover with **Open LLM**, and the LLM panel says what to do.
+  When the model is a failover or load-balancing target, they name it as the
+  model the LLM falls back to and ask you to replace that target.
   The dashboard never suggests or switches to a replacement: you choose the new
   model and save.
 - **Notifications**: when a model catalog install deprecates a model your
   Surfaces use, its "Model catalog updated" notice says so and links to the
-  LLM Surfaces list, for users whose role may view Surfaces; there is no
-  separate deprecation notice. The Surface owner and every administrator then
+  LLM Surfaces list, for users whose role may view Surfaces. A model that
+  notice names gets no separate deprecation notice. When more than 5 Surfaces
+  are affected, the notice names only the 3 models that retire first, and each
+  other model gets its own deprecation notice and `model.deprecated` event, as
+  every model does when the notice could not be given or users already had a
+  notice for the same model list from an earlier install. The Surface owner and
+  every administrator then
   get a notification 30 days before retirement, 7 days before, and on
   retirement day, each linking to the configuration that uses the model. A
   deprecation that reaches the appliance by any other route, or within 30

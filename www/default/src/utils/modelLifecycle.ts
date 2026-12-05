@@ -220,47 +220,131 @@ export function modelRefTarget(path: string): ModelRefTarget | null {
   return nodeId ? { variantIndex, nodeId } : null;
 }
 
-/** Badge text per builder node for the references set on one Variant (`null` = base). */
+/** The saved overrides of a Variant that decide which base configuration it keeps. */
+export interface VariantOverrides {
+  complete?: boolean;
+  pipe_type?: unknown;
+  prompt_guard?: unknown;
+  judge?: unknown;
+  jury?: unknown;
+  cache?: unknown;
+}
+
+const VARIANT_REPLACED_FIELDS = ['prompt_guard', 'judge', 'jury', 'cache'] as const;
+
+/**
+ * Whether a Variant with `overrides` still uses the base configuration at
+ * `path`, as the backend resolves it: `pipe_type` is inherited unless the
+ * Variant sets one, the guards and cache unless the Variant sets them or is a
+ * complete snapshot, and every other block is never overridden.
+ */
+export function variantKeepsBase(path: string, overrides: VariantOverrides | undefined): boolean {
+  if (!overrides) return true;
+  const field = path.split('/')[1];
+  if (field === 'pipe_type') return overrides.pipe_type == null;
+  const replaced = VARIANT_REPLACED_FIELDS.find(name => name === field);
+  return replaced ? !overrides.complete && overrides[replaced] == null : true;
+}
+
+/** A Variant as last saved: its id and its saved overrides. */
+export interface SavedVariant {
+  id: string;
+  overrides?: VariantOverrides;
+}
+
+/** How the dashboard saves every Variant: a complete snapshot with its own upstream. */
+const UNSAVED_VARIANT_OVERRIDES: VariantOverrides = { complete: true, pipe_type: {} };
+
+/**
+ * The saved position and overrides of Variant `variantId` (`null` = base),
+ * matched by id so a Variant deleted or reordered before saving never takes
+ * another Variant's references. An unsaved Variant has no references of its
+ * own (`variantIndex` -1) and keeps the base blocks a complete snapshot keeps.
+ */
+export function lifecycleVariant(
+  savedVariants: SavedVariant[],
+  variantId: string | null
+): { variantIndex: number | null; overrides?: VariantOverrides } {
+  if (variantId === null) return { variantIndex: null };
+  const variantIndex = savedVariants.findIndex(variant => variant.id === variantId);
+  return variantIndex >= 0
+    ? { variantIndex, overrides: savedVariants[variantIndex].overrides }
+    : { variantIndex: -1, overrides: UNSAVED_VARIANT_OVERRIDES };
+}
+
+/**
+ * The references used on one Variant (`null` = base), by builder node: its own,
+ * and for a Variant the base ones it keeps. Surface settings are left out.
+ */
+function referencesByNode(
+  references: LifecycleReference[],
+  variantIndex: number | null,
+  overrides: VariantOverrides | undefined
+): Array<{ nodeId: string; reference: LifecycleReference }> {
+  return references.flatMap(reference => {
+    const target = modelRefTarget(reference.path);
+    if (!target || target.nodeId === '__surface__') return [];
+    const used =
+      target.variantIndex === variantIndex ||
+      (variantIndex !== null &&
+        target.variantIndex === null &&
+        variantKeepsBase(reference.path, overrides));
+    return used ? [{ nodeId: target.nodeId, reference }] : [];
+  });
+}
+
+/**
+ * Badge text per builder node for the references used on one Variant
+ * (`null` = base), given that Variant's saved `overrides`.
+ */
 export function nodeLifecycleBadges(
   references: LifecycleReference[],
   variantIndex: number | null,
+  overrides?: VariantOverrides,
   now: number = Date.now()
 ): Record<string, string> {
   const byNode: Record<string, LifecycleReference[]> = {};
-  for (const reference of references) {
-    const target = modelRefTarget(reference.path);
-    if (!target || target.variantIndex !== variantIndex || target.nodeId === '__surface__') {
-      continue;
-    }
-    (byNode[target.nodeId] ??= []).push(reference);
+  for (const { nodeId, reference } of referencesByNode(references, variantIndex, overrides)) {
+    (byNode[nodeId] ??= []).push(reference);
   }
   return Object.fromEntries(
     Object.entries(byNode).map(([nodeId, refs]) => [nodeId, lifecycleBadgeText(refs, now)])
   );
 }
 
-/** The model one builder node uses that is being removed, with its lifecycle. */
+/**
+ * The model one builder node uses that is being removed, with its lifecycle.
+ * `backup` marks a failover or load-balancing target rather than the node's
+ * own model.
+ */
 export interface NodeLifecycleModel extends ModelLifecycleFields {
   model: string;
+  backup?: boolean;
 }
 
-/** Per builder node on one Variant (`null` = base), the reference removed earliest. */
+const BACKUP_BLOCKS = new Set(['failover', 'load_balancing']);
+
+const isBackupPath = (path: string): boolean =>
+  BACKUP_BLOCKS.has((VARIANT_PREFIX.exec(path)?.[2] ?? path).split('/')[1]);
+
+/**
+ * Per builder node used on one Variant (`null` = base), given that Variant's
+ * saved `overrides`, the reference removed earliest.
+ */
 export function nodeLifecycleModels(
   references: LifecycleReference[],
-  variantIndex: number | null
+  variantIndex: number | null,
+  overrides?: VariantOverrides
 ): Record<string, NodeLifecycleModel> {
   const byNode: Record<string, NodeLifecycleModel> = {};
-  for (const reference of references) {
-    const target = modelRefTarget(reference.path);
-    if (!target || target.variantIndex !== variantIndex || target.nodeId === '__surface__') {
-      continue;
-    }
-    const current = byNode[target.nodeId];
+  for (const { nodeId, reference } of referencesByNode(references, variantIndex, overrides)) {
+    const current = byNode[nodeId];
     if (current && timeOf(current.retires_at) <= timeOf(reference.retires_at)) continue;
-    byNode[target.nodeId] = {
+    byNode[nodeId] = {
       model: reference.model,
       status: reference.status,
       retires_at: reference.retires_at,
+      ...(isBackupPath(reference.path) && { backup: true }),
     };
   }
   return byNode;
@@ -273,6 +357,16 @@ export function removalAttentionText(
   now: number = Date.now()
 ): { title: string; lead: string; emphasis: string; detail: string } {
   const past = isRetired(model, now);
+  if (model.backup) {
+    return {
+      title: past ? 'Model removed' : 'Model being removed',
+      lead: `This ${nodeLabel} falls back to `,
+      emphasis: model.model,
+      detail: `, which ${removalPhrase(model, now)}. ${
+        past ? 'Requests sent to it fail.' : 'After that, requests sent to it fail.'
+      } Open the ${nodeLabel} to replace it in failover or load balancing.`,
+    };
+  }
   return {
     title: past ? 'Model removed' : 'Model being removed',
     lead: `This ${nodeLabel} uses `,
@@ -298,6 +392,9 @@ export function removalPanelText(
   now: number = Date.now()
 ): { title: string; emphasis?: string; detail: string } {
   const title = `${saved.model} ${removalPhrase(saved, now)}`;
+  if (saved.backup) {
+    return { title, detail: 'Replace it in failover or load balancing, then save.' };
+  }
   if (!selected || selected === saved.model) {
     return { title, detail: 'Choose another model in Model below, then save.' };
   }

@@ -6,7 +6,11 @@ import {
   applySnapshotToFormData,
   snapshotFromFormData,
 } from './pipeVariantSnapshot';
-import { buildPipeVariantOverrides, parsePipeVariants } from './pipeVariantMapping';
+import {
+  buildPipeVariantOverrides,
+  parsePipeVariants,
+  withRouterEnabledFrom,
+} from './pipeVariantMapping';
 
 const PROVIDER: LLMProvider = {
   name: 'OpenAI',
@@ -322,6 +326,85 @@ describe('wire variant mapping round-trip', () => {
     expect((rebuilt.pipe_type as { endpoint_path: string }).endpoint_path).toBe(
       '/v1/chat/completions'
     );
+  });
+
+  it('adds the base Router node to a Variant canvas saved without it', () => {
+    const router = { id: 'pipe-router', type: 'pipe-router', config: { enabled: true } };
+    const llm = { id: 'pipe-upstream', type: 'pipe-upstream' };
+    const form = baseForm({ canvas: { nodes: [llm, router] } });
+    const variantCanvas = { nodes: [llm], view: { x: 1, y: 2, k: 1 } };
+    const pipe = {
+      ...form,
+      pipe_type: { provider: {} },
+      variants: [{ id: 'v-1', overrides: { complete: true, canvas: variantCanvas } }],
+    } as unknown as PipeConfig;
+
+    const snap = parsePipeVariants(pipe, form, [PROVIDER]).variantForms[0].snapshot;
+
+    expect(snap.canvas).toEqual({ nodes: [llm, router], view: { x: 1, y: 2, k: 1 } });
+  });
+
+  it('keeps a Variant canvas unchanged when it has the Router or the base has none', () => {
+    const llm = { id: 'pipe-upstream', type: 'pipe-upstream' };
+    const ownRouter = { id: 'pipe-router', type: 'pipe-router', position: { x: 5, y: 5 } };
+    const withRouter = { nodes: [llm, ownRouter] };
+    const baseRouter = { id: 'pipe-router', type: 'pipe-router' };
+    const parse = (baseNodes: unknown[], variantCanvas: unknown) =>
+      parsePipeVariants(
+        {
+          ...baseForm(),
+          pipe_type: { provider: {} },
+          variants: [{ id: 'v-1', overrides: { complete: true, canvas: variantCanvas } }],
+        } as unknown as PipeConfig,
+        baseForm({ canvas: { nodes: baseNodes } }),
+        [PROVIDER]
+      ).variantForms[0].snapshot.canvas;
+
+    expect(parse([llm, baseRouter], withRouter)).toBe(withRouter);
+    const withoutRouter = { nodes: [llm] };
+    expect(parse([llm], withoutRouter)).toBe(withoutRouter);
+  });
+
+  it('adds the base Router node to a Variant canvas object with no nodes', () => {
+    const router = { id: 'pipe-router', type: 'pipe-router', config: { enabled: true } };
+    const llm = { id: 'pipe-upstream', type: 'pipe-upstream' };
+    const form = baseForm({ canvas: { nodes: [llm, router] } });
+    const pipe = {
+      ...form,
+      pipe_type: { provider: {} },
+      variants: [{ id: 'v-1', overrides: { complete: true, canvas: { view: { k: 1 } } } }],
+    } as unknown as PipeConfig;
+
+    const snap = parsePipeVariants(pipe, form, [PROVIDER]).variantForms[0].snapshot;
+
+    expect(snap.canvas).toEqual({ view: { k: 1 }, nodes: [router] });
+  });
+});
+
+describe('withRouterEnabledFrom', () => {
+  const llm = { id: 'pipe-upstream', type: 'pipe-upstream' };
+  const router = (enabled: boolean) => ({
+    id: 'pipe-router',
+    type: 'pipe-router',
+    config: { enabled, x: 1 },
+  });
+
+  it("copies the source Router's enable flag onto the canvas Router", () => {
+    const canvas = { nodes: [llm, router(true)], view: { k: 1 } };
+
+    expect(withRouterEnabledFrom(canvas, { nodes: [router(false)] })).toEqual({
+      nodes: [llm, router(false)],
+      view: { k: 1 },
+    });
+  });
+
+  it('keeps the canvas unchanged when the flags match or a Router is missing', () => {
+    const canvas = { nodes: [llm, router(true)] };
+    const noRouter = { nodes: [llm] };
+
+    expect(withRouterEnabledFrom(canvas, { nodes: [router(true)] })).toBe(canvas);
+    expect(withRouterEnabledFrom(canvas, noRouter)).toBe(canvas);
+    expect(withRouterEnabledFrom(noRouter, { nodes: [router(false)] })).toBe(noRouter);
   });
 
   it('parses variant metadata and defaults enabled to true', () => {

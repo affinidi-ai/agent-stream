@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use tracing::{info, warn};
 
-use super::notifications::{RetiringModel, UpdateNotice, mark_update_notifications_read, named_models, notify_update};
+use super::notifications::{
+    RetiringModel, UpdateNotice, mark_update_notifications_read, named_models, notify_update, update_notified,
+};
 use super::refresh::RefreshOutcome;
 use super::review::lifecycle_providers;
 use super::store::LlmProviderCatalog;
@@ -43,6 +45,23 @@ fn retiring_models(affected: &[AffectedPipe]) -> Vec<RetiringModel> {
         }
     }
     models.into_values().collect()
+}
+
+/// The models whose deprecated stage `notice` reported: those it names once
+/// it was `delivered`, none otherwise, so a notice that could not be given,
+/// or that users already held in an earlier form, never silences their own
+/// deprecated-stage notices.
+fn announced_models(
+    notice: &UpdateNotice,
+    delivered: bool,
+) -> BTreeSet<String> {
+    if !delivered {
+        return BTreeSet::new();
+    }
+    named_models(notice)
+        .iter()
+        .map(|model| model.model.clone())
+        .collect()
 }
 
 pub(crate) struct PostInstall {
@@ -89,10 +108,6 @@ impl PostInstall {
         };
         let affected = affected_pipes(&usage, &lifecycle_providers(&changes.removed)).pipes;
         let retiring = retiring_models(&affected);
-        let announced: BTreeSet<String> = named_models(&retiring, affected.len())
-            .iter()
-            .map(|model| model.model.clone())
-            .collect();
         let surfaces: Vec<String> = affected
             .into_iter()
             .map(|pipe| pipe.pipe_name)
@@ -109,7 +124,8 @@ impl PostInstall {
             changes.overwritten.clone(),
         )
         .with_retiring(retiring);
-        self.notify(&notice).await;
+        let delivered = self.notify(&notice).await;
+        let announced = announced_models(&notice, delivered);
         if let (Some(pipe_store), Some(notifications)) = (&self.pipe_store, &self.notifications) {
             super::lifecycle_notices::run_lifecycle_notices(
                 &self.catalog,
@@ -135,23 +151,59 @@ impl PostInstall {
         }
     }
 
-    /// Give `notice` to its recipients. A failure is logged.
+    /// Give `notice` to its recipients and return whether every recipient
+    /// now holds this notice, not one given earlier for the same publication
+    /// whose message may name other models. A failure is logged.
     pub(crate) async fn notify(
         &self,
         notice: &UpdateNotice,
-    ) {
+    ) -> bool {
         let Some(store) = self.notifications.as_ref() else {
-            return;
+            return false;
+        };
+        let fresh = match update_notified(store.as_ref(), notice).await {
+            Ok(notified) => notified.is_empty(),
+            Err(e) => {
+                warn!(error = %e, "Model list notifications could not be read");
+                false
+            }
         };
         match notify_update(store.as_ref(), &self.users, &self.rbac, notice).await {
-            Ok(created) => info!(
-                created,
-                publication_sequence = notice
-                    .manifest
-                    .publication_sequence,
-                "Model list notifications given"
-            ),
-            Err(e) => warn!(error = %e, "Model list notifications could not be given"),
+            Ok(created) => {
+                info!(
+                    created,
+                    publication_sequence = notice
+                        .manifest
+                        .publication_sequence,
+                    "Model list notifications given"
+                );
+                fresh
+            }
+            Err(e) => {
+                warn!(error = %e, "Model list notifications could not be given");
+                false
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::llm_catalog::notifications::tests::{manifest, retiring};
+
+    fn notice() -> UpdateNotice {
+        UpdateNotice::installed(manifest(4), true, Vec::new(), vec!["Surface alpha".into()], Vec::new())
+            .with_retiring(vec![retiring("gpt-old", Some("2027-01-15T00:00:00Z"), &["Surface alpha"])])
+    }
+
+    #[test]
+    fn test_a_delivered_notice_announces_the_models_it_names() {
+        assert_eq!(announced_models(&notice(), true), BTreeSet::from(["gpt-old".to_string()]));
+    }
+
+    #[test]
+    fn test_an_undelivered_notice_announces_no_model() {
+        assert!(announced_models(&notice(), false).is_empty());
     }
 }

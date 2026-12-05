@@ -5,6 +5,7 @@ import {
   lifecycleBadgeText,
   lifecycleNoticeLink,
   lifecycleSummary,
+  lifecycleVariant,
   modelRefTarget,
   nodeLifecycleBadges,
   nodeLifecycleModels,
@@ -14,6 +15,7 @@ import {
   removalPhrase,
   removalStripText,
   saveLifecycleWarning,
+  variantKeepsBase,
   type LifecycleReference,
 } from './modelLifecycle';
 
@@ -133,17 +135,87 @@ describe('modelLifecycle', () => {
     ];
 
     it('badges the base nodes only, skipping Surface settings', () => {
-      expect(nodeLifecycleBadges(references, null, BEFORE_RETIREMENT)).toEqual({
+      expect(nodeLifecycleBadges(references, null, undefined, BEFORE_RETIREMENT)).toEqual({
         'pipe-upstream': 'Deprecated model',
         'pipe-judge': 'Retired model',
       });
     });
 
-    it('badges the nodes of the active Variant', () => {
-      expect(nodeLifecycleBadges(references, 0, BEFORE_RETIREMENT)).toEqual({
+    it('badges the nodes of the active Variant and the base nodes it keeps', () => {
+      const ownUpstream = { complete: true, pipe_type: {} };
+      expect(nodeLifecycleBadges(references, 0, ownUpstream, BEFORE_RETIREMENT)).toEqual({
         'pipe-upstream': 'Deprecated model',
       });
-      expect(nodeLifecycleBadges(references, 1, BEFORE_RETIREMENT)).toEqual({});
+      expect(nodeLifecycleBadges(references, 1, ownUpstream, BEFORE_RETIREMENT)).toEqual({});
+      expect(nodeLifecycleBadges(references, 1, {}, BEFORE_RETIREMENT)).toEqual({
+        'pipe-upstream': 'Deprecated model',
+        'pipe-judge': 'Retired model',
+      });
+    });
+  });
+
+  describe('variantKeepsBase', () => {
+    it('keeps the base upstream unless the Variant sets its own', () => {
+      expect(variantKeepsBase('/pipe_type/provider/model', undefined)).toBe(true);
+      expect(variantKeepsBase('/pipe_type/provider/model', { judge: {} })).toBe(true);
+      expect(variantKeepsBase('/pipe_type/provider/model', { complete: true })).toBe(true);
+      expect(variantKeepsBase('/pipe_type/provider/model', { pipe_type: {} })).toBe(false);
+    });
+
+    it('keeps a base guard only for a sparse Variant that leaves it unset', () => {
+      expect(variantKeepsBase('/judge/llm/model', {})).toBe(true);
+      expect(variantKeepsBase('/judge/llm/model', { judge: {} })).toBe(false);
+      expect(variantKeepsBase('/jury/jurors/0/llm/model', { complete: true })).toBe(false);
+      expect(variantKeepsBase('/prompt_guard/llm_pii/0/model', { complete: true })).toBe(false);
+    });
+
+    it('always keeps blocks a Variant cannot override', () => {
+      const frozen = { complete: true, pipe_type: {}, judge: {}, jury: {} };
+      expect(variantKeepsBase('/failover/targets/0/llm/model', frozen)).toBe(true);
+      expect(variantKeepsBase('/routing_rules/0/target/llm/model', frozen)).toBe(true);
+      expect(variantKeepsBase('/decider/llm/model', frozen)).toBe(true);
+    });
+  });
+
+  describe('lifecycleVariant', () => {
+    const saved = [
+      { id: 'v-a', overrides: { pipe_type: {} } },
+      { id: 'v-b', overrides: { judge: {} } },
+    ];
+
+    it('returns base for no Variant', () => {
+      expect(lifecycleVariant(saved, null)).toEqual({ variantIndex: null });
+    });
+
+    it('finds a saved Variant by id, not by its current position', () => {
+      expect(lifecycleVariant(saved, 'v-b')).toEqual({
+        variantIndex: 1,
+        overrides: { judge: {} },
+      });
+      expect(lifecycleVariant([saved[1]], 'v-a').variantIndex).toBe(-1);
+    });
+
+    it('treats an unsaved Variant as a complete snapshot with its own upstream', () => {
+      const unsaved = lifecycleVariant(saved, 'v-new');
+      const references = [
+        ref('/pipe_type/provider/model'),
+        ref('/judge/llm/model'),
+        ref('/failover/targets/0/llm/model'),
+        ref('/variants/0/overrides/pipe_type/provider/model'),
+      ];
+      expect(
+        nodeLifecycleBadges(references, unsaved.variantIndex, unsaved.overrides, BEFORE_RETIREMENT)
+      ).toEqual({ 'pipe-upstream': 'Deprecated model' });
+      expect(
+        Object.keys(nodeLifecycleModels(references, unsaved.variantIndex, unsaved.overrides))
+      ).toEqual(['pipe-upstream']);
+      expect(
+        nodeLifecycleModels(
+          [ref('/variants/0/overrides/judge/llm/model')],
+          unsaved.variantIndex,
+          unsaved.overrides
+        )
+      ).toEqual({});
     });
   });
 
@@ -279,8 +351,61 @@ describe('modelLifecycle', () => {
           retires_at: '2027-01-15T00:00:00Z',
         },
       });
-      expect(Object.keys(nodeLifecycleModels(references, 0))).toEqual(['pipe-upstream']);
+      expect(
+        Object.keys(nodeLifecycleModels(references, 0, { complete: true, pipe_type: {} }))
+      ).toEqual(['pipe-upstream']);
       expect(nodeLifecycleModels([], null)).toEqual({});
+    });
+
+    it('shows a sparse Variant the base model its LLM inherits', () => {
+      const references = [
+        ref('/pipe_type/provider/model', { model: 'o3' }),
+        ref('/judge/llm/model'),
+      ];
+      expect(nodeLifecycleModels(references, 0, { judge: {} })).toEqual({
+        'pipe-upstream': { model: 'o3', status: 'deprecated', retires_at: '2027-01-15T00:00:00Z' },
+      });
+      expect(nodeLifecycleModels(references, 0, { pipe_type: {}, judge: {} })).toEqual({});
+    });
+
+    it('marks an inherited failover or load-balancing target as a backup', () => {
+      const references = [
+        ref('/failover/targets/0/llm/model', { model: 'o3' }),
+        ref('/variants/0/overrides/pipe_type/provider/model', {
+          model: 'gpt-x',
+          retires_at: '2027-03-31T00:00:00Z',
+        }),
+      ];
+      expect(nodeLifecycleModels(references, 0, { complete: true, pipe_type: {} })).toEqual({
+        'pipe-upstream': {
+          model: 'o3',
+          status: 'deprecated',
+          retires_at: '2027-01-15T00:00:00Z',
+          backup: true,
+        },
+      });
+      expect(
+        nodeLifecycleModels([ref('/load_balancing/targets/1/llm/model')], null)['pipe-upstream']
+          .backup
+      ).toBe(true);
+      expect(
+        nodeLifecycleModels([ref('/pipe_type/provider/model')], null)['pipe-upstream'].backup
+      ).toBeUndefined();
+    });
+
+    it('words the popover and panel for a backup target, not the main model', () => {
+      const backup = { ...saved, backup: true };
+      expect(removalAttentionText(backup, 'LLM', NOW)).toEqual({
+        title: 'Model being removed',
+        lead: 'This LLM falls back to ',
+        emphasis: 'o4-mini',
+        detail:
+          ', which will be removed on 15 Jan 2027. After that, requests sent to it fail. Open the LLM to replace it in failover or load balancing.',
+      });
+      expect(removalPanelText(backup, 'o3', { status: 'active' }, NOW)).toEqual({
+        title: 'o4-mini will be removed on 15 Jan 2027',
+        detail: 'Replace it in failover or load balancing, then save.',
+      });
     });
 
     it('words the popover for a future and a past removal', () => {
