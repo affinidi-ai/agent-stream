@@ -143,8 +143,8 @@ The provider:
 
 - Its discovery document, `{issuer}/.well-known/openid-configuration` (one trailing `/` of
   the issuer dropped), is fetched when sign-in first needs it and kept for 24 hours. Startup
-  tries once and logs the result, but a provider that cannot be reached does not stop
-  startup: only sign-in waits, and `oidc/login` answers `503` with a readable page. Until a
+  tries once in the background and logs the result, so a provider that cannot be reached
+  neither stops nor delays startup: only sign-in waits, and `oidc/login` answers `503` with a readable page. Until a
   document has been fetched, one request fetches it while the others wait, and after a
   failed fetch the next attempt is a minute later; requests meanwhile get the same failure.
 - Once a document has been fetched, a refresh that fails logs a warning and sign-in keeps
