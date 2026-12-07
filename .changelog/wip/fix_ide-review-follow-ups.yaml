@@ -21,7 +21,7 @@ changes:
         and silently reissues one the IDE Surface no longer accepts, instead of only renewing by
         expiry.
   fixed:
-    - timestamp: '2026-12-07T13:05:00.000Z'
+    - timestamp: '2026-12-07T12:35:00.000Z'
       title: Send the high thinking budget when a request asks for xhigh or max effort
       description: >-
         An `xhigh` or `max` reasoning effort sent to a model that takes a thinking-token budget
@@ -34,9 +34,28 @@ changes:
         When the committed `.claude/settings.json` named a project that is not one of the
         developer's, both Claude Code clients ignored the project already in
         `.claude/settings.local.json` and asked again. They now try the local one next.
+    - timestamp: '2026-12-07T12:45:00.000Z'
+      title: Count tokens through an IDE Surface on a spent or unmetered budget
+      description: >-
+        A token count through an IDE Surface's Anthropic pass-through on the operator's key was
+        refused once the budget in scope was spent, and one naming an `inference_geo` was
+        refused as unmetered, although the provider bills nothing for it. A token count is now
+        sent whatever the budget, and none of the metering checks apply to it.
+    - timestamp: '2026-12-07T12:45:00.000Z'
+      title: Start without waiting for the OpenID provider to answer
+      description: >-
+        With dashboard OpenID Connect sign-in configured, startup waited for the provider's
+        discovery document before serving. The provider is now checked in the background, so a
+        slow or unreachable provider no longer delays the appliance.
+    - timestamp: '2026-12-07T12:45:00.000Z'
+      title: Answer 503 when an OpenID token response is cut off
+      description: >-
+        A token endpoint answer that cannot be read in full is now treated as the provider not
+        being reached: the sign-in callback answers 503 and discovery is refreshed, instead of
+        a 500. An answer over 256 KiB is still a 500.
   removed: []
   security:
-    - timestamp: '2026-12-07T13:05:00.000Z'
+    - timestamp: '2026-12-07T12:35:00.000Z'
       title: Throttle personal key requests and hide other tenants' Members from them
       description: >-
         `POST {route}/v1/personal-key` now allows each client address 30 requests a minute,
@@ -45,7 +64,7 @@ changes:
         Member or Team another tenant owns is treated as absent, so the answer no longer lists
         another tenant's Team names and ids or reveals that their Member is disabled. Affects
         unreleased versions only.
-    - timestamp: '2026-12-07T13:05:00.000Z'
+    - timestamp: '2026-12-07T12:35:00.000Z'
       title: Refuse unmetered Anthropic pass-through options on the operator's key
       description: >-
         On a platform key while a budget is in scope, an IDE Surface's Anthropic pass-through
@@ -53,4 +72,24 @@ changes:
         `fallbacks` with 403 `option_not_metered`. Both bill above the catalog price that
         budgets meter. They are refused rather than dropped, so a caller's data-residency
         request is never ignored. Affects unreleased versions only.
+    - timestamp: '2026-12-07T12:45:00.000Z'
+      title: Lower the role of an OpenID user whose sign-in is refused
+      description: >-
+        When `required_claims` or `role_mapping` refuses an OpenID Connect sign-in, an existing
+        dashboard user's stored role is now lowered to `user`, as SAML sign-in already does, so
+        access tokens bound to them lose the old role's rights. Affects v1.0.1 and v1.0.2.
+    - timestamp: '2026-12-07T12:45:00.000Z'
+      title: Limit how often missing or expired signing keys are fetched
+      description: >-
+        Remote JWKS are now kept at least a minute whatever `max-age` says, keys not yet
+        fetched or expired are fetched by one request at a time for each strategy, and after a
+        failed fetch requests are refused for 10 seconds, so unauthenticated requests cannot
+        multiply load on a failing key server. Affects v1.0.0 to v1.0.2.
+    - timestamp: '2026-12-07T12:45:00.000Z'
+      title: Keep dashboard sign-out local for another provider's session
+      description: >-
+        Signing out of the dashboard now sends the browser to the OpenID provider's end-session
+        address, with the session's ID token as `id_token_hint`, only for a session from the
+        configured issuer, and no longer adds a `state` that was never checked. Affects v1.0.1
+        and v1.0.2.
   breaking: []
