@@ -22,11 +22,12 @@ use crate::api_keys::traits::ApiKeyStore;
 use crate::api_keys::{ApiKeyCreated, ApiKeyError, ApiKeyMeta, ApiKeyResult, ApiKeyStatus};
 use crate::members::FileSystemMemberStore;
 use crate::members::types::normalize_identifier;
-use crate::pipes::catalog::{PERSONAL_KEY_PATH, PersonalKeysConfig};
+use crate::pipes::catalog::{PERSONAL_KEY_PATH, PersonalKeysConfig, ProjectAttributionConfig};
 use crate::pipes::{PipeConfig, PipeType};
 use crate::source_auth::errors::SourceAuthError;
 use crate::source_auth::models::SourceAuthConfig;
 use crate::source_auth::{AuthenticatedIdentity, SourceAuthMiddleware};
+use crate::teams::types::Team;
 
 /// Whether a surface-relative POST path asks for a personal key.
 pub fn is_personal_key_path(path_suffix: &str) -> bool {
@@ -186,10 +187,27 @@ pub struct IssuedPersonalKey {
     /// The identity the key authenticates as.
     pub identity: String,
     pub expires_at: Option<DateTime<Utc>>,
-    /// The names of the developer's Teams, which a request may name as its
-    /// project, when the surface attributes usage to projects.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub projects: Vec<String>,
+    /// The developer's Teams, which a request may name as its project, when
+    /// the surface attributes usage to projects; empty when they are in none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub projects: Option<Vec<PersonalKeyProject>>,
+    /// Whether the surface refuses a request that names no project.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub project_required: bool,
+}
+
+/// A Team a request may name as its project. A request names it by `id`,
+/// which is unique and survives a rename.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PersonalKeyProject {
+    pub id: String,
+    pub name: String,
+}
+
+impl From<Team> for PersonalKeyProject {
+    fn from(team: Team) -> Self {
+        Self { id: team.id, name: team.name }
+    }
 }
 
 impl std::fmt::Debug for IssuedPersonalKey {
@@ -204,6 +222,7 @@ impl std::fmt::Debug for IssuedPersonalKey {
             .field("identity", &self.identity)
             .field("expires_at", &self.expires_at)
             .field("projects", &self.projects)
+            .field("project_required", &self.project_required)
             .finish()
     }
 }
@@ -229,7 +248,7 @@ impl IntoResponse for Refusal {
                 StatusCode::NOT_FOUND,
                 "invalid_request_error",
                 "not_found",
-                "This surface does not issue personal keys",
+                "This IDE Surface does not issue personal keys",
             ),
             Refusal::SignInFailed => (
                 StatusCode::UNAUTHORIZED,
@@ -242,7 +261,7 @@ impl IntoResponse for Refusal {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "api_error",
                 "personal_keys_unavailable",
-                "Personal keys are unavailable",
+                "Personal keys are unavailable; try again later, and ask your Agent Stream administrator if it persists",
             ),
         };
         (
@@ -262,8 +281,11 @@ fn issuing_config(pipe: &PipeConfig) -> Option<&PersonalKeysConfig> {
     }
 }
 
-fn attributes_projects(pipe: &PipeConfig) -> bool {
-    matches!(&pipe.pipe_type, PipeType::IDECatalog { config } if config.project_attribution().is_some())
+fn project_attribution(pipe: &PipeConfig) -> Option<&ProjectAttributionConfig> {
+    match &pipe.pipe_type {
+        PipeType::IDECatalog { config } => config.project_attribution(),
+        _ => None,
+    }
 }
 
 /// Answer `POST {route}/v1/personal-key` on `pipe`: verify the sign-in token
@@ -338,7 +360,9 @@ async fn issue_for(
             claim = %config.identity_claim,
             "Personal key sign-in names no developer"
         );
-        return Err(Refusal::SignInRefused("The sign-in does not name you in the claim this surface reads"));
+        return Err(Refusal::SignInRefused(
+            "The sign-in does not identify you in the claim this IDE Surface reads; ask your Agent Stream administrator",
+        ));
     };
 
     let member = members
@@ -349,7 +373,9 @@ async fn issue_for(
         .is_some_and(|member| !member.status.is_enabled())
     {
         warn!(target: "security_audit", event = "personal_key_refused", pipe_id = %pipe.id, identity = %identity, "Personal key refused to a disabled member");
-        return Err(Refusal::SignInRefused("Your access to this surface is disabled"));
+        return Err(Refusal::SignInRefused(
+            "Your access to this IDE Surface is disabled; ask your Agent Stream administrator",
+        ));
     }
 
     let room_for_one = async {
@@ -374,14 +400,18 @@ async fn issue_for(
         "Personal key issued"
     );
 
-    let projects = match (member, crate::teams::store::global_team_store()) {
-        (Some(member), Some(teams)) if attributes_projects(&pipe) => teams
-            .teams_for_member(&member.id)
-            .await
-            .into_iter()
-            .map(|team| team.name)
-            .collect(),
-        _ => Vec::new(),
+    let attribution = project_attribution(&pipe);
+    let projects = match attribution {
+        None => None,
+        Some(_) => Some(match (member, crate::teams::store::global_team_store()) {
+            (Some(member), Some(teams)) => teams
+                .teams_for_member(&member.id)
+                .await
+                .into_iter()
+                .map(PersonalKeyProject::from)
+                .collect(),
+            _ => Vec::new(),
+        }),
     };
     Ok(IssuedPersonalKey {
         key: created.secret,
@@ -390,6 +420,7 @@ async fn issue_for(
         identity,
         expires_at: created.expires_at,
         projects,
+        project_required: attribution.is_some_and(|attribution| attribution.required),
     })
 }
 
@@ -917,6 +948,11 @@ mod tests {
         assert_eq!(body["identity"], "dana@example.com");
         assert_eq!(body["header"], "X-Agent-Stream-Key");
         assert!(body.get("projects").is_none(), "no projects without project attribution");
+        assert!(
+            body.get("project_required")
+                .is_none(),
+            "no project is required without project attribution"
+        );
         let key = body["key"].as_str().unwrap();
         let meta = store
             .validate("claude-code", key)
@@ -1017,6 +1053,41 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_developer_in_no_team_is_told_the_surface_requires_a_project() {
+        let (_strategies, middleware, strategy_id) = sign_in_middleware().await;
+        let (_keys, store) = key_store().await;
+        let (_members, members) = member_store().await;
+        let mut surface = surface_issuing_keys(&strategy_id);
+        if let PipeType::IDECatalog { config } = &mut surface.pipe_type {
+            config.project_attribution = Some(ProjectAttributionConfig { enabled: true, required: true });
+        }
+        let response = serve(
+            Some(surface),
+            Some(&middleware),
+            Some(store),
+            Some(members),
+            &signed_in(sign_in_claims(Some("dana@example.com"))),
+        )
+        .await;
+        let (status, body) = body_of(response).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["projects"], serde_json::json!([]), "a developer with no Member is in no Team");
+        assert_eq!(body["project_required"], true);
+    }
+
+    #[test]
+    fn a_project_carries_its_team_id_and_name() {
+        let team: Team = serde_json::from_value(
+            serde_json::json!({ "id": "7d0c5a52-3f1e-4c55-9a43-4a3f8b0e2c11", "name": "Payments" }),
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(PersonalKeyProject::from(team)).unwrap(),
+            serde_json::json!({ "id": "7d0c5a52-3f1e-4c55-9a43-4a3f8b0e2c11", "name": "Payments" })
+        );
+    }
+
     #[test]
     fn an_issued_key_never_shows_in_debug_output() {
         let issued = IssuedPersonalKey {
@@ -1025,7 +1096,8 @@ mod tests {
             header: "X-Agent-Stream-Key".to_string(),
             identity: "dana@example.com".to_string(),
             expires_at: None,
-            projects: Vec::new(),
+            projects: None,
+            project_required: false,
         };
         let shown = format!("{issued:?}");
         assert!(!shown.contains("secret-value"), "{shown}");
