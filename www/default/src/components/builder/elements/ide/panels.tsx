@@ -256,6 +256,13 @@ const IdePersonalKeysSection: React.FC<Pick<ConfigPanelProps, 'config' | 'update
               onChange={e => updateField('personal_keys_identity_claim', e.target.value)}
               placeholder="email"
             />
+            <small
+              className="form-text text-muted"
+              data-testid="ide-source-personal-keys-claim-hint"
+            >
+              With email, the sign-in must mark the address as verified (email_verified). Entra ID
+              tokens do not, so use oid there and identify each Member by it.
+            </small>
           </div>
           <div className="mb-0">
             <label className="form-label small mb-1" htmlFor="ide-source-personal-keys-lifetime">

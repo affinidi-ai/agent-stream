@@ -543,7 +543,7 @@ a client that follows it sends its sign-in token in `Authorization`.
       "personal_keys": {
         "enabled": true,
         "sign_in": { "jwt_verification_strategy_id": "entra", "audiences": ["api://agent-stream"] },
-        "identity_claim": "email",
+        "identity_claim": "oid",
         "lifetime_days": 30
       }
     }
@@ -554,7 +554,7 @@ a client that follows it sends its sign-in token in `Authorization`.
 | Field | Default | Notes |
 | --- | --- | --- |
 | `sign_in` | required | The check the sign-in token must pass: a JWT verification strategy and the accepted audiences, as for `jwt_bearer` source auth ([SOURCE_AUTH.md](SOURCE_AUTH.md)). |
-| `identity_claim` | `email` | The token claim that names the developer and that their Member is identified by. Pick one the identity provider verifies and the user cannot change, such as Entra's `oid`; Entra access tokens carry `email` only as an optional claim. With `email`, a token whose `email_verified` is present and not `true` is refused. A value shaped like a managed API key id (`askey_…`, `atgk_…`) is refused. |
+| `identity_claim` | `email` | The token claim that names the developer and that their Member is identified by. Pick one the identity provider verifies and the user cannot change, such as Entra's `oid`; Entra ID tokens carry `email` only as an optional claim and never mark it verified. With `email`, the token must also carry `email_verified` as `true`; a token that leaves it out, or sets it to anything else, is refused. A value shaped like a managed API key id (`askey_…`, `atgk_…`) is refused. |
 | `lifetime_days` | `30` | Days a key stays valid, 1 to 90. |
 
 Saving refuses personal keys without `client_auth`, which tells clients how to sign in, and
@@ -602,11 +602,12 @@ Authorization: Bearer {sign-in token}
   verification strategy.
 - Refusals: 404 `not_found` (the Surface issues no personal keys), 401 `sign_in_failed` (no
   sign-in token, or one that does not verify), 403 `sign_in_refused` (the token names no one
-  in `identity_claim`, names them with an unverified email, or the developer's Member is
-  disabled), 503 `personal_keys_unavailable` (the Surface cannot take keys, its personal key
-  settings are not valid, the sign-in cannot be checked because its JWT verification
-  strategy is missing or its key set cannot be fetched, the API key store is unavailable, or
-  the appliance's API key limit is reached; the reason is logged).
+  in `identity_claim`, names them by an email it does not mark as verified, or the
+  developer's Member is disabled), 503 `personal_keys_unavailable` (the Surface cannot take
+  keys, its personal key settings are not valid, the sign-in cannot be checked because its
+  JWT verification strategy is missing or its key set cannot be fetched, the API key store or
+  the Member store is unavailable, or the appliance's API key limit is reached; the reason is
+  logged).
 - Each key issued, and each refused sign-in, is logged to the `security_audit` target
   (`personal_key_issued`, with how many of the developer's own keys it superseded, and
   `personal_key_refused`); the key itself is never logged. A sign-in that cannot be checked
