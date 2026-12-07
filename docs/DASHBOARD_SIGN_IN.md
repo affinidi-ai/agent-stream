@@ -171,7 +171,9 @@ The flow:
   `client_secret_basic` or `client_secret_post`, and verifies the ID token:
   - its signature, against the provider's published keys (JWKS), with an algorithm listed in
     `id_token_signing_algs`. A key id the cached keys lack makes one fresh fetch, so key
-    rotation works.
+    rotation works. The keys are cached as [JWT bearer](SOURCE_AUTH.md#jwt-bearer) keys are,
+    so neither sign-ins nor back-channel logouts can make a key server that is failing be
+    asked more than once every 10 seconds.
   - `iss` equals the configured issuer, and `aud` includes `client_id`. A token for several
     audiences needs `azp` equal to `client_id`.
   - `exp` has not passed and `iat` is not more than 60 seconds ahead (60 seconds of leeway each).
