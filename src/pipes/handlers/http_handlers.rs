@@ -6442,6 +6442,26 @@ pub async fn handle_pipe_health(
     // Extract full request path
     let path = uri.path();
 
+    if path
+        .trim_end_matches('/')
+        .ends_with(crate::pipes::catalog::PERSONAL_KEY_PATH)
+        && let Some(route) = match_pipe_route(&state, path).await
+        && crate::pipes::personal_keys::is_personal_key_path(&route.tail)
+    {
+        return crate::pipes::personal_keys::describe(
+            state
+                .pipe_store
+                .get(&route.pipe_id)
+                .await,
+            state
+                .source_auth_middleware
+                .as_deref(),
+            crate::members::store::global_member_store(),
+            &headers,
+        )
+        .await;
+    }
+
     // ── Guarded API GET-proxy (batch/file polling & retrieval) ──
     // Batch and Files endpoints are polled/retrieved with GET, which must reach
     // the provider rather than serve the dashboard SPA. This runs BEFORE the SPA

@@ -989,6 +989,77 @@ async fn caller_is_told_no_personal_keys(world: &mut SurfaceWorld) {
     assert_no_personal_key(world, 404, "not_found");
 }
 
+async fn check_personal_key(
+    world: &mut SurfaceWorld,
+    surface_name: &str,
+    header: &str,
+    key: &str,
+) {
+    let route = route_for_surface(world, surface_name);
+    let path = format!("{}/v1/personal-key", route.trim_end_matches('/'));
+    let response = world
+        .admin_client()
+        .get_caller_json_with_header(&path, header, key)
+        .await;
+    world.caller_response = Some(response);
+}
+
+#[when(expr = "the developer checks their personal key with IDE Surface {string}")]
+async fn developer_checks_personal_key(
+    world: &mut SurfaceWorld,
+    surface_name: String,
+) {
+    let (header, key) = world
+        .personal_key
+        .clone()
+        .expect("the developer should hold a personal key");
+    check_personal_key(world, &surface_name, &header, &key).await;
+}
+
+#[when(expr = "the caller checks a personal key that IDE Surface {string} did not issue")]
+async fn caller_checks_unknown_personal_key(
+    world: &mut SurfaceWorld,
+    surface_name: String,
+) {
+    check_personal_key(world, &surface_name, PERSONAL_KEY_HEADER, "assec_not-issued-by-this-surface").await;
+}
+
+#[then(expr = "the personal key is confirmed for {string} and can name project {string}")]
+async fn personal_key_is_confirmed(
+    world: &mut SurfaceWorld,
+    email: String,
+    project: String,
+) {
+    let response = world
+        .caller_response
+        .as_ref()
+        .expect("caller response should be recorded");
+    assert_eq!(response.status, 200, "expected the key to be confirmed, got {}: {}", response.status, response.text);
+    assert_eq!(response.body["identity"], email.as_str(), "unexpected identity: {}", response.text);
+    assert!(
+        response
+            .body
+            .get("key")
+            .is_none(),
+        "the check never returns a key: {}",
+        response.text
+    );
+    assert!(
+        response.body["projects"]
+            .as_array()
+            .is_some_and(|projects| projects
+                .iter()
+                .any(|choice| choice["name"] == project.as_str())),
+        "expected project {project:?} among the developer's projects: {}",
+        response.text
+    );
+}
+
+#[then(expr = "the caller is told the personal key is not accepted")]
+async fn caller_is_told_key_not_accepted(world: &mut SurfaceWorld) {
+    assert_no_personal_key(world, 401, "key_not_accepted");
+}
+
 #[when(
     expr = "the developer invokes model {string} through IDE Surface {string} with their personal key for project {string}"
 )]

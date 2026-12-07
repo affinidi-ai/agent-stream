@@ -20,8 +20,8 @@ use tracing::{error, info, warn};
 
 use crate::api_keys::traits::ApiKeyStore;
 use crate::api_keys::{ApiKeyCreated, ApiKeyError, ApiKeyMeta, ApiKeyResult, ApiKeyStatus};
-use crate::members::FileSystemMemberStore;
 use crate::members::types::normalize_identifier;
+use crate::members::{FileSystemMemberStore, Member};
 use crate::pipes::catalog::{PERSONAL_KEY_PATH, PersonalKeysConfig, ProjectAttributionConfig};
 use crate::pipes::{PipeConfig, PipeType};
 use crate::source_auth::errors::SourceAuthError;
@@ -29,7 +29,7 @@ use crate::source_auth::models::SourceAuthConfig;
 use crate::source_auth::{AuthenticatedIdentity, SourceAuthMiddleware};
 use crate::teams::types::Team;
 
-/// Whether a surface-relative POST path asks for a personal key.
+/// Whether a surface-relative path is the personal key endpoint.
 pub fn is_personal_key_path(path_suffix: &str) -> bool {
     path_suffix.trim_end_matches('/') == PERSONAL_KEY_PATH
 }
@@ -82,11 +82,13 @@ pub fn signed_in_identity(
         .get(claim)
         .and_then(|value| value.as_str())
         .map(normalize_identifier)
-        .filter(|identity| {
-            !identity.is_empty()
-                && !identity.starts_with(crate::api_keys::KEY_ID_PREFIX)
-                && !identity.starts_with(crate::api_keys::LEGACY_KEY_ID_PREFIX)
-        })
+        .filter(|identity| !identity.is_empty() && !is_key_id(identity))
+}
+
+/// Whether `identity` has the shape of a managed API key id, which an
+/// operator's key authenticates as and a personal key never does.
+fn is_key_id(identity: &str) -> bool {
+    identity.starts_with(crate::api_keys::KEY_ID_PREFIX) || identity.starts_with(crate::api_keys::LEGACY_KEY_ID_PREFIX)
 }
 
 fn still_valid(
@@ -227,7 +229,21 @@ impl std::fmt::Debug for IssuedPersonalKey {
     }
 }
 
-/// Why a personal key was not issued.
+/// What a developer's personal key may do now, read afresh on each request:
+/// the answer to `GET {route}/v1/personal-key`. It never carries the key.
+#[derive(Debug, Serialize)]
+pub struct PersonalKeyStatus {
+    /// The identity the key authenticates as.
+    pub identity: String,
+    /// As [`IssuedPersonalKey::projects`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub projects: Option<Vec<PersonalKeyProject>>,
+    /// As [`IssuedPersonalKey::project_required`].
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub project_required: bool,
+}
+
+/// Why a personal key was not issued or described.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     /// The surface issues no personal keys.
@@ -239,6 +255,9 @@ pub enum Refusal {
     SignInRefused(&'static str),
     /// The surface cannot issue keys now.
     Unavailable,
+    /// The presented key is missing, unknown, revoked, expired, or not a
+    /// personal key.
+    KeyNotAccepted,
 }
 
 impl IntoResponse for Refusal {
@@ -262,6 +281,12 @@ impl IntoResponse for Refusal {
                 "api_error",
                 "personal_keys_unavailable",
                 "Personal keys are unavailable; try again later, and ask your Agent Stream administrator if it persists",
+            ),
+            Refusal::KeyNotAccepted => (
+                StatusCode::UNAUTHORIZED,
+                "authentication_error",
+                "key_not_accepted",
+                "This personal key is not accepted; sign in again for a new one",
             ),
         };
         (
@@ -288,6 +313,109 @@ fn project_attribution(pipe: &PipeConfig) -> Option<&ProjectAttributionConfig> {
     }
 }
 
+/// The developer's Teams a request may name as its project, and whether one
+/// must be named, when `pipe` attributes usage to projects.
+async fn project_choices(
+    pipe: &PipeConfig,
+    member: Option<&Member>,
+) -> (Option<Vec<PersonalKeyProject>>, bool) {
+    let Some(attribution) = project_attribution(pipe) else {
+        return (None, false);
+    };
+    let projects = match (member, crate::teams::store::global_team_store()) {
+        (Some(member), Some(teams)) => teams
+            .teams_for_member(&member.id)
+            .await
+            .into_iter()
+            .map(PersonalKeyProject::from)
+            .collect(),
+        _ => Vec::new(),
+    };
+    (Some(projects), attribution.required)
+}
+
+/// The developer's Member, refusing one that is disabled.
+async fn enabled_member(
+    pipe: &PipeConfig,
+    members: &FileSystemMemberStore,
+    identity: &str,
+) -> Result<Option<Member>, Refusal> {
+    let member = members
+        .find_for_gate(identity)
+        .await;
+    if member
+        .as_ref()
+        .is_some_and(|member| !member.status.is_enabled())
+    {
+        warn!(target: "security_audit", event = "personal_key_refused", pipe_id = %pipe.id, identity = %identity, "Personal key refused to a disabled member");
+        return Err(Refusal::SignInRefused(
+            "Your access to this IDE Surface is disabled; ask your Agent Stream administrator",
+        ));
+    }
+    Ok(member)
+}
+
+fn no_store(body: impl Serialize) -> Response {
+    let mut response = (StatusCode::OK, Json(body)).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+/// Answer `GET {route}/v1/personal-key` on `pipe`: check the personal key the
+/// request carries in the IDE Surface's key header and say whom it names and
+/// which projects they may name now, so a client holding a cached key learns
+/// both without issuing another.
+pub async fn describe(
+    pipe: Option<PipeConfig>,
+    middleware: Option<&SourceAuthMiddleware>,
+    members: Option<Arc<FileSystemMemberStore>>,
+    headers: &HeaderMap,
+) -> Response {
+    match status_for(pipe, middleware, members, headers).await {
+        Ok(status) => no_store(status),
+        Err(refusal) => refusal.into_response(),
+    }
+}
+
+async fn status_for(
+    pipe: Option<PipeConfig>,
+    middleware: Option<&SourceAuthMiddleware>,
+    members: Option<Arc<FileSystemMemberStore>>,
+    headers: &HeaderMap,
+) -> Result<PersonalKeyStatus, Refusal> {
+    let pipe = pipe.ok_or(Refusal::NotOffered)?;
+    issuing_config(&pipe).ok_or(Refusal::NotOffered)?;
+    key_front_door(&pipe).map_err(|reason| {
+        error!(pipe_id = %pipe.id, reason, "IDE Surface turns personal keys on but cannot take them");
+        Refusal::Unavailable
+    })?;
+    let (Some(middleware), Some(members), Some(source_auth)) = (middleware, members, pipe.source_auth.as_ref()) else {
+        error!(pipe_id = %pipe.id, "Personal key check requested but caller authentication or the Member store is unavailable");
+        return Err(Refusal::Unavailable);
+    };
+    let identity = match middleware
+        .authenticate(source_auth, headers, &pipe.name, pipe.tenant_id.as_deref(), None)
+        .await
+    {
+        Ok(AuthenticatedIdentity::ApiKey { key_name }) if !is_key_id(&key_name) => key_name,
+        Ok(_) => return Err(Refusal::KeyNotAccepted),
+        Err(e @ (SourceAuthError::Internal { .. } | SourceAuthError::ConfigNotFound { .. })) => {
+            error!(pipe_id = %pipe.id, error = %e, "Personal key could not be checked");
+            return Err(Refusal::Unavailable);
+        }
+        Err(_) => return Err(Refusal::KeyNotAccepted),
+    };
+    let member = enabled_member(&pipe, &members, &identity).await?;
+    let (projects, project_required) = project_choices(&pipe, member.as_ref()).await;
+    Ok(PersonalKeyStatus {
+        identity,
+        projects,
+        project_required,
+    })
+}
+
 /// Answer `POST {route}/v1/personal-key` on `pipe`: verify the sign-in token
 /// the request carries and issue its developer a personal key.
 pub async fn serve(
@@ -298,13 +426,7 @@ pub async fn serve(
     headers: &HeaderMap,
 ) -> Response {
     match issue_for(pipe, middleware, store, members, headers).await {
-        Ok(issued) => {
-            let mut response = (StatusCode::OK, Json(issued)).into_response();
-            response
-                .headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            response
-        }
+        Ok(issued) => no_store(issued),
         Err(refusal) => refusal.into_response(),
     }
 }
@@ -365,18 +487,7 @@ async fn issue_for(
         ));
     };
 
-    let member = members
-        .find_for_gate(&identity)
-        .await;
-    if member
-        .as_ref()
-        .is_some_and(|member| !member.status.is_enabled())
-    {
-        warn!(target: "security_audit", event = "personal_key_refused", pipe_id = %pipe.id, identity = %identity, "Personal key refused to a disabled member");
-        return Err(Refusal::SignInRefused(
-            "Your access to this IDE Surface is disabled; ask your Agent Stream administrator",
-        ));
-    }
+    let member = enabled_member(&pipe, &members, &identity).await?;
 
     let room_for_one = async {
         crate::config::enforce_add("secrets.apikeys")
@@ -400,19 +511,7 @@ async fn issue_for(
         "Personal key issued"
     );
 
-    let attribution = project_attribution(&pipe);
-    let projects = match attribution {
-        None => None,
-        Some(_) => Some(match (member, crate::teams::store::global_team_store()) {
-            (Some(member), Some(teams)) => teams
-                .teams_for_member(&member.id)
-                .await
-                .into_iter()
-                .map(PersonalKeyProject::from)
-                .collect(),
-            _ => Vec::new(),
-        }),
-    };
+    let (projects, project_required) = project_choices(&pipe, member.as_ref()).await;
     Ok(IssuedPersonalKey {
         key: created.secret,
         key_id: created.key_id,
@@ -420,7 +519,7 @@ async fn issue_for(
         identity,
         expires_at: created.expires_at,
         projects,
-        project_required: attribution.is_some_and(|attribution| attribution.required),
+        project_required,
     })
 }
 
@@ -996,6 +1095,132 @@ mod tests {
         );
     }
 
+    async fn key_middleware(store: Arc<FsApiKeyStore>) -> (tempfile::TempDir, SourceAuthMiddleware) {
+        use crate::jwt_bearer::{FileSystemJwtVerificationStrategyStore, JwksClient};
+
+        let dir = tempfile::tempdir().unwrap();
+        let strategies = FileSystemJwtVerificationStrategyStore::new(dir.path().join("strategies"))
+            .await
+            .unwrap();
+        let middleware = SourceAuthMiddleware::new(
+            Arc::new(strategies),
+            Arc::new(JwksClient::new(reqwest::Client::new())),
+            None,
+            Arc::new(dashmap::DashMap::new()),
+            Some(store),
+            None,
+        );
+        (dir, middleware)
+    }
+
+    fn presenting(key: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert("X-Agent-Stream-Key", HeaderValue::from_str(key).unwrap());
+        headers
+    }
+
+    fn requiring_a_project(mut surface: PipeConfig) -> PipeConfig {
+        if let PipeType::IDECatalog { config } = &mut surface.pipe_type {
+            config.project_attribution = Some(ProjectAttributionConfig { enabled: true, required: true });
+        }
+        surface
+    }
+
+    #[tokio::test]
+    async fn a_personal_key_is_described_with_its_current_projects() {
+        let (_keys, store) = key_store().await;
+        let (_auth, middleware) = key_middleware(store.clone()).await;
+        let (_members, members) = member_store().await;
+        let (created, _) = issue(store.as_ref(), "claude-code", "dana@example.com", 30, Utc::now(), no_limit())
+            .await
+            .unwrap();
+
+        let response = describe(
+            Some(surface_issuing_keys("any-strategy")),
+            Some(&middleware),
+            Some(members.clone()),
+            &presenting(&created.secret),
+        )
+        .await;
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .unwrap(),
+            "no-store"
+        );
+        let (status, body) = body_of(response).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, serde_json::json!({ "identity": "dana@example.com" }), "no key and no projects");
+
+        let (status, body) = body_of(
+            describe(
+                Some(requiring_a_project(surface_issuing_keys("any-strategy"))),
+                Some(&middleware),
+                Some(members),
+                &presenting(&created.secret),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body,
+            serde_json::json!({ "identity": "dana@example.com", "projects": [], "project_required": true })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_key_that_is_not_a_live_personal_key_is_not_accepted() {
+        let (_keys, store) = key_store().await;
+        let (_auth, middleware) = key_middleware(store.clone()).await;
+        let (_members, members) = member_store().await;
+        let (revoked, _) = issue(store.as_ref(), "claude-code", "dana@example.com", 30, Utc::now(), no_limit())
+            .await
+            .unwrap();
+        store
+            .revoke("claude-code", &revoked.key_id, "operator")
+            .await
+            .unwrap();
+        let operator_key = store
+            .create("claude-code", "ci-runner", None, "operator")
+            .await
+            .unwrap();
+
+        for (case, headers) in [
+            ("revoked", presenting(&revoked.secret)),
+            ("operator key", presenting(&operator_key.secret)),
+            ("unknown", presenting("assec_not-a-key")),
+            ("missing", HeaderMap::new()),
+        ] {
+            let (status, body) = body_of(
+                describe(
+                    Some(surface_issuing_keys("any-strategy")),
+                    Some(&middleware),
+                    Some(members.clone()),
+                    &headers,
+                )
+                .await,
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{case}");
+            assert_eq!(body["error"]["code"], "key_not_accepted", "{case}");
+        }
+
+        let (status, body) = body_of(
+            describe(
+                Some(ide_pipe(managed_keys("claude-code", in_header("X-Agent-Stream-Key")))),
+                Some(&middleware),
+                Some(members),
+                &presenting(&revoked.secret),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "a surface that issues no personal keys describes none");
+        assert_eq!(body["error"]["code"], "not_found");
+    }
+
     #[tokio::test]
     async fn a_developer_whose_member_is_disabled_gets_no_key() {
         use crate::entity_status::EntityStatus;
@@ -1035,7 +1260,7 @@ mod tests {
                 Some(surface_issuing_keys(&strategy_id)),
                 Some(&middleware),
                 Some(store.clone()),
-                Some(members),
+                Some(members.clone()),
                 &signed_in(sign_in_claims(Some("dana@example.com"))),
             )
             .await,
@@ -1051,6 +1276,23 @@ mod tests {
                 .is_empty(),
             "no key was issued"
         );
+
+        let (held, _) = issue(store.as_ref(), "claude-code", "dana@example.com", 30, now, no_limit())
+            .await
+            .unwrap();
+        let (_auth, key_middleware) = key_middleware(store.clone()).await;
+        let (status, body) = body_of(
+            describe(
+                Some(surface_issuing_keys(&strategy_id)),
+                Some(&key_middleware),
+                Some(members),
+                &presenting(&held.secret),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "a key issued before the Member was disabled is refused");
+        assert_eq!(body["error"]["code"], "sign_in_refused");
     }
 
     #[tokio::test]
@@ -1058,12 +1300,8 @@ mod tests {
         let (_strategies, middleware, strategy_id) = sign_in_middleware().await;
         let (_keys, store) = key_store().await;
         let (_members, members) = member_store().await;
-        let mut surface = surface_issuing_keys(&strategy_id);
-        if let PipeType::IDECatalog { config } = &mut surface.pipe_type {
-            config.project_attribution = Some(ProjectAttributionConfig { enabled: true, required: true });
-        }
         let response = serve(
-            Some(surface),
+            Some(requiring_a_project(surface_issuing_keys(&strategy_id))),
             Some(&middleware),
             Some(store),
             Some(members),

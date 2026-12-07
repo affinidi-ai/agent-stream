@@ -66,3 +66,30 @@ Feature: IDE Surface personal keys
     And the operator has stopped IDE Surface "developer-tools" issuing personal keys
     When "dana@example.com" signs in to IDE Surface "developer-tools" for a personal key
     Then the caller is told the IDE Surface issues no personal keys
+
+  Scenario: A developer's personal key shows the projects they can name now
+    Given provider "bravo" can return chat completions
+    And the operator can use the Admin API
+    And the operator has published LLM Surface "alpha-chat" for route "/ide-alpha-chat" targeting provider "bravo"
+    And LLM Surface "alpha-chat" counts usage against the member each caller's key names
+    And member "dana" is identified by their sign-in "dana@example.com"
+    And team "payments" contains member "dana" without a usage cap
+    And the operator has published IDE Surface "developer-tools" for route "/ide-chat"
+    And IDE Surface "developer-tools" publishes LLM Surface "alpha-chat" as model "alpha"
+    And IDE Surface "developer-tools" attributes usage to the project each request names
+    And IDE Surface "developer-tools" issues personal keys to developers who sign in
+    And "dana@example.com" has signed in to IDE Surface "developer-tools" for a personal key
+    And team "search" contains member "dana" without a usage cap
+    When the developer checks their personal key with IDE Surface "developer-tools"
+    Then the personal key is confirmed for "dana@example.com" and can name project "search"
+
+  Scenario: A key the IDE Surface did not issue is not confirmed
+    Given provider "bravo" can return chat completions
+    And the operator can use the Admin API
+    And the operator has published LLM Surface "alpha-chat" for route "/ide-alpha-chat" targeting provider "bravo"
+    And the operator has published IDE Surface "developer-tools" for route "/ide-chat"
+    And IDE Surface "developer-tools" publishes LLM Surface "alpha-chat" as model "alpha"
+    And IDE Surface "developer-tools" issues personal keys to developers who sign in
+    When the caller checks a personal key that IDE Surface "developer-tools" did not issue
+    Then the caller is told the personal key is not accepted
+    And provider "bravo" received no chat completion requests

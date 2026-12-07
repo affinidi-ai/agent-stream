@@ -221,7 +221,10 @@ handler authenticates and runs policy on every path, so a chat body sent to
 `POST {route}/v1/personal-key`, answered before source authentication: an IDE Surface with
 personal keys on verifies the caller's sign-in token against its `personal_keys.sign_in`
 instead and issues a key ([`IDE_SURFACES.md`](IDE_SURFACES.md#issuing-a-key)), and any other
-Surface answers it 404 `not_found`. Three `GET` reads on the surface
+Surface answers it 404 `not_found`. `GET {route}/v1/personal-key` is answered the same way,
+before the Surface's policy and rate limit: it authenticates only the personal key in the
+IDE Surface's key header, against the Surface's own managed keys, and answers 401 for any
+other credential ([`IDE_SURFACES.md`](IDE_SURFACES.md#checking-a-key)). Three `GET` reads on the surface
 router are served without authentication
 ([`src/pipes/handlers/http_handlers.rs`](../src/pipes/handlers/http_handlers.rs),
 `handle_pipe_health`):
