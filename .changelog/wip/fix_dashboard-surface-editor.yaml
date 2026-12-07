@@ -1,0 +1,58 @@
+branch: fix/dashboard-surface-editor
+changes:
+  added: []
+  changed: []
+  fixed:
+    - timestamp: '2026-12-02T05:30:00.000Z'
+      title: Show a Surface's own id as the Agent ID for managed API keys
+      description: >-
+        The Caller Context panel's read-only Agent ID field always said the id would be
+        assigned on save, even on a saved LLM or IDE Surface, because it read a route
+        parameter the editor routes do not define. It now shows the Surface's id once the
+        Surface is saved.
+    - timestamp: '2026-12-02T05:31:00.000Z'
+      title: Name the IDE Surface in its new-Surface starter picker
+      description: >-
+        Creating an IDE Surface showed a starter picker headed "Create new LLM Surface".
+        The picker is shared by both editors and now names the kind of Surface being
+        created in its heading, dialog label and introduction.
+    - timestamp: '2026-12-02T05:32:00.000Z'
+      title: Name the LLM node and Access Point in the LLM starter templates
+      description: >-
+        The Anthropic Claude, OpenAI Chat, Blank LLM Surface and Multi-Provider starter
+        templates told users to open an Upstream node and set a route on a Caller node,
+        names the builder no longer uses. Their details and hints now point to the LLM node
+        and the Access Point. The IDE Catalogue's information text also no longer repeats
+        the word "model".
+  removed: []
+  security:
+    - timestamp: '2026-12-02T05:29:00.000Z'
+      title: Save managed API key caller auth on a new LLM Surface's first save
+      description: >-
+        Affects 1.0.2 and earlier, fixed in the next release. A new LLM Surface whose
+        Caller Context was set to API Key (provider) was created with no caller
+        authentication, so its Access Point served any caller until the Surface was saved a
+        second time, because the dashboard mapped the managed keys before the new Surface had
+        an id. The editor now fixes the new Surface's id first, so the first save already
+        requires one of the Surface's managed API keys. IDE Surfaces were not affected. Any
+        LLM Surface created this way and not saved since should be opened and saved, or its
+        source_auth checked in the Config view.
+    - timestamp: '2026-12-04T10:20:00.000Z'
+      title: Require a Surface's caller authentication on every Variant
+      description: >-
+        Affects 1.0.2 and earlier, fixed in the next release. A Variant saved as a complete
+        snapshot without source_auth, which is how the dashboard saved every Variant,
+        dropped the Surface's caller authentication, so a request to that Variant's $alias,
+        or to the plain route when it was the default, was served without a credential. A
+        Variant with no source_auth now uses the Surface's own, so existing Surfaces are
+        protected on upgrade with no further step, and the dashboard also writes the
+        Surface's source_auth into each Variant it saves.
+  breaking:
+    - timestamp: '2026-12-04T10:21:00.000Z'
+      title: Stop complete Variants from clearing a Surface's source_auth
+      description: >-
+        PipeVariantOverrides.source_auth left unset on a Variant with complete set to true
+        no longer clears the Surface's source_auth; the Variant uses the Surface's instead.
+        Callers of such a Variant's $alias, or of the plain route when it is the default,
+        must now send the Surface's credential. To give a Variant different caller
+        authentication, set its own source_auth.

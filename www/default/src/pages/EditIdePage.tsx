@@ -653,6 +653,7 @@ const EditIdePage: React.FC = () => {
         onApply={handleApplyStarter}
         onCancel={() => navigate('/ide')}
         onStartBlank={handleStartBlank}
+        surfaceKind="ide"
       />
     );
   }
