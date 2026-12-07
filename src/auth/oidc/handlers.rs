@@ -28,6 +28,7 @@ use crate::auth::session_finalizer::{AuthenticatedPrincipal, SessionFinalizer, S
 use crate::auth::sign_in_pages::{login_success_page, sign_in_error_page};
 use crate::auth::storage::{OidcIdentity, PasskeyStorage, UserData};
 use crate::delegation_vault::oauth::{generate_pkce_challenge, generate_pkce_verifier, random_url_token};
+use crate::http_client::ReadLimitError;
 use crate::jwt_bearer::JwksClient;
 
 /// The largest token endpoint response accepted.
@@ -495,6 +496,17 @@ fn failed_exchange(
     }
 }
 
+/// Sort a token response body that could not be read: one cut off in
+/// transit is the provider not being reached, one past the size limit a
+/// provider fault.
+fn unreadable_token_response(error: ReadLimitError) -> ExchangeFailure {
+    let detail = format!("token response could not be read: {error}");
+    match error {
+        ReadLimitError::Body(_) => ExchangeFailure::Unreachable(detail),
+        ReadLimitError::TooLarge { .. } => ExchangeFailure::Unusable(detail),
+    }
+}
+
 /// Exchange the authorization code at the token endpoint and return the ID
 /// token.
 async fn exchange_code(
@@ -533,9 +545,9 @@ async fn exchange_code(
         .await
         .map_err(|e| ExchangeFailure::Unreachable(format!("token request failed: {}", e.without_url())))?;
     let status = response.status();
-    let body = crate::http_client::read_capped(response, MAX_TOKEN_RESPONSE_BYTES)
+    let body = crate::http_client::read_limited(response, MAX_TOKEN_RESPONSE_BYTES)
         .await
-        .map_err(ExchangeFailure::Unusable)?;
+        .map_err(unreadable_token_response)?;
     let parsed: TokenResponse = serde_json::from_slice(&body).unwrap_or_default();
     if !status.is_success() {
         return Err(failed_exchange(status, parsed.error.as_deref()));
@@ -561,6 +573,20 @@ fn basic_credentials(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_token_response_cut_off_in_transit_is_unreachable_and_one_too_large_is_unusable() {
+        assert!(matches!(
+            unreadable_token_response(ReadLimitError::Body("connection reset".to_string())),
+            ExchangeFailure::Unreachable(_)
+        ));
+        assert!(matches!(
+            unreadable_token_response(ReadLimitError::TooLarge {
+                limit: MAX_TOKEN_RESPONSE_BYTES
+            }),
+            ExchangeFailure::Unusable(_)
+        ));
+    }
 
     #[test]
     fn basic_credentials_form_encode_each_part_first() {

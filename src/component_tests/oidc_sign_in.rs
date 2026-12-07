@@ -577,6 +577,25 @@ async fn a_token_endpoint_refusing_this_client_is_a_server_fault() {
 }
 
 #[tokio::test]
+async fn a_token_response_past_the_size_limit_is_a_server_fault() {
+    let flow = Flow::new().await;
+    let started = flow.start().await;
+    flow.provider
+        .answer_token_requests(StatusCode::OK, json!({ "id_token": "x".repeat(300 * 1024) }));
+
+    let response = flow.callback(&started).await;
+
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    flow.start().await;
+    assert_eq!(
+        flow.provider
+            .discovery_fetches(),
+        1,
+        "an oversized answer keeps the discovery document"
+    );
+}
+
+#[tokio::test]
 async fn a_callback_without_a_code_is_a_bad_request() {
     let flow = Flow::new().await;
     let started = flow.start().await;

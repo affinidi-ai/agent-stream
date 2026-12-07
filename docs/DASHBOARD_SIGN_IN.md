@@ -150,8 +150,8 @@ The provider:
 - Once a document has been fetched, a refresh that fails logs a warning and sign-in keeps
   using the cached document, trying again after a minute. One sign-in refreshes at a time;
   the others use the cached document meanwhile. A token endpoint that cannot be reached,
-  answers `404` or fails with a `5xx` has the document fetched again at the next sign-in; an
-  OAuth error such as `invalid_grant` does not.
+  answers `404`, fails with a `5xx` or cuts its answer off has the document fetched again at
+  the next sign-in; an OAuth error such as `invalid_grant` does not.
 - The document must name the configured `issuer` exactly, and every endpoint in it must be
   `https`. When it lists `code_challenge_methods_supported` that list must include `S256`,
   and when it lists `token_endpoint_auth_methods_supported` that list must include the
@@ -220,9 +220,9 @@ Outcomes:
   never from the caller.
 - A callback with an unknown or expired `state`, without this browser's binding cookie, or
   with neither a code nor an error answers `400`. An ID token that does not verify answers
-  `502`. A token endpoint or key set that cannot be reached, answers `404` or fails with a
-  `5xx` answers `503`; any other token endpoint error, such as `invalid_client`, answers
-  `500`. An account the settings refuse, a disabled user, or a sign-in the provider declined
+  `502`. A token endpoint or key set that cannot be reached, answers `404`, fails with a
+  `5xx`, or a token answer cut off in transit answers `503`; any other token endpoint error,
+  such as `invalid_client` or an answer over 256 KiB, answers `500`. An account the settings refuse, a disabled user, or a sign-in the provider declined
   answers `403`.
 - On success the callback sets the session cookie and returns the same page as SAML sign-in,
   also sent with `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
