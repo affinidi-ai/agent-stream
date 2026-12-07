@@ -3,8 +3,8 @@
   "id": "builtin-blank-llm-surface",
   "name": "Blank LLM Surface",
   "description": "An empty LLM Surface. Pick your provider, model and route on the canvas.",
-  "details": "Starts you on the canvas with nothing pre-filled. Configure the Upstream node with a provider/model and the Caller node with a route, then Save.",
-  "starter_hint": "We've started you with an empty LLM Surface. Click the Upstream node to choose a provider and model, set a route on the Caller node, then click Save.",
+  "details": "Starts you on the canvas with nothing pre-filled. Configure the LLM node with a provider and model and the Access Point with a route, then Save.",
+  "starter_hint": "We've started you with an empty LLM Surface. Click the LLM node to choose a provider and model, set a route on the Access Point, then click Save.",
   "icon": "bolt",
   "tags": [
     "llm",

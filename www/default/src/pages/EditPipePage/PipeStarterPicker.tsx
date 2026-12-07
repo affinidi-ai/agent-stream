@@ -11,7 +11,14 @@ export interface PipeStarterPickerProps {
   onApply: (tpl: PipeTemplate) => void;
   onCancel: () => void;
   onStartBlank: () => void;
+  /** Which kind of Surface is being created; names it in the picker's copy. */
+  surfaceKind?: 'llm' | 'ide';
 }
+
+const SURFACE_KIND_COPY = {
+  llm: { name: 'LLM Surface', purpose: 'your LLM interaction' },
+  ide: { name: 'IDE Surface', purpose: 'your IDE catalogue' },
+} as const;
 
 /**
  * Brand-new-pipe starter picker (mirrors the New Surface flow). Picking a
@@ -28,7 +35,9 @@ const PipeStarterPicker: React.FC<PipeStarterPickerProps> = ({
   onApply,
   onCancel,
   onStartBlank,
+  surfaceKind = 'llm',
 }) => {
+  const copy = SURFACE_KIND_COPY[surfaceKind];
   return (
     <div className="container-fluid surface-page-fill surface-page-fill--picker">
       <div className="surface-canvas-protocol-picker">
@@ -36,16 +45,16 @@ const PipeStarterPicker: React.FC<PipeStarterPickerProps> = ({
           className="card shadow channel-editor-card surface-picker-card"
           role="dialog"
           aria-modal="true"
-          aria-label="Pick a starter template for this LLM Surface"
+          aria-label={`Pick a starter template for this ${copy.name}`}
         >
           <div className="card-header py-3 d-flex align-items-center">
             <h6 className="m-0 font-weight-bold text-primary">
-              <i className="fas fa-layer-group me-2"></i> Create new LLM Surface
+              <i className="fas fa-layer-group me-2"></i> Create new {copy.name}
             </h6>
           </div>
           <div className="card-body-channel-editor surface-picker-card__body">
             <p className="text-muted small mb-3">
-              Select a Starter Template to begin designing your LLM interaction.
+              Select a Starter Template to begin designing {copy.purpose}.
             </p>
             {loading ? (
               <div className="text-muted small">
