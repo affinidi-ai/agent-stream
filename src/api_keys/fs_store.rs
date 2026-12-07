@@ -426,7 +426,7 @@ impl ApiKeyStore for FsApiKeyStore {
         secret: String,
         client_id: &str,
         labels: Option<HashMap<String, String>>,
-        actor: &str,
+        issuer: ApiKeyIssuer,
         expires_at: Option<DateTime<Utc>>,
     ) -> ApiKeyResult<ApiKeyCreated> {
         // Validate inputs
@@ -453,10 +453,7 @@ impl ApiKeyStore for FsApiKeyStore {
             revoked_at: None,
             last_used_at: None,
             labels: labels.unwrap_or_default(),
-            issuer: ApiKeyIssuer {
-                actor: actor.to_string(),
-                method: "api".to_string(),
-            },
+            issuer,
             rotated_from: None,
         };
 
@@ -466,7 +463,8 @@ impl ApiKeyStore for FsApiKeyStore {
             agent_id = %agent_id,
             key_id = %key_id,
             client_id = %client_id,
-            actor = %actor,
+            actor = %record.issuer.actor,
+            method = %record.issuer.method,
             "Created API key"
         );
 
@@ -552,6 +550,17 @@ impl ApiKeyStore for FsApiKeyStore {
 
         if old_record.status == ApiKeyStatus::Revoked {
             return Err(ApiKeyError::AlreadyRevoked { key_id: key_id.to_string() });
+        }
+        // A rotated key would hand its secret to whoever rotated it and stop
+        // naming the developer, so a personal key is renewed only by its
+        // developer signing in again.
+        if old_record
+            .issuer
+            .is_personal_key()
+        {
+            return Err(ApiKeyError::validation(
+                "a personal key cannot be rotated; its developer gets a new one by signing in again",
+            ));
         }
 
         // Revoke old key
@@ -781,6 +790,34 @@ mod tests {
             .unwrap();
         assert_eq!(key.status, ApiKeyStatus::Revoked);
         assert!(key.revoked_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_personal_key_is_not_rotated_and_stays_valid() {
+        let (store, _temp_dir) = create_test_store().await;
+        let created = store
+            .create_personal_key("ide-1", "dana@example.com", Utc::now() + chrono::Duration::days(30))
+            .await
+            .unwrap();
+
+        let refused = store
+            .rotate("ide-1", &created.key_id, "admin")
+            .await;
+
+        assert!(matches!(refused, Err(ApiKeyError::Validation { .. })), "{refused:?}");
+        let keys = store
+            .list("ide-1")
+            .await
+            .unwrap();
+        assert_eq!(keys.len(), 1, "no replacement key was issued");
+        assert_eq!(keys[0].status, ApiKeyStatus::Active);
+        let still_valid = store
+            .validate("ide-1", &created.secret)
+            .await
+            .unwrap()
+            .expect("the personal key still authenticates");
+        assert!(still_valid.is_personal_key());
+        assert_eq!(still_valid.caller_name(), "dana@example.com");
     }
 
     #[tokio::test]

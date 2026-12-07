@@ -247,6 +247,36 @@ VS Code extension among them, cannot use the Surface. While project attribution 
 warning (`ide-catalog-project-attribution-warning`) says a request is charged to and checked
 against the named Team only, while the Member's own budget and caps still apply.
 
+### IDE Access Point personal keys
+
+The Access Point panel (`IdeSourcePanel` in `elements/ide/panels.tsx`) holds **Personal
+keys** (`ide-source-personal-keys-toggle`) below the OAuth metadata picker, stored on the
+`ide-source` node as `personal_keys`. While it is on, the panel shows the sign-in token's
+JWT verification strategy (`ide-source-personal-keys-strategy`, node field
+`personal_keys_strategy_id`), its accepted audiences as comma- or space-separated text
+(`ide-source-personal-keys-audiences`, `personal_keys_audiences`), the claim that names the
+developer (`ide-source-personal-keys-claim`, `personal_keys_identity_claim`, default
+`email`, with a hint, `ide-source-personal-keys-claim-hint`, that `email` needs a sign-in
+marking the address verified and that Entra ID needs `oid`) and the days a key stays valid (`ide-source-personal-keys-lifetime`,
+`personal_keys_lifetime_days`, default 30, at most 90). `nodesFromIde` seeds them from
+`pipe_type.config.personal_keys`, and `readIdePersonalKeys` saves them in
+`composeIdePayload` as `personal_keys: { enabled: true, sign_in: {
+jwt_verification_strategy_id, audiences }, identity_claim, lifetime_days }`, left out while
+off. The stored `sign_in` fields the panel does not show (`token_header`, `token_scheme`)
+ride on the node as `personal_keys_sign_in` and are saved unchanged. `ideSourceDefinition.validate` blocks the save while personal keys are on without
+published OAuth metadata, a strategy, an audience, a claim, or a lifetime from 1 to 90 days.
+
+The two API key views (the Secrets page's API Keys tab and `ApiKeyDetailPage`) take a
+key's state and actions from `utils/apiKeyStatus.ts`: `apiKeyStateBadge` shows **Active**,
+**Expired** (active but past `expires_at`) or **Revoked** (`api-key-status-<key_id>`,
+`api-key-detail-status`); `isPersonalApiKey` (issuer method `ide_sign_in`) adds a
+**Personal** badge (`api-key-personal-badge-<key_id>`) or the detail page's notice
+(`api-key-detail-personal-notice`); and `canRotateApiKey` hides Rotate
+(`api-key-rotate-<key_id>`, `api-key-detail-rotate`) on a personal key, which the backend
+refuses to rotate. The Secrets tab has an **Expires** column (`api-key-expires-<key_id>`)
+and the detail page an **Expires** row (`api-key-detail-expires`), "Never" when unset. Its
+search matches the shown state and **Personal**.
+
 ### Caller Context
 
 **Caller Context** (`pipe-caller-auth` and `ide-caller-auth`) is the source-authentication

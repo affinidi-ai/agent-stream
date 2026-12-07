@@ -733,3 +733,285 @@ fn assert_ide_model_error(
         response.text
     );
 }
+
+const SIGN_IN_ISSUER: &str = "https://login.example.test/developers/v2.0";
+const SIGN_IN_AUDIENCE: &str = "api://agent-stream";
+const PERSONAL_KEY_HEADER: &str = "X-Agent-Stream-Key";
+
+#[given(expr = "member {string} is identified by their sign-in {string}")]
+async fn member_is_identified_by_their_sign_in(
+    world: &mut SurfaceWorld,
+    member_name: String,
+    email: String,
+) {
+    create_member(world, &member_name, "X-Caller-Email", &email, MemberLimits::default()).await;
+}
+
+#[given(expr = "LLM Surface {string} counts usage against the member each caller's key names")]
+async fn llm_surface_counts_usage_against_key_member(
+    world: &mut SurfaceWorld,
+    surface_name: String,
+) {
+    update_surface(
+        world,
+        &surface_name,
+        |pipe| {
+            pipe["team_attribution"] = json!({
+                "enabled": true,
+                "caller_identity_sources": [{ "type": "api_key" }],
+                "enforce": true,
+                "allow_individual_overage": false,
+                "allowed_teams": []
+            });
+        },
+        "usage attribution by caller key",
+    )
+    .await;
+}
+
+#[given(expr = "IDE Surface {string} issues personal keys to developers who sign in")]
+async fn ide_surface_issues_personal_keys(
+    world: &mut SurfaceWorld,
+    surface_name: String,
+) {
+    world.ensure_operator().await;
+    let response = world
+        .admin_client()
+        .create_jwt_verification_strategy(json!({
+            "name": format!("{surface_name} developer sign-in"),
+            "expected_issuer": SIGN_IN_ISSUER,
+            "jwks_source": crate::bdd_support::jwt::static_jwks_source()
+        }))
+        .await;
+    assert_eq!(
+        response.status, 201,
+        "expected JWT strategy creation to succeed, got {}: {}",
+        response.status, response.text
+    );
+    let strategy_id = response.body["id"]
+        .as_str()
+        .expect("JWT strategy response should include id")
+        .to_string();
+    update_surface(
+        world,
+        &surface_name,
+        |pipe| {
+            pipe["source_auth"] = json!({
+                "type": "api_key_provider",
+                "extraction": { "source": "http_header", "field": PERSONAL_KEY_HEADER },
+                "agent_id": pipe["id"].clone()
+            });
+            let config = &mut pipe["pipe_type"]["config"];
+            config["client_auth"] = json!({
+                "provider": "entra",
+                "tenant_id": "developers",
+                "client_id": "agent-stream-ide",
+                "scopes": [format!("{SIGN_IN_AUDIENCE}/access_as_user")]
+            });
+            config["personal_keys"] = json!({
+                "enabled": true,
+                "sign_in": {
+                    "jwt_verification_strategy_id": strategy_id,
+                    "audiences": [SIGN_IN_AUDIENCE]
+                },
+                "identity_claim": "email",
+                "lifetime_days": 30
+            });
+        },
+        "personal keys",
+    )
+    .await;
+}
+
+#[given(expr = "the operator has stopped IDE Surface {string} issuing personal keys")]
+async fn ide_surface_stops_issuing_personal_keys(
+    world: &mut SurfaceWorld,
+    surface_name: String,
+) {
+    update_surface(
+        world,
+        &surface_name,
+        |pipe| {
+            pipe["pipe_type"]["config"]["personal_keys"]["enabled"] = json!(false);
+        },
+        "personal keys switched off",
+    )
+    .await;
+}
+
+#[given(expr = "the operator has disabled member {string}")]
+async fn operator_has_disabled_member(
+    world: &mut SurfaceWorld,
+    member_name: String,
+) {
+    let member_id = world
+        .member_ids
+        .get(&member_name)
+        .cloned()
+        .unwrap_or_else(|| panic!("member {member_name:?} should exist"));
+    let path = format!("/v1/members/{member_id}");
+    let mut member = world
+        .admin_client()
+        .get_admin_json(&path)
+        .await
+        .body;
+    member["status"] = json!("disabled");
+    let response = world
+        .admin_client()
+        .put_admin_json(&path, member)
+        .await;
+    assert_eq!(response.status, 200, "expected the member to be disabled, got {}: {}", response.status, response.text);
+}
+
+async fn ask_for_personal_key(
+    world: &mut SurfaceWorld,
+    surface_name: &str,
+    sign_in_token: &str,
+) {
+    let route = route_for_surface(world, surface_name);
+    let path = format!("{}/v1/personal-key", route.trim_end_matches('/'));
+    let authorization = format!("Bearer {sign_in_token}");
+    let response = world
+        .admin_client()
+        .post_caller_json_with_header(&path, json!({}), "Authorization", &authorization)
+        .await;
+    world.personal_key = response.body["key"]
+        .as_str()
+        .zip(response.body["header"].as_str())
+        .map(|(key, header)| (header.to_string(), key.to_string()));
+    world.caller_response = Some(response);
+}
+
+#[when(expr = "{string} signs in to IDE Surface {string} for a personal key")]
+async fn developer_signs_in_for_personal_key(
+    world: &mut SurfaceWorld,
+    email: String,
+    surface_name: String,
+) {
+    let token = crate::bdd_support::jwt::signed_token_naming(SIGN_IN_ISSUER, SIGN_IN_AUDIENCE, &email);
+    ask_for_personal_key(world, &surface_name, &token).await;
+}
+
+#[given(expr = "{string} has signed in to IDE Surface {string} for a personal key")]
+async fn developer_has_signed_in_for_personal_key(
+    world: &mut SurfaceWorld,
+    email: String,
+    surface_name: String,
+) {
+    developer_signs_in_for_personal_key(world, email, surface_name).await;
+    let response = world
+        .caller_response
+        .as_ref()
+        .expect("caller response should be recorded");
+    assert_eq!(response.status, 200, "expected a personal key, got {}: {}", response.status, response.text);
+}
+
+#[when(expr = "the caller asks IDE Surface {string} for a personal key with a sign-in that does not verify")]
+async fn caller_asks_for_personal_key_with_bad_sign_in(
+    world: &mut SurfaceWorld,
+    surface_name: String,
+) {
+    let token = crate::bdd_support::jwt::invalid_token(SIGN_IN_ISSUER, SIGN_IN_AUDIENCE);
+    ask_for_personal_key(world, &surface_name, &token).await;
+}
+
+#[then(expr = "the developer receives a personal key for {string} that can name project {string}")]
+async fn developer_receives_personal_key(
+    world: &mut SurfaceWorld,
+    email: String,
+    project: String,
+) {
+    let response = world
+        .caller_response
+        .as_ref()
+        .expect("caller response should be recorded");
+    assert_eq!(response.status, 200, "expected a personal key, got {}: {}", response.status, response.text);
+    assert_eq!(response.body["identity"], email.as_str(), "unexpected identity: {}", response.text);
+    assert_eq!(response.body["header"], PERSONAL_KEY_HEADER, "unexpected key header: {}", response.text);
+    assert!(
+        response.body["key"]
+            .as_str()
+            .is_some_and(|key| !key.is_empty()),
+        "expected the key itself: {}",
+        response.text
+    );
+    assert!(
+        response.body["projects"]
+            .as_array()
+            .is_some_and(|projects| projects
+                .iter()
+                .any(|name| name == project.as_str())),
+        "expected project {project:?} among the developer's projects: {}",
+        response.text
+    );
+}
+
+#[then(expr = "the caller is told to sign in again")]
+async fn caller_is_told_to_sign_in_again(world: &mut SurfaceWorld) {
+    assert_no_personal_key(world, 401, "sign_in_failed");
+}
+
+fn assert_no_personal_key(
+    world: &SurfaceWorld,
+    status: u16,
+    code: &str,
+) {
+    let response = world
+        .caller_response
+        .as_ref()
+        .expect("caller response should be recorded");
+    assert_eq!(
+        response.status, status,
+        "expected the request to be refused, got {}: {}",
+        response.status, response.text
+    );
+    assert_eq!(response.body["error"]["code"], code, "unexpected refusal: {}", response.text);
+    assert!(
+        response
+            .body
+            .get("key")
+            .is_none(),
+        "no key may be issued: {}",
+        response.text
+    );
+}
+
+#[then(expr = "the developer is told their access is disabled")]
+async fn developer_is_told_access_is_disabled(world: &mut SurfaceWorld) {
+    assert_no_personal_key(world, 403, "sign_in_refused");
+}
+
+#[then(expr = "the caller is told the IDE Surface issues no personal keys")]
+async fn caller_is_told_no_personal_keys(world: &mut SurfaceWorld) {
+    assert_no_personal_key(world, 404, "not_found");
+}
+
+#[when(
+    expr = "the developer invokes model {string} through IDE Surface {string} with their personal key for project {string}"
+)]
+async fn developer_invokes_model_with_personal_key(
+    world: &mut SurfaceWorld,
+    model: String,
+    surface_name: String,
+    project: String,
+) {
+    let route = route_for_surface(world, &surface_name);
+    let path = format!("{}/v1/chat/completions", route.trim_end_matches('/'));
+    let (header, key) = world
+        .personal_key
+        .clone()
+        .expect("the developer should hold a personal key");
+    let response = world
+        .admin_client()
+        .post_caller_json_with_headers(
+            &path,
+            json!({
+                "model": model,
+                "messages": [{ "role": "user", "content": DEFAULT_CALLER_PROMPT }]
+            }),
+            [(header.as_str(), key.as_str()), ("X-Agent-Stream-Project", project.as_str())],
+        )
+        .await;
+    world.last_caller_prompt = Some(DEFAULT_CALLER_PROMPT.to_string());
+    world.caller_response = Some(response);
+}

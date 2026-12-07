@@ -30,6 +30,7 @@ validation and previews) and
 | Upstream slot | A second sign-in a member needs for its upstream token, published in the bootstrap and sent in `X-Agent-Stream-Upstream-Authorization`. |
 | Anthropic pass-through | An opt-in setting that sends Anthropic Messages requests to Anthropic members unchanged; see [Anthropic pass-through](#anthropic-pass-through). |
 | Project attribution | An opt-in setting that counts each request against the project it names, one of the caller's Teams; see [Project attribution](#project-attribution). |
+| Personal keys | An opt-in setting that issues each developer who signs in a managed API key of their own; see [Personal keys](#personal-keys). |
 
 ![Editors such as the VS Code extension and OpenAI-compatible agents sign in with corporate SSO through Microsoft Entra and use one Access Point URL. The IDE Surface answers discovery on GET /v1/models with entitled models only, and dispatches POST /v1/chat/completions through a Model Policy, refusing with 403 when it denies, to backing LLM Surfaces that apply their own guardrails, budgets, and policy before reaching model providers](assets/diagrams/ide-sso-flow.png)
 
@@ -513,6 +514,126 @@ Limits of project attribution:
 - The IDE Surface's own policies run before the header is checked, so they see it in
   `input.http.headers` as the caller sent it.
 
+## Personal keys
+
+With `personal_keys` on, a developer signs in and the IDE Surface issues them a managed API
+key of their own ([`src/pipes/personal_keys.rs`](../src/pipes/personal_keys.rs)). The key
+authenticates as the identity their sign-in token named, so their Member, Teams and project
+attribution apply without an operator handing keys out. They sign in again for a new key
+before it expires.
+
+Personal keys cannot be combined with
+[forwarding the caller's own credential](#the-callers-own-credential): personal keys need
+`client_auth`, and forwarding refuses an IDE Surface that publishes a sign-in bootstrap, since
+a client that follows it sends its sign-in token in `Authorization`.
+
+```json
+{
+  "id": "claude-code",
+  "route": "/llm/claude-code",
+  "source_auth": {
+    "type": "api_key_provider",
+    "extraction": { "source": "http_header", "field": "X-Agent-Stream-Key" },
+    "agent_id": "claude-code"
+  },
+  "pipe_type": {
+    "type": "ide_catalog",
+    "config": {
+      "client_auth": { "oauth_identifier_id": "ide-front-door" },
+      "personal_keys": {
+        "enabled": true,
+        "sign_in": { "jwt_verification_strategy_id": "entra", "audiences": ["api://agent-stream"] },
+        "identity_claim": "oid",
+        "lifetime_days": 30
+      }
+    }
+  }
+}
+```
+
+| Field | Default | Notes |
+| --- | --- | --- |
+| `sign_in` | required | The check the sign-in token must pass: a JWT verification strategy and the accepted audiences, as for `jwt_bearer` source auth ([SOURCE_AUTH.md](SOURCE_AUTH.md)). |
+| `identity_claim` | `email` | The token claim that names the developer and that their Member is identified by. Pick one the identity provider verifies and the user cannot change, such as Entra's `oid`; Entra ID tokens carry `email` only as an optional claim and never mark it verified. With `email`, the token must also carry `email_verified` as `true`; a token that leaves it out, or sets it to anything else, is refused. A value shaped like a managed API key id (`askey_…`, `atgk_…`) is refused. |
+| `lifetime_days` | `30` | Days a key stays valid, 1 to 90. |
+
+Saving refuses personal keys without `client_auth`, which tells clients how to sign in, and
+unless the IDE Surface's source auth is `api_key_provider`, reading its key from a header,
+with `agent_id` set to the IDE Surface's own id, so personal keys are kept apart from other
+Surfaces' keys. Another Surface whose `api_key_provider` names the IDE Surface's id as its
+`agent_id` shares those keys and accepts personal keys too, so do not point one at an IDE
+Surface that issues them.
+
+### Issuing a key
+
+```http
+POST {route}/v1/personal-key
+Authorization: Bearer {sign-in token}
+```
+
+```json
+{
+  "key": "assec_…",
+  "key_id": "askey_…",
+  "header": "X-Agent-Stream-Key",
+  "identity": "dana@example.com",
+  "expires_at": "2027-01-01T00:00:00Z",
+  "projects": ["payments", "search"]
+}
+```
+
+- The key is returned once, with `Cache-Control: no-store`. It is stored hashed, as every
+  managed API key is, and listed with the IDE Surface's API keys with the developer as its
+  `client_id` and `ide_sign_in` as its issuer method. The dashboard's API key lists mark it
+  **Personal**, show when it expires, and show it as **Expired** once that time passes.
+- A personal key cannot be rotated: rotating it would hand its new secret to whoever rotated
+  it and stop it naming the developer, so `POST /api/v1/api-keys/{agent_id}/{key_id}/rotate`
+  refuses it with 400 and the dashboard offers no Rotate for it. The developer gets a new key
+  by signing in again.
+- `header` names the header to send it in. `projects` lists the developer's Teams by name
+  when [project attribution](#project-attribution) is on; a request that names its project by
+  a Team name stops matching when the Team is renamed.
+- Each new key removes the developer's earlier keys except the newest that is still valid,
+  and every personal key on the Surface that has expired. So at most two of theirs are valid
+  at once, and the previous key keeps working while the developer switches to the new one.
+  Revoked keys stay listed until an operator deletes them.
+- The path takes no other credential: it does not run the IDE Surface's source auth, policies
+  or rate limit. Who may sign in is decided by the identity provider and the JWT
+  verification strategy.
+- Refusals: 404 `not_found` (the Surface issues no personal keys), 401 `sign_in_failed` (no
+  sign-in token, or one that does not verify), 403 `sign_in_refused` (the token names no one
+  in `identity_claim`, names them by an email it does not mark as verified, or the
+  developer's Member is disabled), 503 `personal_keys_unavailable` (the Surface cannot take
+  keys, its personal key settings are not valid, the sign-in cannot be checked because its
+  JWT verification strategy is missing or its key set cannot be fetched, the API key store or
+  the Member store is unavailable, or the appliance's API key limit is reached; the reason is
+  logged).
+- Each key issued, and each refused sign-in, is logged to the `security_audit` target
+  (`personal_key_issued`, with how many of the developer's own keys it superseded, and
+  `personal_key_refused`); the key itself is never logged. A sign-in that cannot be checked
+  is logged as an error, not as a refusal.
+
+### Identity on requests
+
+A personal key authenticates as the identity it was issued to rather than its key id
+([SOURCE_AUTH.md](SOURCE_AUTH.md#api-key)). A Catalogue member whose `team_attribution`
+lists `{ "type": "api_key" }` among its `caller_identity_sources` therefore resolves the
+Member whose identifier is that value, for example their email. A key an operator creates
+authenticates as its key id.
+
+To stop a developer:
+
+- Disable, do not delete, their Member. No new key is issued to them, and Catalogue members
+  that attribute usage to Teams refuse their requests at once with 403. A developer with no
+  Member, or a deleted one, is still issued a key.
+- Revoke their keys with the IDE Surface's API keys: Catalogue members that do not attribute
+  usage to Teams serve a valid key until it expires. While their sign-in still works they can
+  sign in for another key, so disable the Member or their account at the identity provider
+  as well.
+
+Turning personal keys off stops new keys; the keys already issued stay valid until they
+expire or are revoked.
+
 ## Model discovery
 
 `GET {route}/v1/models` on an IDE Surface (`serve_ide_models`) returns the
@@ -585,7 +706,7 @@ GET {route}/.well-known/agent-stream
 | `404` `no_bootstrap` | The Surface is not an IDE Surface, or has no `client_auth`. |
 
 `serve_ide_bootstrap` builds the document with
-`IdeBootstrapResponse::for_client_and_upstreams`, after overlaying every
+`IdeCatalogConfig::published_bootstrap`, after overlaying every
 referenced OAuth Identifier (`resolve_client_auth`, `resolve_upstreams`).
 Reference ids are never published.
 
@@ -607,7 +728,8 @@ Reference ids are never published.
     }
   ],
   "models_path": "/v1/models",
-  "chat_path": "/v1/chat/completions"
+  "chat_path": "/v1/chat/completions",
+  "personal_key_path": "/v1/personal-key"
 }
 ```
 
@@ -653,6 +775,11 @@ Paths relative to the Access Point for discovery (`GET`) and dispatch
 (`POST`). Both are fixed to `/v1/models` and `/v1/chat/completions`; a client
 should still read them from the document.
 
+### `personal_key_path`
+
+The path relative to the Access Point that issues a [personal key](#personal-keys)
+(`POST`), `/v1/personal-key`. Present only while personal keys are on.
+
 ### Client contract
 
 A client such as the [VS Code extension](#vs-code-extension):
@@ -669,6 +796,12 @@ A client such as the [VS Code extension](#vs-code-extension):
    slot, `X-Agent-Stream-Upstream-Authorization: Bearer {slot token}`.
 
 A client that ignores `upstreams` still works for every model without a slot.
+
+When the bootstrap carries `personal_key_path`, the IDE Surface authenticates callers with
+[personal keys](#personal-keys) instead. A client then sends the sign-in token only to
+`POST {endpoint}{personal_key_path}`, sends the returned `key` in the returned `header` on
+discovery and dispatch, and signs in again for a new key before `expires_at`; an expired key
+is refused with 401 `source_authentication_failed`.
 
 ## OAuth Identifiers
 
@@ -748,6 +881,8 @@ refreshed by VS Code's Microsoft account provider.
   with Entra only.
 - **Fixed paths.** `models_path` and `chat_path` are always `/v1/models` and
   `/v1/chat/completions`.
+- **The VS Code extension's chat does not use personal keys.** It sends its sign-in token on
+  discovery and dispatch, so it cannot use an IDE Surface with personal keys on.
 - **Model Policies apply at dispatch only.** Discovery may list a model a Model
   Policy then refuses.
 - **Anthropic pass-through runs no content stage.** Members that need Prompt Guard, a

@@ -1741,6 +1741,28 @@ pub async fn handle_chat_completions(
     if uri
         .path()
         .trim_end_matches('/')
+        .ends_with(crate::pipes::catalog::PERSONAL_KEY_PATH)
+        && let Some(route) = match_pipe_route(&state, uri.path()).await
+        && crate::pipes::personal_keys::is_personal_key_path(&route.tail)
+    {
+        return crate::pipes::personal_keys::serve(
+            state
+                .pipe_store
+                .get(&route.pipe_id)
+                .await,
+            state
+                .source_auth_middleware
+                .as_deref(),
+            crate::api_keys::global_api_key_store(),
+            crate::members::store::global_member_store(),
+            &headers,
+        )
+        .await;
+    }
+
+    if uri
+        .path()
+        .trim_end_matches('/')
         .ends_with("/v1/vp-challenge")
         && let Some(route) = match_pipe_route(&state, uri.path()).await
         && crate::pipes::streaming::is_vp_challenge_path(&route.tail)
@@ -6677,22 +6699,16 @@ fn serve_models_list(pipe: &PipeConfig) -> Response {
 /// never secrets. A surface that is not an IDE Surface, or one with no client
 /// sign-in configured, returns 404 so the client falls back to manual settings.
 async fn serve_ide_bootstrap(pipe: &PipeConfig) -> Response {
-    let (client_auth, upstreams) = match &pipe.pipe_type {
-        crate::pipes::PipeType::IDECatalog { config } => (config.client_auth.clone(), config.synthesized_upstreams()),
-        _ => (None, Vec::new()),
-    };
-    match client_auth {
-        Some(auth) => {
-            // Overlay any referenced OAuth Identifier profiles onto the published
-            // (public) sign-in identifiers before serving.
-            let auth = crate::pipes::catalog::resolve_client_auth(auth).await;
-            let upstreams = crate::pipes::catalog::resolve_upstreams(upstreams).await;
-            (
-                StatusCode::OK,
-                Json(crate::pipes::catalog::IdeBootstrapResponse::for_client_and_upstreams(auth, upstreams)),
-            )
-                .into_response()
+    let bootstrap = match &pipe.pipe_type {
+        crate::pipes::PipeType::IDECatalog { config } => {
+            config
+                .published_bootstrap()
+                .await
         }
+        _ => None,
+    };
+    match bootstrap {
+        Some(bootstrap) => (StatusCode::OK, Json(bootstrap)).into_response(),
         None => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({

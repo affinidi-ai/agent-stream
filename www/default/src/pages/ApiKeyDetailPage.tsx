@@ -4,6 +4,7 @@ import { apiClient, ApiKeyRecord, ApiKeyCreated } from '../api';
 import { useApp } from '../context/AppContext';
 import { showToast } from '../utils/toaster';
 import { formatDateTime } from '../utils/stringUtils';
+import { apiKeyStateBadge, canRotateApiKey, isPersonalApiKey } from '../utils/apiKeyStatus';
 import { DeleteButton } from '../components/shared/DeleteButton';
 
 const ApiKeyDetailPage: React.FC = () => {
@@ -138,9 +139,10 @@ const ApiKeyDetailPage: React.FC = () => {
             <div className="card-header py-3 d-flex justify-content-between align-items-center">
               <h6 className="m-0 font-weight-bold text-primary">Key Information</h6>
               <span
-                className={`badge ${apiKey.status === 'active' ? 'text-bg-success' : 'text-bg-danger'}`}
+                className={`badge ${apiKeyStateBadge(apiKey).className}`}
+                data-testid="api-key-detail-status"
               >
-                {apiKey.status === 'active' ? 'Active' : 'Revoked'}
+                {apiKeyStateBadge(apiKey).label}
               </span>
             </div>
             <div className="card-body">
@@ -155,6 +157,14 @@ const ApiKeyDetailPage: React.FC = () => {
                 <label className="fw-bold text-muted">Client ID</label>
                 <div>{apiKey.client_id}</div>
               </div>
+
+              {isPersonalApiKey(apiKey) && (
+                <div className="alert alert-info" data-testid="api-key-detail-personal-notice">
+                  <i className="fas fa-user me-2"></i>A personal key, issued by an IDE Surface when
+                  this developer signed in. It authenticates as them and cannot be rotated: they get
+                  a new one by signing in again. Revoke it to stop it working.
+                </div>
+              )}
 
               <div className="mb-3">
                 <label className="fw-bold text-muted">Channel</label>
@@ -202,14 +212,18 @@ const ApiKeyDetailPage: React.FC = () => {
               <div className="d-flex justify-content-between align-items-center">
                 <div>
                   {apiKey.status === 'active' && (
-                    <>
-                      <button className="btn btn-warning me-2" onClick={handleRevoke}>
-                        <i className="fas fa-ban me-1"></i> Revoke
-                      </button>
-                      <button className="btn btn-primary me-2" onClick={handleRotate}>
-                        <i className="fas fa-sync-alt me-1"></i> Rotate
-                      </button>
-                    </>
+                    <button className="btn btn-warning me-2" onClick={handleRevoke}>
+                      <i className="fas fa-ban me-1"></i> Revoke
+                    </button>
+                  )}
+                  {canRotateApiKey(apiKey) && (
+                    <button
+                      className="btn btn-primary me-2"
+                      onClick={handleRotate}
+                      data-testid="api-key-detail-rotate"
+                    >
+                      <i className="fas fa-sync-alt me-1"></i> Rotate
+                    </button>
                   )}
                 </div>
                 <DeleteButton onDelete={handleDelete} title="Delete this API key" variant="danger">
@@ -232,6 +246,12 @@ const ApiKeyDetailPage: React.FC = () => {
               <div className="mb-2">
                 <strong className="text-muted">Created</strong>
                 <div style={{ fontSize: '0.9em' }}>{formatDateTime(apiKey.created_at, true)}</div>
+              </div>
+              <div className="mb-2">
+                <strong className="text-muted">Expires</strong>
+                <div style={{ fontSize: '0.9em' }} data-testid="api-key-detail-expires">
+                  {apiKey.expires_at ? formatDateTime(apiKey.expires_at, true) : 'Never'}
+                </div>
               </div>
               {apiKey.revoked_at && (
                 <div className="mb-2">

@@ -3,6 +3,7 @@ import type { CanvasNode } from '../../SurfaceCanvas';
 import type { ConfigPanelProps } from '../types';
 import { RouteListenerBanner } from '../_shared/RouteListenerSection';
 import { useIdePanelData } from './idePanelData';
+import { MAX_PERSONAL_KEY_LIFETIME_DAYS } from './ideNodesFromConfig';
 
 const toInt = (v: string): number => {
   const n = parseInt(v, 10);
@@ -166,7 +167,121 @@ export const IdeSourcePanel: React.FC<ConfigPanelProps> = ({
           </div>
         )}
       </div>
+      <IdePersonalKeysSection config={config} updateField={updateField} />
     </div>
+  );
+};
+
+/**
+ * Personal keys on the Access Point: a developer who signs in with the
+ * published OAuth metadata receives a managed API key of their own at
+ * `{route}/v1/personal-key`, which authenticates as the claim it names.
+ */
+const IdePersonalKeysSection: React.FC<Pick<ConfigPanelProps, 'config' | 'updateField'>> = ({
+  config,
+  updateField,
+}) => {
+  const { strategies } = useIdePanelData();
+  const on = config?.personal_keys === true;
+  const text = (field: string): string =>
+    typeof config?.[field] === 'string' ? (config[field] as string) : '';
+  return (
+    <>
+      <hr className="my-3" />
+      <div className="form-check form-switch mb-1">
+        <input
+          className="form-check-input"
+          type="checkbox"
+          role="switch"
+          id="ide-source-personal-keys"
+          data-testid="ide-source-personal-keys-toggle"
+          checked={on}
+          onChange={e => updateField('personal_keys', e.target.checked)}
+        />
+        <label className="form-check-label" htmlFor="ide-source-personal-keys">
+          Personal keys
+        </label>
+      </div>
+      <p className="text-muted small mb-2">
+        Issue each developer who signs in with the published OAuth metadata a key of their own at{' '}
+        <code>/v1/personal-key</code>. The key authenticates as the claim below, so their Member and
+        Teams apply. Caller Context must be <strong>API Key (provider)</strong>, read from a header
+        such as <code>X-Agent-Stream-Key</code>.
+      </p>
+      {on && (
+        <div className="ms-3">
+          <div className="mb-2">
+            <label className="form-label small mb-1" htmlFor="ide-source-personal-keys-strategy">
+              Sign-in token verification
+            </label>
+            <select
+              id="ide-source-personal-keys-strategy"
+              className="form-select form-select-sm"
+              data-testid="ide-source-personal-keys-strategy"
+              value={text('personal_keys_strategy_id')}
+              onChange={e => updateField('personal_keys_strategy_id', e.target.value)}
+            >
+              <option value="">Select a JWT verification strategy…</option>
+              {strategies.map(s => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="mb-2">
+            <label className="form-label small mb-1" htmlFor="ide-source-personal-keys-audiences">
+              Accepted audiences
+            </label>
+            <input
+              id="ide-source-personal-keys-audiences"
+              type="text"
+              className="form-control form-control-sm"
+              data-testid="ide-source-personal-keys-audiences"
+              value={text('personal_keys_audiences')}
+              onChange={e => updateField('personal_keys_audiences', e.target.value)}
+              placeholder="api://agent-stream, comma separated"
+            />
+          </div>
+          <div className="mb-2">
+            <label className="form-label small mb-1" htmlFor="ide-source-personal-keys-claim">
+              Claim that names the developer
+            </label>
+            <input
+              id="ide-source-personal-keys-claim"
+              type="text"
+              className="form-control form-control-sm"
+              data-testid="ide-source-personal-keys-claim"
+              value={text('personal_keys_identity_claim')}
+              onChange={e => updateField('personal_keys_identity_claim', e.target.value)}
+              placeholder="email"
+            />
+            <small
+              className="form-text text-muted"
+              data-testid="ide-source-personal-keys-claim-hint"
+            >
+              With email, the sign-in must mark the address as verified (email_verified). Entra ID
+              tokens do not, so use oid there and identify each Member by it.
+            </small>
+          </div>
+          <div className="mb-0">
+            <label className="form-label small mb-1" htmlFor="ide-source-personal-keys-lifetime">
+              Days a key stays valid
+            </label>
+            <input
+              id="ide-source-personal-keys-lifetime"
+              type="number"
+              min={1}
+              max={MAX_PERSONAL_KEY_LIFETIME_DAYS}
+              className="form-control form-control-sm"
+              data-testid="ide-source-personal-keys-lifetime"
+              value={String(config?.personal_keys_lifetime_days ?? '')}
+              onChange={e => updateField('personal_keys_lifetime_days', toInt(e.target.value))}
+            />
+          </div>
+        </div>
+      )}
+    </>
   );
 };
 

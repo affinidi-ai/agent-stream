@@ -16,6 +16,13 @@ pub enum ApiKeyStatus {
     Revoked,
 }
 
+/// The issuer method of a personal key: one an IDE Surface issued to a
+/// developer who signed in, bound to the identity that sign-in verified.
+pub const PERSONAL_KEY_METHOD: &str = "ide_sign_in";
+
+/// The issuer method of a key an operator created through the API.
+pub const API_KEY_METHOD: &str = "api";
+
 /// Issuer information for audit trail
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApiKeyIssuer {
@@ -23,6 +30,24 @@ pub struct ApiKeyIssuer {
     pub actor: String,
     /// Method used to issue (api, rotation, migration, etc.)
     pub method: String,
+}
+
+impl ApiKeyIssuer {
+    pub fn new(
+        actor: &str,
+        method: &str,
+    ) -> Self {
+        Self {
+            actor: actor.to_string(),
+            method: method.to_string(),
+        }
+    }
+
+    /// Whether this issued a personal key: one an IDE Surface issued to a
+    /// developer who signed in.
+    pub fn is_personal_key(&self) -> bool {
+        self.method == PERSONAL_KEY_METHOD
+    }
 }
 
 /// Full API key record stored in backend.
@@ -131,6 +156,23 @@ pub struct ApiKeyMeta {
     /// `true` when the key predates hashed storage and is still active. Such
     /// keys no longer authenticate and must be rotated.
     pub needs_rotation: bool,
+}
+
+impl ApiKeyMeta {
+    /// Whether an IDE Surface issued this key to a developer who signed in.
+    pub fn is_personal_key(&self) -> bool {
+        self.issuer.is_personal_key()
+    }
+
+    /// The name this key authenticates its caller as: the identity a personal
+    /// key was issued to, otherwise the key id.
+    pub fn caller_name(&self) -> &str {
+        if self.is_personal_key() {
+            &self.client_id
+        } else {
+            &self.key_id
+        }
+    }
 }
 
 impl From<ApiKeyRecord> for ApiKeyMeta {

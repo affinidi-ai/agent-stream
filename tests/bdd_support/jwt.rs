@@ -54,14 +54,37 @@ pub fn signed_token_for(
     audience: &str,
     subject: &str,
 ) -> String {
-    let mut header = Header::new(Algorithm::RS256);
-    header.kid = Some(KEY_ID.to_string());
-    let claims = json!({
+    sign(claims_for(issuer, audience, subject))
+}
+
+/// A valid sign-in token whose `email` claim names `email`, marked as verified.
+pub fn signed_token_naming(
+    issuer: &str,
+    audience: &str,
+    email: &str,
+) -> String {
+    let mut claims = claims_for(issuer, audience, email);
+    claims["email"] = json!(email);
+    claims["email_verified"] = json!(true);
+    sign(claims)
+}
+
+fn claims_for(
+    issuer: &str,
+    audience: &str,
+    subject: &str,
+) -> Value {
+    json!({
         "iss": issuer,
         "sub": subject,
         "aud": audience,
         "exp": SystemTime::now().duration_since(UNIX_EPOCH).expect("clock should follow epoch").as_secs() + 3600
-    });
+    })
+}
+
+fn sign(claims: Value) -> String {
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some(KEY_ID.to_string());
     encode(&header, &claims, &EncodingKey::from_rsa_pem(&bdd_rsa_key().private_pem).expect("BDD RSA key should parse"))
         .expect("BDD JWT should encode")
 }

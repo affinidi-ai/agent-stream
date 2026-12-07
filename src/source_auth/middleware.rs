@@ -326,9 +326,12 @@ impl SourceAuthMiddleware {
                     surface = %channel_name,
                     agent_id = %config.agent_id,
                     key_id = %meta.key_id,
+                    personal_key = meta.is_personal_key(),
                     "API Key Provider source authentication succeeded"
                 );
-                Ok(AuthenticatedIdentity::ApiKey { key_name: meta.key_id })
+                Ok(AuthenticatedIdentity::ApiKey {
+                    key_name: meta.caller_name().to_string(),
+                })
             }
             Ok(None) => {
                 debug!(channel = %channel_name, agent_id = %config.agent_id, "API key not found or revoked");
@@ -583,7 +586,7 @@ mod tests {
     use axum::http::{HeaderMap, HeaderValue};
     use chrono::Utc;
     use dashmap::DashMap;
-    use jsonwebtoken::{Algorithm, EncodingKey, Header as JwtHeader, encode};
+    use jsonwebtoken::{Algorithm, Header as JwtHeader, encode};
     use serde_json::json;
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -707,20 +710,29 @@ mod tests {
             key_value: &str,
             key_id: &str,
         ) {
+            self.add_key_issued(agent_id, key_value, key_id, "test-client", "api")
+                .await;
+        }
+
+        async fn add_key_issued(
+            &self,
+            agent_id: &str,
+            key_value: &str,
+            key_id: &str,
+            client_id: &str,
+            method: &str,
+        ) {
             let meta = ApiKeyMeta {
                 key_id: key_id.to_string(),
                 agent_id: agent_id.to_string(),
-                client_id: "test-client".to_string(),
+                client_id: client_id.to_string(),
                 status: ApiKeyStatus::Active,
                 created_at: Utc::now(),
                 expires_at: None,
                 revoked_at: None,
                 last_used_at: None,
                 labels: HashMap::new(),
-                issuer: ApiKeyIssuer {
-                    actor: "test".to_string(),
-                    method: "api".to_string(),
-                },
+                issuer: ApiKeyIssuer::new("test", method),
                 rotated_from: None,
                 needs_rotation: false,
             };
@@ -1070,6 +1082,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn personal_key_authenticates_as_the_identity_it_was_issued_to() {
+        let (_, strategy_store) = default_stores();
+        let validator = Arc::new(InMemoryApiKeyValidator::new());
+        validator
+            .add_key_issued(
+                "ide-1",
+                "personal-key-123",
+                "key-id-2",
+                "dana@example.com",
+                crate::api_keys::PERSONAL_KEY_METHOD,
+            )
+            .await;
+        validator
+            .add_key_issued("ide-1", "operator-key-456", "key-id-3", "dana@example.com", "api")
+            .await;
+        let mw = build_middleware(None, Some(validator), strategy_store, default_jwks_client());
+        let config = SourceAuthConfig::ApiKeyProvider(ApiKeyProviderAuthConfig {
+            extraction: CredentialExtraction::HttpHeader {
+                field: "X-Agent-Stream-Key".to_string(),
+            },
+            agent_id: "ide-1".to_string(),
+        });
+
+        let name_for = |key: &'static str| {
+            let mut headers = HeaderMap::new();
+            headers.insert("X-Agent-Stream-Key", HeaderValue::from_static(key));
+            headers
+        };
+        assert_eq!(
+            mw.authenticate(&config, &name_for("personal-key-123"), "ide", None, None)
+                .await
+                .expect("personal key"),
+            AuthenticatedIdentity::ApiKey {
+                key_name: "dana@example.com".to_string()
+            }
+        );
+        assert_eq!(
+            mw.authenticate(&config, &name_for("operator-key-456"), "ide", None, None)
+                .await
+                .expect("operator key"),
+            AuthenticatedIdentity::ApiKey {
+                key_name: "key-id-3".to_string()
+            },
+            "a key an operator created keeps authenticating as its key id"
+        );
+    }
+
+    #[tokio::test]
     async fn invalid_apikey_provider_returns_invalid_credential() {
         let (_, strategy_store) = default_stores();
         let validator = Arc::new(InMemoryApiKeyValidator::new());
@@ -1118,14 +1178,7 @@ mod tests {
 
     // ── JWT Bearer tests ────────────────────────────────────────────────────
 
-    // Ed25519 test key pair — PKCS#8 format
-    // Generated with: openssl genpkey -algorithm ED25519
-    const ED25519_PRIVATE_PEM: &str = "-----BEGIN PRIVATE KEY-----
-MC4CAQAwBQYDK2VwBCIEIPiOVQaSEcxl/NogGyUAX88ouBy1bWJFMp4gi0pcCgcY
------END PRIVATE KEY-----";
-
-    // Base64url-encoded 32-byte Ed25519 public key (the `x` component for JWK)
-    const ED25519_JWK_X: &str = "xMjCoPwAtNcNFrwDLMlggNGrTdN0LAd_kxjJGWg8jZU";
+    use crate::jwt_bearer::test_utils::{ed25519_encoding_key, ed25519_jwk_x};
 
     fn ed25519_jwks_body(
         kid: &str,
@@ -1151,8 +1204,7 @@ MC4CAQAwBQYDK2VwBCIEIPiOVQaSEcxl/NogGyUAX88ouBy1bWJFMp4gi0pcCgcY
     ) -> String {
         let mut header = JwtHeader::new(Algorithm::EdDSA);
         header.kid = Some(kid.to_string());
-        let key = EncodingKey::from_ed_pem(ED25519_PRIVATE_PEM.as_bytes()).unwrap();
-        encode(&header, &claims, &key).unwrap()
+        encode(&header, &claims, &ed25519_encoding_key()).unwrap()
     }
 
     fn bearer(token: &str) -> HeaderMap {
@@ -1167,7 +1219,7 @@ MC4CAQAwBQYDK2VwBCIEIPiOVQaSEcxl/NogGyUAX88ouBy1bWJFMp4gi0pcCgcY
         crate::jwt_bearer::test_utils::TestServer,
     ) {
         let kid = "source-auth-test-key";
-        let (base, server) = start_jwks_server(ed25519_jwks_body(kid, ED25519_JWK_X), Some(3600)).await;
+        let (base, server) = start_jwks_server(ed25519_jwks_body(kid, ed25519_jwk_x()), Some(3600)).await;
 
         let strategy_store = Arc::new(InMemoryStrategyStore::new());
         let strategy = strategy_store
