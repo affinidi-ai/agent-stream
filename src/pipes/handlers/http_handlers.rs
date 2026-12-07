@@ -1745,6 +1745,15 @@ pub async fn handle_chat_completions(
         && let Some(route) = match_pipe_route(&state, uri.path()).await
         && crate::pipes::personal_keys::is_personal_key_path(&route.tail)
     {
+        let client = crate::auth::throttle::client_address(
+            connect_info
+                .as_ref()
+                .map(|axum::Extension(axum::extract::ConnectInfo(peer))| *peer),
+            &headers,
+        );
+        if let Err(retry_after) = crate::auth::throttle::take_personal_key_request(client).await {
+            return crate::pipes::personal_keys::Refusal::Throttled(retry_after).into_response();
+        }
         return crate::pipes::personal_keys::serve(
             state
                 .pipe_store

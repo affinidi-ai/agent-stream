@@ -29,6 +29,9 @@ pub(crate) const SIGN_IN_REQUESTS_PER_WINDOW: u32 = 10;
 /// with a valid dashboard session is still answered: the dashboard checks on
 /// every load and WebSocket reconnect, and a refusal would sign the user out.
 pub(crate) const AUTH_CHECK_REQUESTS_PER_WINDOW: u32 = 120;
+/// Personal key requests (`POST {route}/v1/personal-key` on an IDE Surface)
+/// one client may send per window.
+pub(crate) const PERSONAL_KEY_REQUESTS_PER_WINDOW: u32 = 30;
 /// How long one request budget lasts.
 const WINDOW: Duration = Duration::from_secs(60);
 /// Failed sign-ins after which a client is locked out of the sign-in endpoints.
@@ -395,6 +398,23 @@ fn forwarded_client(
     client
 }
 
+/// Spend one of `client`'s personal key requests, or say how long until its
+/// next window opens. The budget is kept apart from the sign-in budget, so
+/// developers asking for keys never lock their address out of the dashboard.
+pub(crate) async fn take_personal_key_request(client: IpAddr) -> Result<(), Duration> {
+    static BUDGET: OnceLock<RequestBudget> = OnceLock::new();
+    BUDGET
+        .get_or_init(|| RequestBudget::new(PERSONAL_KEY_REQUESTS_PER_WINDOW, MAX_TRACKED_CLIENTS))
+        .take(client, Instant::now())
+        .await
+        .map_err(|refusal| {
+            if refusal.first_in_window {
+                warn!(client = %client, "Refusing personal key requests: rate limit reached");
+            }
+            refusal.retry_after
+        })
+}
+
 fn too_many_requests(retry_after: Duration) -> Response {
     let mut response = (StatusCode::TOO_MANY_REQUESTS, THROTTLED_MESSAGE).into_response();
     response
@@ -440,6 +460,31 @@ mod tests {
 
     fn leaked(throttle: AuthThrottle) -> &'static AuthThrottle {
         Box::leak(Box::new(throttle))
+    }
+
+    #[tokio::test]
+    async fn personal_key_requests_have_their_own_budget() {
+        let client = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 77));
+        for _ in 0..PERSONAL_KEY_REQUESTS_PER_WINDOW {
+            assert_eq!(take_personal_key_request(client).await, Ok(()));
+        }
+        let retry_after = take_personal_key_request(client)
+            .await
+            .expect_err("a request over the budget is refused");
+        assert!(retry_after <= WINDOW && retry_after > Duration::ZERO);
+        assert_eq!(
+            take_personal_key_request(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 78))).await,
+            Ok(()),
+            "another client keeps its own budget"
+        );
+        assert!(
+            AuthThrottle::global()
+                .sign_in
+                .take(client, Instant::now())
+                .await
+                .is_ok(),
+            "the sign-in budget is not spent"
+        );
     }
 
     #[tokio::test]

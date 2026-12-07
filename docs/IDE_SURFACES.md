@@ -616,7 +616,12 @@ Authorization: Bearer {sign-in token}
   Revoked keys stay listed until an operator deletes them.
 - The path takes no other credential: it does not run the IDE Surface's source auth, policies
   or rate limit. Who may sign in is decided by the identity provider and the JWT
-  verification strategy.
+  verification strategy. Each client address may ask for 30 keys a minute, counted apart
+  from dashboard sign-ins; past that it is answered 429 `too_many_requests` with
+  `Retry-After`.
+- On an IDE Surface owned by a tenant, a Member or Team that another tenant owns is treated
+  as absent: the developer is issued a key as if they had no Member, and `projects` never
+  lists another tenant's Team.
 - Refusals: 404 `not_found` (the Surface issues no personal keys), 401 `sign_in_failed` (no
   sign-in token, or one that does not verify), 403 `sign_in_refused` (the token names no one
   in `identity_claim`, names them by an email it does not mark as verified, or the

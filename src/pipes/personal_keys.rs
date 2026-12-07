@@ -258,10 +258,16 @@ pub enum Refusal {
     /// The presented key is missing, unknown, revoked, expired, or not a
     /// personal key.
     KeyNotAccepted,
+    /// The client asked for too many keys; it may ask again after this long.
+    Throttled(std::time::Duration),
 }
 
 impl IntoResponse for Refusal {
     fn into_response(self) -> Response {
+        let retry_after = match &self {
+            Refusal::Throttled(retry_after) => Some(retry_after.as_secs().max(1)),
+            _ => None,
+        };
         let (status, error_type, code, message) = match self {
             Refusal::NotOffered => (
                 StatusCode::NOT_FOUND,
@@ -288,14 +294,26 @@ impl IntoResponse for Refusal {
                 "key_not_accepted",
                 "This personal key is not accepted; sign in again for a new one",
             ),
+            Refusal::Throttled(_) => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limit_error",
+                "too_many_requests",
+                "Too many personal key requests; try again later",
+            ),
         };
-        (
+        let mut response = (
             status,
             Json(serde_json::json!({
                 "error": { "message": message, "type": error_type, "code": code }
             })),
         )
-            .into_response()
+            .into_response();
+        if let Some(seconds) = retry_after {
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
+        }
+        response
     }
 }
 
@@ -313,6 +331,18 @@ fn project_attribution(pipe: &PipeConfig) -> Option<&ProjectAttributionConfig> {
     }
 }
 
+/// Whether a tenant-owned `pipe` may show a Member or Team owned by
+/// `owner_tenant_id`: one of its own tenant's, or one owned by no tenant. An
+/// IDE Surface owned by no tenant may show any.
+fn visible_on(
+    pipe: &PipeConfig,
+    owner_tenant_id: Option<&str>,
+) -> bool {
+    pipe.tenant_id
+        .as_deref()
+        .is_none_or(|surface| owner_tenant_id.is_none_or(|owner| owner == surface))
+}
+
 /// The developer's Teams a request may name as its project, and whether one
 /// must be named, when `pipe` attributes usage to projects.
 async fn project_choices(
@@ -327,6 +357,7 @@ async fn project_choices(
             .teams_for_member(&member.id)
             .await
             .into_iter()
+            .filter(|team| visible_on(pipe, team.tenant_id.as_deref()))
             .map(PersonalKeyProject::from)
             .collect(),
         _ => Vec::new(),
@@ -334,7 +365,9 @@ async fn project_choices(
     (Some(projects), attribution.required)
 }
 
-/// The developer's Member, refusing one that is disabled.
+/// The developer's Member, refusing one that is disabled. A Member another
+/// tenant owns is treated as absent, so a tenant's IDE Surface never reveals
+/// it.
 async fn enabled_member(
     pipe: &PipeConfig,
     members: &FileSystemMemberStore,
@@ -342,7 +375,8 @@ async fn enabled_member(
 ) -> Result<Option<Member>, Refusal> {
     let member = members
         .find_for_gate(identity)
-        .await;
+        .await
+        .filter(|member| visible_on(pipe, member.tenant_id.as_deref()));
     if member
         .as_ref()
         .is_some_and(|member| !member.status.is_enabled())
@@ -1295,6 +1329,100 @@ mod tests {
         assert_eq!(body["error"]["code"], "sign_in_refused");
     }
 
+    #[test]
+    fn a_tenants_surface_shows_only_its_own_and_untenanted_members_and_teams() {
+        let operators = ide_pipe(None);
+        assert!(visible_on(&operators, None));
+        assert!(visible_on(&operators, Some("tenant-b")));
+
+        let mut tenants = ide_pipe(None);
+        tenants.tenant_id = Some("tenant-a".to_string());
+        assert!(visible_on(&tenants, None));
+        assert!(visible_on(&tenants, Some("tenant-a")));
+        assert!(!visible_on(&tenants, Some("tenant-b")));
+    }
+
+    #[tokio::test]
+    async fn a_tenants_surface_treats_another_tenants_member_as_absent() {
+        use crate::entity_status::EntityStatus;
+        use crate::members::types::{Member, MemberIdentifier};
+
+        let (_strategies, middleware, strategy_id) = sign_in_middleware().await;
+        let (_keys, store) = key_store().await;
+        let (_members, members) = member_store().await;
+        let now = Utc::now();
+        members
+            .save(Member {
+                id: "m-dana".to_string(),
+                name: None,
+                description: None,
+                status: EntityStatus::Disabled,
+                system: false,
+                tenant_id: Some("tenant-b".to_string()),
+                test_fixture: false,
+                auto_provisioned: false,
+                identifiers: vec![MemberIdentifier::Email {
+                    email: "dana@example.com".to_string(),
+                }],
+                monthly_budget_usd: None,
+                monthly_token_cap: None,
+                budget_period_anchor: None,
+                requests_per_minute: None,
+                tokens_per_minute: None,
+                allowed_models: None,
+                created_at: now,
+                updated_at: now,
+            })
+            .await
+            .unwrap();
+        let mut surface = requiring_a_project(surface_issuing_keys(&strategy_id));
+        surface.tenant_id = Some("tenant-a".to_string());
+
+        let (status, body) = body_of(
+            serve(
+                Some(surface.clone()),
+                Some(&middleware),
+                Some(store.clone()),
+                Some(members.clone()),
+                &signed_in(sign_in_claims(Some("dana@example.com"))),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "another tenant's disabled Member is not revealed: {body}");
+        assert_eq!(body["projects"], serde_json::json!([]));
+
+        let (_auth, key_middleware) = key_middleware(store.clone()).await;
+        let (status, body) = body_of(
+            describe(
+                Some(surface),
+                Some(&key_middleware),
+                Some(members.clone()),
+                &presenting(body["key"].as_str().unwrap()),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["projects"], serde_json::json!([]));
+
+        let mut own = surface_issuing_keys(&strategy_id);
+        own.tenant_id = Some("tenant-b".to_string());
+        let (status, body) = body_of(
+            serve(
+                Some(own),
+                Some(&middleware),
+                Some(store),
+                Some(members),
+                &signed_in(sign_in_claims(Some("dana@example.com"))),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "the Member's own tenant still refuses them");
+        assert_eq!(body["error"]["code"], "sign_in_refused");
+    }
+
     #[tokio::test]
     async fn a_developer_in_no_team_is_told_the_surface_requires_a_project() {
         let (_strategies, middleware, strategy_id) = sign_in_middleware().await;
@@ -1312,6 +1440,28 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["projects"], serde_json::json!([]), "a developer with no Member is in no Team");
         assert_eq!(body["project_required"], true);
+    }
+
+    #[tokio::test]
+    async fn a_throttled_request_says_when_to_try_again() {
+        let response = Refusal::Throttled(std::time::Duration::from_millis(12_400)).into_response();
+        assert_eq!(
+            response
+                .headers()
+                .get(header::RETRY_AFTER)
+                .unwrap(),
+            "12"
+        );
+        let (status, body) = body_of(response).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(body["error"]["code"], "too_many_requests");
+        assert!(
+            Refusal::Throttled(std::time::Duration::ZERO)
+                .into_response()
+                .headers()
+                .get(header::RETRY_AFTER)
+                .is_some_and(|value| value == "1")
+        );
     }
 
     #[test]

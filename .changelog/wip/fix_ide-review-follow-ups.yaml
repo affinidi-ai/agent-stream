@@ -28,5 +28,14 @@ changes:
         developer's, both Claude Code clients ignored the project already in
         `.claude/settings.local.json` and asked again. They now try the local one next.
   removed: []
-  security: []
+  security:
+    - timestamp: '2026-12-07T13:05:00.000Z'
+      title: Throttle personal key requests and hide other tenants' Members from them
+      description: >-
+        `POST {route}/v1/personal-key` now allows each client address 30 requests a minute,
+        answering 429 with `Retry-After` past that, so unauthenticated callers cannot flood the
+        audit log or hold up other developers' keys. On an IDE Surface owned by a tenant, a
+        Member or Team another tenant owns is treated as absent, so the answer no longer lists
+        another tenant's Team names and ids or reveals that their Member is disabled. Affects
+        unreleased versions only.
   breaking: []
