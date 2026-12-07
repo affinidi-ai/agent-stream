@@ -940,7 +940,10 @@ async fn developer_receives_personal_key(
             .as_array()
             .is_some_and(|projects| projects
                 .iter()
-                .any(|name| name == project.as_str())),
+                .any(|choice| choice["name"] == project.as_str()
+                    && choice["id"]
+                        .as_str()
+                        .is_some_and(|id| !id.is_empty()))),
         "expected project {project:?} among the developer's projects: {}",
         response.text
     );

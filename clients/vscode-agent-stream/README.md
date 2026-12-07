@@ -388,6 +388,61 @@ variants — just set each entry's `model` to a real provider id.
    Requests flow through Agent Stream with your Entra identity, so the
    administrator sees usage, spend, and policy decisions per user/team.
 
+### Claude Code
+
+When Claude Code runs on your own claude.ai seat and an IDE Surface passes its
+requests through to Anthropic, Agent Stream still needs to know who you are and
+which project the work is for. Run **"Agent Stream: Connect Claude Code to this
+workspace"** to set that up for a folder:
+
+1. It picks the folder (asking when several are open) and reads the IDE Surface's
+   bootstrap from `agentStream.endpoint` (only ever from User/Machine settings,
+   never from the repository). The IDE Surface must publish `personal_key_path`;
+   otherwise it does not issue personal keys.
+2. Before signing you in, it checks the folder: an existing
+   `.claude/settings.local.json` must hold a JSON object whose `env` is an object,
+   neither it nor `.claude` may be a symbolic link, and the file is kept out of git
+   (step 6).
+3. It signs you in with Microsoft Entra ID and asks the IDE Surface for a
+   **personal key**, cached in VS Code's SecretStorage. A cached key is reused until
+   7 days, or half its lifetime when that is shorter, are left. Each time you
+   connect, the cached key is first checked against the IDE Surface; a key it no
+   longer accepts (revoked or replaced) is dropped and a new one is issued.
+4. It picks the **project** from the Teams the IDE Surface lists for you: the
+   `X-Agent-Stream-Project` named in the committed `.claude/settings.json` (else the
+   one already in `.claude/settings.local.json`) when it is one of your projects,
+   matched by Team id or by name ignoring case; else your only project; else a list
+   of your projects to choose from. A project that is not one of yours is ignored
+   with a warning. You choose the project by name, and the folder records its Team
+   id. When the IDE Surface does not attribute usage to projects, no project is
+   written; when it requires one and you are in no Team, connecting fails.
+5. It merges `ANTHROPIC_BASE_URL` and `ANTHROPIC_CUSTOM_HEADERS` into the folder's
+   `.claude/settings.local.json`. The header list keeps the committed
+   `.claude/settings.json` header lines and your own local header lines for headers
+   the committed file does not set, then adds the key header and the project
+   header. Every other setting in that file is kept. The file is written with mode
+   `0600`; on Windows it is restricted to your account with `icacls` before the key
+   is written, and nothing is written if that fails.
+6. If the folder is in a git repository, it makes sure the repository's
+   `info/exclude` lists `.claude/settings.local.json`, and it refuses to write the
+   key into a file git already tracks. This needs `git` on `PATH` (outside the
+   folder); when git is missing or cannot read the repository, connecting fails
+   instead of risking a committed key.
+
+The key is personal: do not share it or commit it. Start a new Claude Code session
+in the folder after connecting.
+
+**Renewal.** While VS Code is open (when the extension starts and every 6 hours),
+it renews a key that is within its renewal window with a silent sign-in and
+rewrites every open connected folder, keeping each folder's project. A key renewed
+in another VS Code window reaches the open folders in this one too. If a silent
+sign-in is not possible, it asks you to **Reconnect**. To disconnect a folder,
+remove `ANTHROPIC_BASE_URL` and `ANTHROPIC_CUSTOM_HEADERS` from its
+`.claude/settings.local.json`.
+
+For Claude Code in a terminal without VS Code, use
+[`clients/claude-code-connect`](../claude-code-connect/README.md).
+
 ---
 
 ## How identity flows (why this works)
@@ -400,8 +455,10 @@ variants — just set each entry's `model` to a real provider id.
 | "Must be in group X" | **OPA** reads `input.source_auth.claims.groups` / `.roles` |
 | Cost & usage reporting | Agent Stream dashboards + `GET /v1/spend-report` |
 
-The extension never sees or stores a long-lived secret — VS Code's Microsoft
-account manages token acquisition and refresh.
+For Copilot Chat the extension never sees or stores a long-lived secret — VS
+Code's Microsoft account manages token acquisition and refresh. The one secret it
+stores is the Claude Code personal key, in VS Code's SecretStorage and in the
+connected folder's `.claude/settings.local.json`.
 
 ---
 

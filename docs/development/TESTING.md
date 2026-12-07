@@ -15,6 +15,7 @@ This page says which layer to put them in.
 | Behaviour | [`tests/`](../../tests/), with Gherkin features under [`tests/features/`](../../tests/features/) | A described behaviour end to end, against a real `agent-stream` process, in the project's own vocabulary | A built binary |
 | Appliance testkit | [`tests/appliance/`](../../tests/appliance/README.md) | The whole appliance: traffic, refusals, limits, enrolment, policy, drift, and usage reconciliation | Docker |
 | Dashboard | [`ui-tests/`](../../ui-tests/README.md) for Playwright; Jest beside the dashboard source | The dashboard in a real browser, and its components and helpers | Playwright, or Node.js for Jest |
+| Client | Beside the source of each client under [`clients/`](../../clients/) | The VS Code extension and the Claude Code terminal helper | Node.js, Python 3.9 or later |
 
 Over 300 source files carry inline test modules, there are 4 component-test files, 28
 feature files, and 8 Playwright specs.
@@ -162,6 +163,16 @@ port that [`scripts/_prepare.sh`](../../scripts/_prepare.sh) assigns to that nam
 environment's `cors`, because the dashboard's WebSocket is accepted only from a listed origin.
 Specs select elements only by `data-testid`; the naming convention is in
 [`ui-tests/README.md`](../../ui-tests/README.md).
+
+## Client tests
+
+The VS Code extension and the Claude Code terminal helper under [`clients/`](../../clients/)
+have their own unit tests, which CI runs when anything under `clients/` changes:
+
+```bash
+cd clients/vscode-agent-stream && npm ci --ignore-scripts && npm test
+python3 -I -m unittest discover -s clients/claude-code-connect -p 'test_*.py'
+```
 
 ## Running everything
 
