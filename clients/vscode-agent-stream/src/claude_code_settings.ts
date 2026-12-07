@@ -1,35 +1,61 @@
 /**
  * Pure helpers for connecting Claude Code to an IDE Surface: validating the
- * personal key the gateway issues, deciding when to renew it, choosing the
+ * personal key Agent Stream issues, deciding when to renew it, choosing the
  * project, and merging both into a folder's `.claude/settings.local.json`.
  */
 
 export const PROJECT_HEADER = 'X-Agent-Stream-Project';
 export const RENEW_WITHIN_MS = 7 * 24 * 60 * 60 * 1000;
-export const MAX_PROJECT_LENGTH = 256;
+const MAX_MESSAGE_LENGTH = 500;
+export const MAX_NAME_LENGTH = 256;
 
 const CUSTOM_HEADERS_VAR = 'ANTHROPIC_CUSTOM_HEADERS';
 const BASE_URL_VAR = 'ANTHROPIC_BASE_URL';
 const MAX_KEY_LENGTH = 4096;
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
-const KEY_VALUE = /^[\x21-\x7e]+$/;
-const PROJECT_NAME = /^[\x20-\x7e]+$/;
+const VISIBLE_ASCII = /^[\x21-\x7e]+$/;
+const RESERVED_KEY_HEADERS = new Set(['authorization', 'x-api-key']);
 const RFC3339 = /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
+const CONTROL_CHARACTERS = /[\p{Cc}‎‏‪-‮⁦-⁩]+/gu;
+const LINK_BRACKETS = /[[\]]/g;
+const NO_TEAM =
+  'You are in no Team on this IDE Surface, and it requires every request to name a project. ' +
+  'Ask your Agent Stream administrator to add you to one.';
 
-/** A personal key as the gateway issues it and as it is cached. */
+/** A Team a request may name as its project; requests carry its `id`, people see its `name`. */
+export interface PersonalKeyProject {
+  id: string;
+  name: string;
+}
+
+/** A personal key as Agent Stream issues it and as it is cached. */
 export interface PersonalKey {
   key: string;
   key_id: string;
   header: string;
   identity: string;
   expires_at: string;
-  projects: string[];
+  issued_at: string;
+  /** `null` when the IDE Surface does not attribute usage to projects. */
+  projects: PersonalKeyProject[] | null;
+  project_required: boolean;
 }
 
 export type ProjectChoice =
-  | { kind: 'chosen'; project: string; listed: boolean }
+  | { kind: 'chosen'; project: PersonalKeyProject }
   | { kind: 'none' }
-  | { kind: 'ask'; options: string[] };
+  | { kind: 'ask'; options: PersonalKeyProject[] };
+
+export type ProjectMatch =
+  | { kind: 'found'; project: PersonalKeyProject }
+  | { kind: 'missing' }
+  | { kind: 'ambiguous' };
+
+/** A project value read from a settings file, with the file it came from. */
+export interface ProjectCandidate {
+  value: string;
+  source: string;
+}
 
 export interface LocalSettingsInput {
   baseUrl: string;
@@ -48,15 +74,18 @@ export function isHeaderName(name: string): boolean {
   return HEADER_NAME.test(name);
 }
 
-/** A project name the gateway reads: visible ASCII text, at most 256 characters, trimmed. */
-export function normalizeProjectName(raw: string): string | undefined {
-  const trimmed = raw.trim();
-  return trimmed.length > 0 && trimmed.length <= MAX_PROJECT_LENGTH && PROJECT_NAME.test(trimmed)
-    ? trimmed
-    : undefined;
+/**
+ * Text from Agent Stream or from a repository, made safe to show: control
+ * characters become spaces, square brackets are removed so a notification
+ * cannot render a link, and the result is capped at `max` characters.
+ */
+export function displayable(text: string, max: number = MAX_MESSAGE_LENGTH): string {
+  const cleaned = text.replace(CONTROL_CHARACTERS, ' ').replace(LINK_BRACKETS, '').trim();
+  const characters = Array.from(cleaned);
+  return characters.length > max ? characters.slice(0, max).join('') : cleaned;
 }
 
-export function parseExpiry(value: string): number | undefined {
+function parseTimestamp(value: string): number | undefined {
   if (!RFC3339.test(value)) {
     return undefined;
   }
@@ -64,17 +93,33 @@ export function parseExpiry(value: string): number | undefined {
   return Number.isFinite(millis) ? millis : undefined;
 }
 
+function isProjectId(id: string): boolean {
+  return id.length <= MAX_NAME_LENGTH && VISIBLE_ASCII.test(id);
+}
+
+function parseProjects(value: unknown): PersonalKeyProject[] | null {
+  if (!Array.isArray(value)) {
+    return null;
+  }
+  return value.flatMap((entry: unknown) => {
+    if (!isObject(entry) || typeof entry.id !== 'string' || typeof entry.name !== 'string' || !isProjectId(entry.id)) {
+      return [];
+    }
+    return [{ id: entry.id, name: entry.name.trim() || entry.id }];
+  });
+}
+
 /**
- * Validate a personal-key document, from the gateway or from the cache. The key
- * and header travel in a newline-separated header list, so anything that could
- * break a line is refused.
+ * Validate a personal-key document. The key and header travel in a
+ * newline-separated header list, so anything that could break a line is
+ * refused, as is a header Claude Code sets itself.
  */
-export function parsePersonalKey(payload: unknown): PersonalKey {
+function parseKey(payload: unknown, issuedAt: unknown): PersonalKey {
   if (!isObject(payload)) {
     throw new Error('The personal key response is not a JSON object.');
   }
-  const { key, key_id: keyId, header, identity, expires_at: expiresAt, projects } = payload;
-  if (typeof key !== 'string' || key.length > MAX_KEY_LENGTH || !KEY_VALUE.test(key)) {
+  const { key, key_id: keyId, header, identity, expires_at: expiresAt, projects, project_required: required } = payload;
+  if (typeof key !== 'string' || key.length > MAX_KEY_LENGTH || !VISIBLE_ASCII.test(key)) {
     throw new Error('The personal key response carries no usable key.');
   }
   if (typeof header !== 'string' || !isHeaderName(header)) {
@@ -83,33 +128,59 @@ export function parsePersonalKey(payload: unknown): PersonalKey {
   if (header.toLowerCase() === PROJECT_HEADER.toLowerCase()) {
     throw new Error(`The personal key response names ${PROJECT_HEADER} as its header.`);
   }
-  if (typeof expiresAt !== 'string' || parseExpiry(expiresAt) === undefined) {
+  if (RESERVED_KEY_HEADERS.has(header.toLowerCase())) {
+    throw new Error(
+      `This IDE Surface sends its key in ${header}, which Claude Code sets itself; ask your Agent Stream ` +
+        'administrator to read keys from another header, such as X-Agent-Stream-Key.',
+    );
+  }
+  if (typeof expiresAt !== 'string' || parseTimestamp(expiresAt) === undefined) {
     throw new Error('The personal key response carries no valid expiry.');
   }
-  const names = Array.isArray(projects)
-    ? projects
-        .filter((p): p is string => typeof p === 'string')
-        .map(normalizeProjectName)
-        .filter((p): p is string => p !== undefined)
-    : [];
+  if (typeof issuedAt !== 'string' || parseTimestamp(issuedAt) === undefined) {
+    throw new Error('The personal key carries no valid issue time.');
+  }
   return {
     key,
     key_id: typeof keyId === 'string' ? keyId : '',
     header,
     identity: typeof identity === 'string' ? identity : '',
     expires_at: expiresAt,
-    projects: names,
+    issued_at: issuedAt,
+    projects: parseProjects(projects),
+    project_required: required === true,
   };
 }
 
-/** True when the key expires within the renewal window, or its expiry cannot be read. */
-export function needsRenewal(expiresAt: string, now: number = Date.now(), windowMs: number = RENEW_WITHIN_MS): boolean {
-  const expiry = parseExpiry(expiresAt);
-  return expiry === undefined || expiry - now <= windowMs;
+/** Validate Agent Stream's response, stamping it with the client's issue time. */
+export function parseIssuedKey(payload: unknown, issuedAt: Date = new Date()): PersonalKey {
+  return parseKey(payload, issuedAt.toISOString());
+}
+
+/** Validate a cached key; a record without an issue time is refused, so a new key is issued. */
+export function parseCachedKey(payload: unknown): PersonalKey {
+  return parseKey(payload, isObject(payload) ? payload.issued_at : undefined);
+}
+
+/**
+ * True when the key has expired, its expiry cannot be read, or the time left
+ * is at most seven days or half the key's lifetime, whichever is shorter.
+ */
+export function needsRenewal(
+  key: { expires_at: string; issued_at?: string },
+  now: number = Date.now(),
+): boolean {
+  const expiry = parseTimestamp(key.expires_at);
+  if (expiry === undefined || expiry <= now) {
+    return true;
+  }
+  const issued = key.issued_at === undefined ? undefined : parseTimestamp(key.issued_at);
+  const window = issued === undefined ? RENEW_WITHIN_MS : Math.min(RENEW_WITHIN_MS, (expiry - issued) / 2);
+  return expiry - now <= window;
 }
 
 export function hasExpired(expiresAt: string, now: number = Date.now()): boolean {
-  const expiry = parseExpiry(expiresAt);
+  const expiry = parseTimestamp(expiresAt);
   return expiry === undefined || expiry <= now;
 }
 
@@ -133,25 +204,50 @@ function lineValue(line: string): string {
 }
 
 /**
- * Build the `ANTHROPIC_CUSTOM_HEADERS` value: the committed header lines without
- * any personal-key or project line, then the key line and, when given, the
- * project line.
+ * Build the `ANTHROPIC_CUSTOM_HEADERS` value: the committed header lines
+ * without any personal-key or project line, then the developer's own local
+ * lines for headers the committed file does not set, then the key line and,
+ * when given, the project line.
  */
-export function mergeCustomHeaders(committed: unknown, keyHeader: string, key: string, project?: string): string {
+export function mergeCustomHeaders(
+  committed: unknown,
+  local: unknown,
+  keyHeader: string,
+  key: string,
+  project?: string,
+): string {
   const replaced = new Set([keyHeader.toLowerCase(), PROJECT_HEADER.toLowerCase()]);
-  const kept = headerLines(committed).filter((line) => {
+  const committedLines = headerLines(committed);
+  const committedNames = new Set(committedLines.map(lineName));
+  const kept = committedLines.filter((line) => {
     const name = lineName(line);
     return name === undefined || !replaced.has(name);
   });
-  kept.push(`${keyHeader}: ${key}`);
+  const own = headerLines(local).filter((line) => {
+    const name = lineName(line);
+    return name !== undefined && !replaced.has(name) && !committedNames.has(name);
+  });
+  const lines = [...kept, ...own, `${keyHeader}: ${key}`];
   if (project) {
-    kept.push(`${PROJECT_HEADER}: ${project}`);
+    lines.push(`${PROJECT_HEADER}: ${project}`);
   }
-  return kept.join('\n');
+  return lines.join('\n');
 }
 
 function settingsEnv(settings: unknown): JsonObject | undefined {
   return isObject(settings) && isObject(settings.env) ? settings.env : undefined;
+}
+
+/** A copy of the `env` object of `.claude/settings.local.json`; refuses an `env` that is not an object. */
+export function localEnv(local: unknown): JsonObject {
+  const env = isObject(local) ? local.env : undefined;
+  if (env === undefined) {
+    return {};
+  }
+  if (!isObject(env)) {
+    throw new Error('The "env" entry in .claude/settings.local.json is not a JSON object.');
+  }
+  return { ...env };
 }
 
 /** The value of one header in a settings document's `ANTHROPIC_CUSTOM_HEADERS`. */
@@ -175,33 +271,59 @@ export function sameBaseUrl(a: string, b: string): boolean {
   return a.trim().replace(/\/+$/, '') === b.trim().replace(/\/+$/, '');
 }
 
-export function isProjectListed(project: string, projects: readonly string[]): boolean {
-  const wanted = project.toLowerCase();
-  return projects.some((p) => p.toLowerCase() === wanted);
+/** Find a project by its exact id, else by a name that only one project has, ignoring case. */
+export function resolveProject(candidate: string, projects: readonly PersonalKeyProject[]): ProjectMatch {
+  const exact = projects.find((project) => project.id === candidate);
+  if (exact) {
+    return { kind: 'found', project: exact };
+  }
+  const wanted = candidate.trim().toLowerCase();
+  const named = projects.filter((project) => project.name.trim().toLowerCase() === wanted);
+  if (named.length === 1) {
+    return { kind: 'found', project: named[0] };
+  }
+  return named.length === 0 ? { kind: 'missing' } : { kind: 'ambiguous' };
 }
 
 /**
- * Pick the project: an explicit choice, else the one the committed settings
- * declare, else the caller's only project. With several projects and nothing
- * chosen the caller must be asked; with none, no project is sent.
+ * Pick the project: the one a settings file names when it is one of the
+ * developer's projects, else the only project, else ask. A named project that
+ * is not one of theirs is dropped with a warning, so a repository can only
+ * pick among the developer's own projects. With no projects, none is sent,
+ * unless the IDE Surface requires one.
  */
 export function chooseProject(
-  explicit: string | undefined,
-  declared: string | undefined,
-  projects: readonly string[],
-): ProjectChoice {
-  const chosen = explicit ?? declared;
-  if (chosen !== undefined) {
-    const project = normalizeProjectName(chosen);
-    if (project === undefined) {
-      throw new Error(`A project name must be visible ASCII text of at most ${MAX_PROJECT_LENGTH} characters.`);
+  candidate: ProjectCandidate | undefined,
+  projects: readonly PersonalKeyProject[] | null,
+  required: boolean,
+): { choice: ProjectChoice; warning?: string } {
+  if (projects === null) {
+    return { choice: { kind: 'none' } };
+  }
+  let warned: { warning?: string } = {};
+  if (candidate !== undefined) {
+    const match = resolveProject(candidate.value, projects);
+    if (match.kind === 'found') {
+      return { choice: { kind: 'chosen', project: match.project } };
     }
-    return { kind: 'chosen', project, listed: projects.length === 0 || isProjectListed(project, projects) };
+    const named = displayable(candidate.value, MAX_NAME_LENGTH);
+    warned = {
+      warning:
+        match.kind === 'ambiguous'
+          ? `${candidate.source} names project ${named}, which names more than one of your projects; use its id.`
+          : `${candidate.source} names project ${named}, which is not one of your projects.`,
+    };
   }
   if (projects.length === 1) {
-    return { kind: 'chosen', project: projects[0], listed: true };
+    return { choice: { kind: 'chosen', project: projects[0] }, ...warned };
   }
-  return projects.length === 0 ? { kind: 'none' } : { kind: 'ask', options: [...projects] };
+  if (projects.length > 1) {
+    return { choice: { kind: 'ask', options: [...projects] }, ...warned };
+  }
+  if (required) {
+    throw new Error(NO_TEAM);
+  }
+  return { choice: { kind: 'none' }, ...warned };
 }
 
 export function parseSettingsText(text: string, label: string): JsonObject {
@@ -209,7 +331,7 @@ export function parseSettingsText(text: string, label: string): JsonObject {
   try {
     parsed = JSON.parse(text);
   } catch (error) {
-    throw new Error(`${label} is not valid JSON (${error instanceof Error ? error.message : String(error)}).`);
+    throw new Error(`${label} is not valid JSON (${displayable(error instanceof Error ? error.message : String(error))}).`);
   }
   if (!isObject(parsed)) {
     throw new Error(`${label} does not hold a JSON object.`);
@@ -218,20 +340,18 @@ export function parseSettingsText(text: string, label: string): JsonObject {
 }
 
 /**
- * Merge the gateway settings into an existing `settings.local.json` document,
- * keeping every other key and environment variable. The header lines start from
- * the committed `settings.json`, because Claude Code reads only one
+ * Merge Agent Stream's settings into an existing `settings.local.json`
+ * document, keeping every other key and environment variable. The header lines
+ * start from the committed `settings.json`, because Claude Code reads only one
  * `ANTHROPIC_CUSTOM_HEADERS` value and the local file overrides it.
  */
 export function mergeLocalSettings(local: unknown, committed: unknown, input: LocalSettingsInput): JsonObject {
+  const env = localEnv(local);
   const base: JsonObject = isObject(local) ? { ...local } : {};
-  if (base.env !== undefined && !isObject(base.env)) {
-    throw new Error('The "env" entry in .claude/settings.local.json is not a JSON object.');
-  }
-  const env: JsonObject = { ...(base.env as JsonObject | undefined) };
   env[BASE_URL_VAR] = input.baseUrl;
   env[CUSTOM_HEADERS_VAR] = mergeCustomHeaders(
     settingsEnv(committed)?.[CUSTOM_HEADERS_VAR],
+    env[CUSTOM_HEADERS_VAR],
     input.keyHeader,
     input.key,
     input.project,

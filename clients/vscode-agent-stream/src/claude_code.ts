@@ -5,25 +5,29 @@ import { IdeBootstrap, accessPoint, allowLocalEndpoints, fetchBootstrap } from '
 import {
   COMMITTED_SETTINGS_PATH,
   LOCAL_SETTINGS_PATH,
+  assertWritableSettingsPath,
   protectFromGit,
   readSettings,
   writeLocalSettings,
 } from './claude_code_files';
 import {
+  MAX_NAME_LENGTH,
   PersonalKey,
+  PersonalKeyProject,
   baseUrlFromSettings,
   chooseProject,
   customHeaderValue,
+  displayable,
   hasExpired,
+  localEnv,
   mergeLocalSettings,
   needsRenewal,
-  normalizeProjectName,
-  parsePersonalKey,
+  parseCachedKey,
   projectFromSettings,
   sameBaseUrl,
 } from './claude_code_settings';
 import { log, logError, showLog } from './log';
-import { assertHttpsOrLoopback, issuePersonalKey } from './personal_key';
+import { PersonalKeyError, assertHttpsOrLoopback, issuePersonalKey, keyAccepted } from './personal_key';
 import { bootstrapAuth } from './provider';
 import { EndpointSecurityOptions, validateEndpointBase } from './security';
 
@@ -32,12 +36,13 @@ import { EndpointSecurityOptions, validateEndpointBase } from './security';
  * `agentStream.endpoint`: signs the developer in, obtains a personal key, and
  * writes the endpoint, key and project into the folder's
  * `.claude/settings.local.json`. The key is cached in SecretStorage per
- * endpoint and renewed when the extension activates in a connected folder.
+ * endpoint and renewed in the background while VS Code is open.
  */
 
 export const CONNECT_COMMAND = 'agent-stream.connectClaudeCode';
 const KEY_SECRET_PREFIX = 'agentStream.claudeCode.personalKey:';
 const CONNECTED_FOLDERS_KEY = 'agentStream.claudeCode.connectedFolders';
+const REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 interface ConnectedFolder {
   fsPath: string;
@@ -52,9 +57,9 @@ interface Gateway {
   personalKeyPath: string;
 }
 
-interface OpenConnectedFolder {
-  fsPath: string;
-  local: Record<string, unknown>;
+interface IssuedKey {
+  key: PersonalKey;
+  account: string;
 }
 
 class MissingEndpointError extends Error {
@@ -71,6 +76,10 @@ function serialized<T>(task: () => Promise<T>): Promise<T> {
   const run = keyQueue.then(task, task);
   keyQueue = run.catch(() => undefined);
   return run;
+}
+
+function secretName(endpoint: string): string {
+  return `${KEY_SECRET_PREFIX}${endpoint}`;
 }
 
 async function trustedGateway(endpoint: string = accessPoint()): Promise<Gateway> {
@@ -92,12 +101,12 @@ async function trustedGateway(endpoint: string = accessPoint()): Promise<Gateway
 }
 
 async function cachedKey(context: vscode.ExtensionContext, endpoint: string): Promise<PersonalKey | undefined> {
-  const raw = await context.secrets.get(`${KEY_SECRET_PREFIX}${endpoint}`);
+  const raw = await context.secrets.get(secretName(endpoint));
   if (!raw) {
     return undefined;
   }
   try {
-    return parsePersonalKey(JSON.parse(raw));
+    return parseCachedKey(JSON.parse(raw));
   } catch {
     log('Ignoring an unreadable cached personal key.');
     return undefined;
@@ -105,20 +114,43 @@ async function cachedKey(context: vscode.ExtensionContext, endpoint: string): Pr
 }
 
 async function storeKey(context: vscode.ExtensionContext, endpoint: string, key: PersonalKey): Promise<void> {
-  await context.secrets.store(`${KEY_SECRET_PREFIX}${endpoint}`, JSON.stringify(key));
+  await context.secrets.store(secretName(endpoint), JSON.stringify(key));
 }
 
-async function issueKey(gateway: Gateway, interactive: boolean): Promise<PersonalKey | undefined> {
+async function issueKey(gateway: Gateway, interactive: boolean): Promise<IssuedKey | undefined> {
   const session = await acquireToken(interactive, resolveEntraConfig(bootstrapAuth(gateway.bootstrap)));
   if (!session) {
     return undefined;
   }
   const key = await issuePersonalKey(gateway.url, gateway.personalKeyPath, session.accessToken, gateway.securityOptions);
   log(`Issued a personal key (key id ${key.key_id || 'unknown'}, expires ${key.expires_at}).`);
-  return key;
+  return { key, account: session.account.label };
 }
 
-function connectedFolders(context: vscode.ExtensionContext): ConnectedFolder[] {
+/**
+ * Whether Agent Stream still accepts the cached key. A key it answers 401 for
+ * was revoked or replaced, so it is dropped from the cache; any other answer,
+ * or no answer, keeps it.
+ */
+async function stillAccepted(context: vscode.ExtensionContext, gateway: Gateway, key: PersonalKey): Promise<boolean> {
+  const modelsPath = typeof gateway.bootstrap.models_path === 'string' ? gateway.bootstrap.models_path.trim() : '';
+  if (!modelsPath) {
+    return true;
+  }
+  try {
+    if (await keyAccepted(gateway.url, modelsPath, key, gateway.securityOptions)) {
+      return true;
+    }
+  } catch (error) {
+    logError('Could not check the cached personal key; keeping it', error);
+    return true;
+  }
+  log('The cached personal key is no longer accepted; issuing a new one.');
+  await context.secrets.delete(secretName(gateway.endpoint));
+  return false;
+}
+
+function rememberedFolders(context: vscode.ExtensionContext): ConnectedFolder[] {
   const raw = context.globalState.get<unknown>(CONNECTED_FOLDERS_KEY);
   return Array.isArray(raw)
     ? raw.filter(
@@ -129,7 +161,7 @@ function connectedFolders(context: vscode.ExtensionContext): ConnectedFolder[] {
 }
 
 async function rememberFolder(context: vscode.ExtensionContext, fsPath: string, endpoint: string): Promise<void> {
-  const others = connectedFolders(context).filter((entry) => entry.fsPath !== fsPath);
+  const others = rememberedFolders(context).filter((entry) => entry.fsPath !== fsPath);
   await context.globalState.update(CONNECTED_FOLDERS_KEY, [...others, { fsPath, endpoint }]);
 }
 
@@ -142,6 +174,19 @@ async function readCommitted(fsPath: string): Promise<Record<string, unknown> | 
   }
 }
 
+async function protect(fsPath: string): Promise<void> {
+  if ((await protectFromGit(fsPath)) === 'excluded') {
+    log(`Added ${LOCAL_SETTINGS_PATH} to the git exclude file for ${fsPath}.`);
+  }
+}
+
+/** The checks that need no sign-in, so a folder that cannot take a key fails before one is issued. */
+async function checkFolder(fsPath: string): Promise<void> {
+  await assertWritableSettingsPath(fsPath);
+  localEnv(await readSettings(fsPath, LOCAL_SETTINGS_PATH));
+  await protect(fsPath);
+}
+
 async function writeFolder(fsPath: string, endpoint: string, key: PersonalKey, project?: string): Promise<void> {
   const committed = await readCommitted(fsPath);
   const local = await readSettings(fsPath, LOCAL_SETTINGS_PATH);
@@ -151,30 +196,31 @@ async function writeFolder(fsPath: string, endpoint: string, key: PersonalKey, p
     key: key.key,
     project,
   });
-  const protection = await protectFromGit(fsPath);
-  if (protection === 'excluded') {
-    log(`Added ${LOCAL_SETTINGS_PATH} to the git exclude file for ${fsPath}.`);
-  }
+  await protect(fsPath);
   await writeLocalSettings(fsPath, settings);
   log(`Wrote ${LOCAL_SETTINGS_PATH} in ${fsPath}${project ? ` for project ${project}` : ''}.`);
 }
 
-async function openConnectedFolders(context: vscode.ExtensionContext, endpoint: string): Promise<OpenConnectedFolder[]> {
+function pointsAt(local: Record<string, unknown> | undefined, endpoint: string): boolean {
+  return local !== undefined && sameBaseUrl(baseUrlFromSettings(local) ?? '', endpoint);
+}
+
+/** The open workspace folders connected to `endpoint` whose local settings still point at it. */
+async function connectedFolders(context: vscode.ExtensionContext, endpoint: string): Promise<string[]> {
   const connected = new Set(
-    connectedFolders(context)
+    rememberedFolders(context)
       .filter((entry) => entry.endpoint === endpoint)
       .map((entry) => entry.fsPath),
   );
-  const result: OpenConnectedFolder[] = [];
+  const result: string[] = [];
   for (const folder of vscode.workspace.workspaceFolders ?? []) {
     const fsPath = folder.uri.fsPath;
     if (folder.uri.scheme !== 'file' || !connected.has(fsPath)) {
       continue;
     }
     try {
-      const local = await readSettings(fsPath, LOCAL_SETTINGS_PATH);
-      if (local && sameBaseUrl(baseUrlFromSettings(local) ?? '', endpoint)) {
-        result.push({ fsPath, local });
+      if (pointsAt(await readSettings(fsPath, LOCAL_SETTINGS_PATH), endpoint)) {
+        result.push(fsPath);
       } else {
         log(`${fsPath} no longer points Claude Code at ${endpoint}; leaving it unchanged.`);
       }
@@ -185,40 +231,50 @@ async function openConnectedFolders(context: vscode.ExtensionContext, endpoint: 
   return result;
 }
 
-async function syncFolders(folders: OpenConnectedFolder[], endpoint: string, key: PersonalKey): Promise<void> {
-  for (const folder of folders) {
-    if (customHeaderValue(folder.local, key.header) === key.key) {
-      continue;
-    }
+/**
+ * Write `key` into each folder that does not carry it yet, keeping the
+ * project already in the folder's local settings. Each write re-reads the
+ * folder inside the key queue, so it never overwrites a newer write.
+ */
+async function syncFolders(folders: string[], endpoint: string, key: PersonalKey): Promise<void> {
+  for (const fsPath of folders) {
     try {
-      const project = normalizeProjectName(projectFromSettings(folder.local) ?? '');
-      await writeFolder(folder.fsPath, endpoint, key, project);
+      await serialized(async () => {
+        const local = await readSettings(fsPath, LOCAL_SETTINGS_PATH);
+        if (pointsAt(local, endpoint) && customHeaderValue(local, key.header) !== key.key) {
+          await writeFolder(fsPath, endpoint, key, projectFromSettings(local));
+        }
+      });
     } catch (error) {
-      logError(`Could not update the personal key in ${folder.fsPath}`, error);
+      logError(`Could not update the personal key in ${fsPath}`, error);
     }
   }
 }
 
-function promptReconnect(): void {
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Ask once per session to reconnect; `reason` replaces the sign-in suggestion when signing in again would not help. */
+function promptReconnect(reason?: string): void {
   if (reconnectPrompted) {
     return;
   }
   reconnectPrompted = true;
-  void vscode.window
-    .showWarningMessage(
-      'Agent Stream: the personal key Claude Code uses in this workspace needs renewing. Sign in again to renew it.',
-      'Reconnect',
-    )
-    .then((choice) => {
-      if (choice === 'Reconnect') {
-        void vscode.commands.executeCommand(CONNECT_COMMAND);
-      }
-    });
+  const message =
+    reason === undefined
+      ? 'Agent Stream: the personal key Claude Code uses in this workspace needs renewing. Sign in again to renew it.'
+      : `Agent Stream could not renew the personal key Claude Code uses in this workspace: ${reason}`;
+  void vscode.window.showWarningMessage(message, 'Reconnect').then((choice) => {
+    if (choice === 'Reconnect') {
+      void vscode.commands.executeCommand(CONNECT_COMMAND);
+    }
+  });
 }
 
 async function renewSilently(context: vscode.ExtensionContext, endpoint: string): Promise<PersonalKey | undefined> {
   const current = await cachedKey(context, endpoint);
-  if (current && !needsRenewal(current.expires_at)) {
+  if (current && !needsRenewal(current)) {
     return current;
   }
   try {
@@ -228,12 +284,13 @@ async function renewSilently(context: vscode.ExtensionContext, endpoint: string)
       promptReconnect();
       return current;
     }
-    await storeKey(context, endpoint, fresh);
-    return fresh;
+    await storeKey(context, endpoint, fresh.key);
+    reconnectPrompted = false;
+    return fresh.key;
   } catch (error) {
     logError('Could not renew the personal key', error);
     if (!current || hasExpired(current.expires_at)) {
-      promptReconnect();
+      promptReconnect(error instanceof PersonalKeyError && error.status === 401 ? undefined : errorText(error));
     }
     return current;
   }
@@ -241,18 +298,31 @@ async function renewSilently(context: vscode.ExtensionContext, endpoint: string)
 
 /**
  * Bring every open connected folder up to date with the cached key, renewing
- * it first with a silent sign-in when it expires within the renewal window.
+ * it first with a silent sign-in when it is within its renewal window.
  */
 async function refreshConnectedFolders(context: vscode.ExtensionContext): Promise<void> {
   const endpoint = accessPoint();
   if (!endpoint) {
     return;
   }
-  const folders = await openConnectedFolders(context, endpoint);
+  const folders = await connectedFolders(context, endpoint);
   if (folders.length === 0) {
     return;
   }
   const key = await serialized(() => renewSilently(context, endpoint));
+  if (key) {
+    await syncFolders(folders, endpoint, key);
+  }
+}
+
+/** Bring every open connected folder up to date with the cached key, without issuing one. */
+async function syncFromCache(context: vscode.ExtensionContext): Promise<void> {
+  const endpoint = accessPoint();
+  if (!endpoint) {
+    return;
+  }
+  const folders = await connectedFolders(context, endpoint);
+  const key = folders.length > 0 ? await cachedKey(context, endpoint) : undefined;
   if (key) {
     await syncFolders(folders, endpoint, key);
   }
@@ -276,37 +346,52 @@ async function pickFolder(): Promise<vscode.WorkspaceFolder | undefined> {
 /** The project for the folder, `{}` for none, or `undefined` when the developer cancelled. */
 async function pickProject(
   committed: Record<string, unknown> | undefined,
-  projects: string[],
-): Promise<{ project?: string } | undefined> {
-  const choice = chooseProject(undefined, projectFromSettings(committed), projects);
+  local: Record<string, unknown> | undefined,
+  key: PersonalKey,
+): Promise<{ project?: PersonalKeyProject } | undefined> {
+  const declared = projectFromSettings(committed);
+  const current = projectFromSettings(local);
+  const candidate =
+    declared !== undefined
+      ? { value: declared, source: COMMITTED_SETTINGS_PATH }
+      : current !== undefined
+        ? { value: current, source: LOCAL_SETTINGS_PATH }
+        : undefined;
+  const { choice, warning } = chooseProject(candidate, key.projects, key.project_required);
+  if (warning) {
+    void vscode.window.showWarningMessage(`Agent Stream: ${warning}`);
+  }
   if (choice.kind === 'none') {
     return {};
   }
-  if (choice.kind === 'ask') {
-    const picked = await vscode.window.showQuickPick(choice.options, {
+  if (choice.kind === 'chosen') {
+    return { project: choice.project };
+  }
+  const picked = await vscode.window.showQuickPick(
+    choice.options.map((project) => ({
+      label: displayable(project.name, MAX_NAME_LENGTH),
+      description: displayable(project.id, MAX_NAME_LENGTH),
+      project,
+    })),
+    {
       title: 'Agent Stream: which project is this workspace for?',
       placeHolder: 'Claude Code usage in this folder counts against the project you choose',
+      matchOnDescription: true,
       ignoreFocusOut: true,
-    });
-    return picked === undefined ? undefined : { project: picked };
-  }
-  if (!choice.listed) {
-    void vscode.window.showWarningMessage(
-      `Agent Stream: project "${choice.project}" is not one of your projects (${projects.join(', ')}); ` +
-        'the gateway refuses requests that name it.',
-    );
-  }
-  return { project: choice.project };
+    },
+  );
+  return picked === undefined ? undefined : { project: picked.project };
 }
 
+/** The key to write, reusing the cached one while it is outside its renewal window and still accepted. */
 async function obtainKey(
   context: vscode.ExtensionContext,
   gateway: Gateway,
-): Promise<{ key: PersonalKey; issued: boolean }> {
+): Promise<{ key: PersonalKey; issued: boolean; who: string }> {
   return serialized(async () => {
     const cached = await cachedKey(context, gateway.endpoint);
-    if (cached && !needsRenewal(cached.expires_at)) {
-      return { key: cached, issued: false };
+    if (cached && !needsRenewal(cached) && (await stillAccepted(context, gateway, cached))) {
+      return { key: cached, issued: false, who: cached.identity };
     }
     const fresh = await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Notification, title: 'Agent Stream: signing in for a personal key…' },
@@ -315,45 +400,53 @@ async function obtainKey(
     if (!fresh) {
       throw new Error('Sign-in did not return a session.');
     }
-    await storeKey(context, gateway.endpoint, fresh);
-    return { key: fresh, issued: true };
+    await storeKey(context, gateway.endpoint, fresh.key);
+    reconnectPrompted = false;
+    return { key: fresh.key, issued: true, who: fresh.account };
   });
 }
 
+function projectSummary(key: PersonalKey, project: PersonalKeyProject | undefined): string {
+  if (key.projects === null) {
+    return '';
+  }
+  return project ? `, project ${displayable(project.name, MAX_NAME_LENGTH)}` : ', no project';
+}
+
 async function connect(context: vscode.ExtensionContext): Promise<void> {
-  const gateway = await vscode.window.withProgress(
-    { location: vscode.ProgressLocation.Notification, title: 'Agent Stream: contacting the IDE Surface…' },
-    () => trustedGateway(),
-  );
-  const { key, issued } = await obtainKey(context, gateway);
   const folder = await pickFolder();
   if (!folder) {
     return;
   }
   const fsPath = folder.uri.fsPath;
+  const gateway = await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Notification, title: 'Agent Stream: contacting the IDE Surface…' },
+    () => trustedGateway(),
+  );
+  await checkFolder(fsPath);
+  const { key, issued, who } = await obtainKey(context, gateway);
+  if (issued) {
+    const others = (await connectedFolders(context, gateway.endpoint)).filter((other) => other !== fsPath);
+    await syncFolders(others, gateway.endpoint, key);
+  }
   const committed = await readCommitted(fsPath);
-  const choice = await pickProject(committed, key.projects);
+  const choice = await pickProject(committed, await readSettings(fsPath, LOCAL_SETTINGS_PATH), key);
   if (!choice) {
     return;
   }
   const declaredBaseUrl = baseUrlFromSettings(committed);
   if (declaredBaseUrl && !sameBaseUrl(declaredBaseUrl, gateway.endpoint)) {
     void vscode.window.showWarningMessage(
-      `Agent Stream: ${COMMITTED_SETTINGS_PATH} points Claude Code at ${declaredBaseUrl}; ` +
+      `Agent Stream: ${COMMITTED_SETTINGS_PATH} points Claude Code at ${displayable(declaredBaseUrl)}; ` +
         `${LOCAL_SETTINGS_PATH} now overrides it with ${gateway.endpoint}.`,
     );
   }
-  await writeFolder(fsPath, gateway.endpoint, key, choice.project);
+  await serialized(() => writeFolder(fsPath, gateway.endpoint, key, choice.project?.id));
   await rememberFolder(context, fsPath, gateway.endpoint);
-  if (issued) {
-    const others = (await openConnectedFolders(context, gateway.endpoint)).filter((f) => f.fsPath !== fsPath);
-    await syncFolders(others, gateway.endpoint, key);
-  }
-  const who = key.identity ? ` as ${key.identity}` : '';
-  const project = choice.project ? `, project ${choice.project}` : ', no project';
+  const account = displayable(who, MAX_NAME_LENGTH);
   void vscode.window.showInformationMessage(
-    `Agent Stream: Claude Code in "${folder.name}" is connected${who}${project}. ` +
-      'Start a new Claude Code session there to use it.',
+    `Agent Stream: Claude Code in "${folder.name}" is connected${account ? ` as ${account}` : ''}` +
+      `${projectSummary(key, choice.project)}. Start a new Claude Code session there to use it.`,
   );
 }
 
@@ -370,10 +463,11 @@ async function runConnect(context: vscode.ExtensionContext): Promise<void> {
       }
       return;
     }
-    const choice = await vscode.window.showErrorMessage(
-      `Agent Stream: ${error instanceof Error ? error.message : String(error)}`,
-      'Show Logs',
-    );
+    const signInAgain =
+      error instanceof PersonalKeyError && error.status === 401
+        ? ' Sign in again with "Agent Stream: Sign in with Microsoft Entra ID", then connect again.'
+        : '';
+    const choice = await vscode.window.showErrorMessage(`Agent Stream: ${errorText(error)}${signInAgain}`, 'Show Logs');
     if (choice === 'Show Logs') {
       showLog();
     }
@@ -384,9 +478,16 @@ export function registerClaudeCode(context: vscode.ExtensionContext): void {
   const refresh = () => {
     refreshConnectedFolders(context).catch((error) => logError('Refreshing Claude Code folders failed', error));
   };
+  const timer = setInterval(refresh, REFRESH_INTERVAL_MS);
   context.subscriptions.push(
     vscode.commands.registerCommand(CONNECT_COMMAND, () => runConnect(context)),
     vscode.workspace.onDidChangeWorkspaceFolders(refresh),
+    context.secrets.onDidChange((event) => {
+      if (event.key.startsWith(KEY_SECRET_PREFIX)) {
+        syncFromCache(context).catch((error) => logError('Updating Claude Code folders from the cached key failed', error));
+      }
+    }),
+    { dispose: () => clearInterval(timer) },
   );
   refresh();
 }

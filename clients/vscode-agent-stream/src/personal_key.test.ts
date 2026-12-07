@@ -1,23 +1,37 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { PersonalKeyError, assertHttpsOrLoopback, issuePersonalKey } from './personal_key';
+import { parseIssuedKey } from './claude_code_settings';
+import { PersonalKeyError, assertHttpsOrLoopback, issuePersonalKey, keyAccepted, readBodyText } from './personal_key';
 
 const securityOptions = { lookup: async () => [{ address: '203.0.113.10' }] };
 const endpoint = new URL('https://agent-stream.example.com/ide');
+
+const body = {
+  key: 'assec_8fJk2LmN0pQrStUvWxYz',
+  key_id: 'askey_01HZX3Y4Z5',
+  header: 'X-Agent-Stream-Key',
+  identity: 'dana@example.com',
+  expires_at: '2027-03-01T00:00:00Z',
+  projects: [{ id: '7d0c5a52-3b8e-4d7a-9f1e-2c6b8a4e1f01', name: 'Payments' }],
+  project_required: true,
+};
 
 interface Captured {
   url?: string;
   init?: RequestInit;
 }
 
-async function withFetch(response: Response, run: (captured: Captured) => Promise<void>): Promise<void> {
+async function withFetch(
+  respond: Response | (() => Promise<Response>),
+  run: (captured: Captured) => Promise<void>,
+): Promise<void> {
   const originalFetch = globalThis.fetch;
   const captured: Captured = {};
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     captured.url = String(input);
     captured.init = init;
-    return response;
+    return typeof respond === 'function' ? respond() : respond;
   }) as typeof fetch;
   try {
     await run(captured);
@@ -26,22 +40,30 @@ async function withFetch(response: Response, run: (captured: Captured) => Promis
   }
 }
 
-function json(status: number, body: unknown): Response {
-  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+function json(status: number, payload: unknown): Response {
+  return new Response(JSON.stringify(payload), { status, headers: { 'Content-Type': 'application/json' } });
+}
+
+function stalledBody(onCancel: () => void): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('{"key":'));
+    },
+    cancel() {
+      onCancel();
+    },
+  });
 }
 
 test('issuePersonalKey posts the bearer token to the bootstrap path and returns the key', async () => {
-  const body = {
-    key: 'ask_secret',
-    key_id: 'key_9',
-    header: 'X-Agent-Stream-Key',
-    identity: 'dana@example.com',
-    expires_at: '2027-03-01T00:00:00Z',
-    projects: ['payments'],
-  };
   await withFetch(json(200, body), async (captured) => {
+    const before = Date.now();
     const key = await issuePersonalKey(endpoint, '/v1/personal-key', 'entra-token', securityOptions);
-    assert.deepEqual(key, body);
+    const issuedAt = Date.parse(key.issued_at);
+    assert.ok(issuedAt >= before && issuedAt <= Date.now());
+    assert.deepEqual(key, parseIssuedKey(body, new Date(issuedAt)));
+    assert.equal(key.projects?.[0].id, '7d0c5a52-3b8e-4d7a-9f1e-2c6b8a4e1f01');
+    assert.equal(key.project_required, true);
     assert.equal(captured.url, 'https://agent-stream.example.com/ide/v1/personal-key');
     assert.equal(captured.init?.method, 'POST');
     assert.equal(captured.init?.redirect, 'manual');
@@ -52,7 +74,7 @@ test('issuePersonalKey posts the bearer token to the bootstrap path and returns 
   });
 });
 
-test('issuePersonalKey reports the gateway error message and code', async () => {
+test('issuePersonalKey reports the server error message with its status', async () => {
   const refusal = json(403, {
     error: { message: 'You are not permitted to use this IDE Surface.', type: 'forbidden', code: 'sign_in_refused' },
   });
@@ -62,8 +84,22 @@ test('issuePersonalKey reports the gateway error message and code', async () => 
       (error: unknown) =>
         error instanceof PersonalKeyError &&
         error.status === 403 &&
-        error.code === 'sign_in_refused' &&
         error.message === 'You are not permitted to use this IDE Surface.',
+    );
+  });
+});
+
+test('issuePersonalKey strips control characters and link brackets from the server message', async () => {
+  const refusal = json(401, {
+    error: { message: 'Sign-in failed.\n[Fix it](command:workbench.action.terminal.new)', type: 'unauthorized', code: 'x' },
+  });
+  await withFetch(refusal, async () => {
+    await assert.rejects(
+      issuePersonalKey(endpoint, '/v1/personal-key', 'entra-token', securityOptions),
+      (error: unknown) =>
+        error instanceof PersonalKeyError &&
+        error.status === 401 &&
+        error.message === 'Sign-in failed. Fix it(command:workbench.action.terminal.new)',
     );
   });
 });
@@ -72,7 +108,10 @@ test('issuePersonalKey falls back to the status when the error body is not JSON'
   await withFetch(new Response('upstream down', { status: 503 }), async () => {
     await assert.rejects(
       issuePersonalKey(endpoint, '/v1/personal-key', 'entra-token', securityOptions),
-      /HTTP 503/,
+      (error: unknown) =>
+        error instanceof PersonalKeyError &&
+        error.status === 503 &&
+        error.message === 'Agent Stream refused to issue a personal key (HTTP 503).',
     );
   });
 });
@@ -93,6 +132,13 @@ test('issuePersonalKey refuses a malformed key before returning it', async () =>
   });
 });
 
+test('issuePersonalKey refuses a response body over 1 MiB', async () => {
+  const huge = new Response(`{"padding":"${'a'.repeat(1024 * 1024)}"}`, { status: 200 });
+  await withFetch(huge, async () => {
+    await assert.rejects(issuePersonalKey(endpoint, '/v1/personal-key', 't', securityOptions), /larger than 1 MiB/);
+  });
+});
+
 test('issuePersonalKey keeps the request under the endpoint and off plain HTTP', async () => {
   await withFetch(json(200, {}), async (captured) => {
     await assert.rejects(
@@ -102,6 +148,73 @@ test('issuePersonalKey keeps the request under the endpoint and off plain HTTP',
     await assert.rejects(issuePersonalKey(endpoint, '/../admin', 't', securityOptions), /traversal/);
     await assert.rejects(
       issuePersonalKey(new URL('http://agent-stream.example.com/ide'), '/v1/personal-key', 't', securityOptions),
+      /HTTPS/,
+    );
+    assert.equal(captured.url, undefined);
+  });
+});
+
+test('readBodyText returns a body within the limit', async () => {
+  assert.equal(await readBodyText(new Response('{"ok":true}'), Date.now() + 1000), '{"ok":true}');
+  assert.equal(await readBodyText(new Response(null, { status: 204 }), Date.now() + 1000), '');
+});
+
+test('readBodyText gives up at the deadline and cancels the body stream', async () => {
+  let cancelled = false;
+  const response = new Response(stalledBody(() => (cancelled = true)));
+  await assert.rejects(readBodyText(response, Date.now() + 50), /did not finish its response in time/);
+  assert.equal(cancelled, true);
+});
+
+test('readBodyText refuses more than 1 MiB and cancels the body stream', async () => {
+  let cancelled = false;
+  const chunk = new Uint8Array(512 * 1024);
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      controller.enqueue(chunk);
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  await assert.rejects(readBodyText(new Response(stream), Date.now() + 5000), /larger than 1 MiB/);
+  assert.equal(cancelled, true);
+});
+
+test('keyAccepted sends the key in its header to the models path and reads 401 as refused', async () => {
+  const key = parseIssuedKey(body);
+  await withFetch(new Response('{"error":{}}', { status: 401 }), async (captured) => {
+    assert.equal(await keyAccepted(endpoint, '/v1/models', key, securityOptions), false);
+    assert.equal(captured.url, 'https://agent-stream.example.com/ide/v1/models');
+    assert.equal(captured.init?.method, 'GET');
+    assert.equal(captured.init?.redirect, 'manual');
+    const headers = captured.init?.headers as Record<string, string>;
+    assert.equal(headers['X-Agent-Stream-Key'], 'assec_8fJk2LmN0pQrStUvWxYz');
+    assert.equal(headers.Authorization, undefined);
+  });
+});
+
+test('keyAccepted keeps the key for any status other than 401', async () => {
+  const key = parseIssuedKey(body);
+  for (const status of [200, 403, 404, 429, 500, 503]) {
+    await withFetch(new Response('{}', { status }), async () => {
+      assert.equal(await keyAccepted(endpoint, '/v1/models', key, securityOptions), true, `HTTP ${status}`);
+    });
+  }
+  await withFetch(new Response('', { status: 302, headers: { Location: 'https://evil.example.com' } }), async () => {
+    assert.equal(await keyAccepted(endpoint, '/v1/models', key, securityOptions), true);
+  });
+});
+
+test('keyAccepted throws on a network error and refuses to leave the endpoint', async () => {
+  const key = parseIssuedKey(body);
+  await withFetch(() => Promise.reject(new TypeError('fetch failed')), async () => {
+    await assert.rejects(keyAccepted(endpoint, '/v1/models', key, securityOptions), /fetch failed/);
+  });
+  await withFetch(json(200, {}), async (captured) => {
+    await assert.rejects(keyAccepted(endpoint, 'https://evil.example.com/v1/models', key, securityOptions), /absolute URL/);
+    await assert.rejects(
+      keyAccepted(new URL('http://agent-stream.example.com/ide'), '/v1/models', key, securityOptions),
       /HTTPS/,
     );
     assert.equal(captured.url, undefined);

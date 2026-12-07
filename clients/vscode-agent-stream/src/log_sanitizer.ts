@@ -4,6 +4,7 @@ const BEARER_TOKEN = /\bBearer\s+([A-Za-z0-9._~+\/-]+=*)/gi;
 const BASIC_TOKEN = /\bBasic\s+([A-Za-z0-9._~+\/-]+=*)/gi;
 const AUTH_HEADER = /\b(Authorization|Proxy-Authorization|X-Agent-Stream-Upstream-Authorization)\s*[:=]\s*(?:(Bearer|Basic)\s+)?([^,;\s]+)/gi;
 const SECRET_HEADER = /\b(X-Api-Key|Api-Key|ApiKey|X-Agent-Stream-Key|Ocp-Apim-Subscription-Key|Cookie|Set-Cookie)\s*[:=]\s*([^\r\n]+)/gi;
+const PERSONAL_KEY = /assec_[A-Za-z0-9_-]+/g;
 const JWT = /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g;
 const SENSITIVE_QUERY_KEYS = /^(access_token|api[-_]?key|apikey|authorization|client_secret|code|id_token|password|refresh_token|secret|token|x-api-key)$/i;
 const SENSITIVE_FIELD = /(?<![?&A-Za-z0-9_-])(["']?)(access_token|api[-_]?key|apikey|authorization|client_secret|id_token|password|refresh_token|secret|token|x-api-key)(\1)\s*[:=]\s*("[^"]*"|'[^']*'|[^,;&\s}]+)/gi;
@@ -33,6 +34,7 @@ export function sanitizeLogMessage(message: string): string {
     .replace(AUTH_HEADER, '$1: [redacted]')
     .replace(SECRET_HEADER, '$1: [redacted]')
     .replace(JWT, '[redacted-jwt]')
+    .replace(PERSONAL_KEY, '[redacted]')
     .replace(/https?:\/\/[^\s)]+/gi, redactSensitiveUrl)
     .replace(SENSITIVE_FIELD, (_match, keyOpen: string, key: string, keyClose: string, value: string) => {
       const quote = value.startsWith('"') ? '"' : value.startsWith("'") ? "'" : '';
