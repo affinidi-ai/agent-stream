@@ -21,6 +21,13 @@ changes:
         and silently reissues one the IDE Surface no longer accepts, instead of only renewing by
         expiry.
   fixed:
+    - timestamp: '2026-12-07T13:05:00.000Z'
+      title: Send the high thinking budget when a request asks for xhigh or max effort
+      description: >-
+        An `xhigh` or `max` reasoning effort sent to a model that takes a thinking-token budget
+        (Claude 4.5 and earlier, Gemini) went out with the medium budget of 4096 tokens, less
+        than `high` gets. Both now take the `high` budget of 16384 tokens, which is also what
+        policy already saw.
     - timestamp: '2026-12-07T12:20:31.000Z'
       title: Use the local project when the committed one is not the developer's
       description: >-
