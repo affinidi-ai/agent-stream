@@ -136,9 +136,15 @@ impl DIDCommClient {
             .await
             .map_err(|e| format!("Failed to initialize ATM: {}", e))?;
 
-        let profile = ATMProfile::new(&atm, alias, did, mediator_did)
-            .await
-            .map_err(|e| format!("Failed to create ATM profile: {:?}", e))?;
+        let shutdown = ShutdownGuard::new(&atm);
+        let profile = match ATMProfile::new(&atm, alias, did, mediator_did).await {
+            Ok(profile) => profile,
+            Err(e) => {
+                shutdown.shutdown().await;
+                return Err(format!("Failed to create ATM profile: {:?}", e));
+            }
+        };
+        shutdown.disarm();
 
         Ok(Self {
             atm: Arc::new(atm),
@@ -179,6 +185,17 @@ impl DIDCommClient {
             .map_err(|e| format!("Failed to enable WebSocket: {:?}", e))?;
         self.profile = profile;
         Ok(())
+    }
+
+    /// Enables the WebSocket and hands the client back. When enabling fails, or
+    /// this future is dropped first, the ATM is shut down, since no caller holds
+    /// the client yet.
+    pub async fn into_live_stream(mut self) -> Result<Self, String> {
+        let shutdown = self.shutdown_guard();
+        self.enable_websocket()
+            .await?;
+        shutdown.disarm();
+        Ok(self)
     }
 
     pub async fn register_profile(&mut self) -> Result<(), String> {
@@ -246,6 +263,13 @@ impl DIDCommClient {
         &self.atm
     }
 
+    /// Returns a guard that shuts this client's ATM down when dropped. The ATM
+    /// runs background tasks that keep it alive after the client is dropped, so
+    /// a client that is not handed on must be shut down on every return path.
+    pub fn shutdown_guard(&self) -> ShutdownGuard {
+        ShutdownGuard::new(&self.atm)
+    }
+
     pub fn profile(&self) -> &Arc<ATMProfile> {
         &self.profile
     }
@@ -264,8 +288,91 @@ impl DIDCommClient {
     }
 }
 
+/// Shuts an ATM down when dropped, unless it was shut down in place with
+/// [`ShutdownGuard::shutdown`] or released with [`ShutdownGuard::disarm`].
+#[must_use]
+pub struct ShutdownGuard {
+    atm: Option<ATM>,
+}
+
+impl ShutdownGuard {
+    pub(crate) fn new(atm: &ATM) -> Self {
+        Self { atm: Some(atm.clone()) }
+    }
+
+    pub async fn shutdown(mut self) {
+        if let Some(atm) = self.atm.take() {
+            let _ = tokio::spawn(async move { atm.graceful_shutdown().await }).await;
+        }
+    }
+
+    pub fn disarm(mut self) {
+        self.atm = None;
+    }
+}
+
+impl Drop for ShutdownGuard {
+    fn drop(&mut self) {
+        let Some(atm) = self.atm.take() else {
+            return;
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                handle.spawn(async move { atm.graceful_shutdown().await });
+            }
+            Err(_) => tracing::warn!("ATM dropped outside a Tokio runtime; it could not be shut down"),
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::time::Duration;
+
+    use super::DIDCommClient;
+
+    pub(crate) async fn client() -> DIDCommClient {
+        DIDCommClient::new("did:example:client".to_string(), Vec::new(), None, None)
+            .await
+            .unwrap()
+    }
+
+    pub(crate) fn alive_tasks() -> usize {
+        tokio::runtime::Handle::current()
+            .metrics()
+            .num_alive_tasks()
+    }
+
+    pub(crate) async fn settled_alive_tasks() -> usize {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let before = alive_tasks();
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                if alive_tasks() == before {
+                    return before;
+                }
+            }
+        })
+        .await
+        .expect("task count did not settle")
+    }
+
+    pub(crate) async fn alive_tasks_return_to(baseline: usize) -> bool {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while alive_tasks() > baseline {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .is_ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use futures::FutureExt;
+
+    use super::test_support::{alive_tasks, alive_tasks_return_to, client, settled_alive_tasks};
     use super::*;
 
     fn response(expires_at: u64) -> Vec<u8> {
@@ -291,5 +398,84 @@ mod tests {
         assert!(decode_oob_invite(&response(100), 100).is_err());
         assert!(decode_oob_invite(br#"{"data":"not-base64"}"#, 100).is_err());
         assert!(decode_oob_invite(br#"{"unexpected":true}"#, 100).is_err());
+    }
+
+    #[tokio::test]
+    async fn shutting_a_guard_down_stops_the_client_background_tasks() {
+        let baseline = settled_alive_tasks().await;
+        let client = client().await;
+        assert!(settled_alive_tasks().await > baseline);
+
+        client
+            .shutdown_guard()
+            .shutdown()
+            .await;
+        drop(client);
+
+        assert!(alive_tasks_return_to(baseline).await);
+    }
+
+    #[tokio::test]
+    async fn dropping_a_guard_stops_the_client_background_tasks() {
+        let baseline = settled_alive_tasks().await;
+        let client = client().await;
+        assert!(settled_alive_tasks().await > baseline);
+
+        drop(client.shutdown_guard());
+        drop(client);
+
+        assert!(alive_tasks_return_to(baseline).await);
+    }
+
+    #[tokio::test]
+    async fn a_shutdown_cancelled_after_its_first_poll_still_stops_the_client() {
+        let baseline = settled_alive_tasks().await;
+        let client = client().await;
+        assert!(settled_alive_tasks().await > baseline);
+
+        assert!(
+            client
+                .shutdown_guard()
+                .shutdown()
+                .now_or_never()
+                .is_none()
+        );
+        drop(client);
+
+        assert!(alive_tasks_return_to(baseline).await);
+    }
+
+    #[tokio::test]
+    async fn repeated_failed_live_stream_attempts_leave_no_tasks_behind() {
+        let baseline = settled_alive_tasks().await;
+
+        for _ in 0..3 {
+            let error = client()
+                .await
+                .into_live_stream()
+                .await
+                .err()
+                .expect("a client without a mediator cannot enable its WebSocket");
+            assert!(error.starts_with("Failed to enable WebSocket"));
+        }
+
+        assert!(alive_tasks_return_to(baseline).await);
+    }
+
+    #[tokio::test]
+    async fn a_disarmed_guard_leaves_the_client_running() {
+        let client = client().await;
+        let running = settled_alive_tasks().await;
+
+        client
+            .shutdown_guard()
+            .disarm();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        assert_eq!(alive_tasks(), running);
+        client
+            .shutdown_guard()
+            .shutdown()
+            .await;
     }
 }

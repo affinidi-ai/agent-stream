@@ -1,10 +1,10 @@
 //! Mediator-facing DIDComm operations for [`DIDCommClient`]: DID-document
-//! caching, authentication test, and trust ping. `test_authentication` and
-//! `trust_ping` each create a fresh ephemeral session profile per call and
-//! `stop_websocket()` after, so a mediator reset never wedges a cached profile.
+//! caching, authentication test, and trust ping. Each call uses a fresh session
+//! profile, so a mediator reset never wedges a cached one: `test_authentication`
+//! calls `stop_websocket()` on its profile afterwards, and `trust_ping` adds its
+//! profile to the client's ATM and removes it afterwards, on timeout too.
 #![allow(dead_code)]
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use affinidi_did_resolver_cache_sdk::DIDCacheClient;
@@ -100,19 +100,16 @@ pub async fn trust_ping(
 ) -> Result<MediatorTrustPingResult, String> {
     let atm = client.atm().as_ref();
     let profile = client.profile();
+    let alias = format!("trust-ping-{}", uuid::Uuid::new_v4());
 
     let ping_future = async {
-        let session_profile = ATMProfile::new(
-            atm,
-            Some(format!("trust-ping-{}", uuid::Uuid::new_v4())),
-            profile.inner.did.to_string(),
-            Some(mediator_did.to_string()),
-        )
-        .await
-        .map_err(|e| format!("Failed to create mediator profile for trust ping: {:?}", e))?;
-        let session_profile = Arc::new(session_profile);
+        let session_profile =
+            ATMProfile::new(atm, Some(alias.clone()), profile.inner.did.to_string(), Some(mediator_did.to_string()))
+                .await
+                .map_err(|e| format!("Failed to create mediator profile for trust ping: {:?}", e))?;
 
-        atm.profile_enable_websocket(&session_profile)
+        let session_profile = atm
+            .profile_add(&session_profile, true)
             .await
             .map_err(|e| format!("Failed to enable mediator websocket: {:?}", e))?;
 
@@ -131,12 +128,6 @@ pub async fn trust_ping(
             .await;
 
         let elapsed = start.elapsed().as_millis() as u64;
-        if let Err(e) = session_profile
-            .stop_websocket()
-            .await
-        {
-            tracing::warn!("Failed to stop websocket for did {}: {:?}", mediator_did, e);
-        }
 
         match response {
             Ok(Some(_)) => Ok(MediatorTrustPingResult {
@@ -157,12 +148,20 @@ pub async fn trust_ping(
         }
     };
 
-    match tokio::time::timeout(timeout, ping_future).await {
+    let result = match tokio::time::timeout(timeout, ping_future).await {
         Err(_) => Ok(MediatorTrustPingResult {
             success: false,
             round_trip_ms: None,
             error: Some("Trust ping timed out".to_string()),
         }),
         Ok(result) => result,
+    };
+
+    match tokio::time::timeout(timeout, atm.profile_remove(&alias)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => tracing::warn!("Failed to stop websocket for did {}: {:?}", mediator_did, e),
+        Err(_) => tracing::warn!("Timed out stopping websocket for did {}", mediator_did),
     }
+
+    result
 }
