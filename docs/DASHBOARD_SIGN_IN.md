@@ -230,11 +230,12 @@ Outcomes:
   [OpenID Connect RP-Initiated Logout
   1.0](https://openid.net/specs/openid-connect-rpinitiated-1_0.html)). `POST /auth/logout`
   ends the session and clears the cookie as in the other modes, and when the session came
-  from an OIDC sign-in, `logout.rp_initiated` is on and the provider publishes an
-  `end_session_endpoint`, it answers `{"end_session_url": "..."}`: that endpoint with
-  `id_token_hint` (the session's ID token, accepted even once expired), `client_id`,
-  `post_logout_redirect_uri` when configured, and a random `state`. Otherwise it answers
-  `{}`, and the sign-out stays local. The dashboard opens that address when the person signs
+  from an OIDC sign-in with the configured `issuer`, `logout.rp_initiated` is on and the
+  provider publishes an `end_session_endpoint`, it answers `{"end_session_url": "..."}`:
+  that endpoint with `id_token_hint` (the session's ID token, accepted even once expired),
+  `client_id`, and `post_logout_redirect_uri` when configured. Otherwise it answers `{}`,
+  and the sign-out stays local, so a session from a provider configured earlier never has
+  its ID token sent to the current one. The dashboard opens that address when the person signs
   out; a session that expires never does, so a timed-out dashboard does not sign the person
   out of the provider. The provider then sends the browser to `post_logout_redirect_uri`,
   and the login page shows "You have signed out." when that address carries `signed_out=1`.

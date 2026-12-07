@@ -1477,7 +1477,7 @@ async fn signing_out_ends_the_session_and_gives_the_providers_sign_out_address()
             .collect();
         assert_eq!(query["client_id"], CLIENT_ID, "{path}");
         assert_eq!(query["post_logout_redirect_uri"], "https://stream.example.com/?signed_out=1", "{path}");
-        assert!(!query["state"].is_empty(), "{path}");
+        assert!(!query.contains_key("state"), "{path}: no state is sent, as none is checked on return");
         let hint = &query["id_token_hint"];
         let claims = jsonwebtoken::dangerous::insecure_decode::<Value>(hint)
             .unwrap()
@@ -1526,6 +1526,43 @@ async fn sign_out_stays_local_when_the_provider_has_no_sign_out_or_it_is_turned_
         )
         .await,
         json!({})
+    );
+    assert!(
+        !flow
+            .session_is_live(&session)
+            .await
+    );
+}
+
+#[tokio::test]
+async fn sign_out_stays_local_for_a_session_from_another_provider() {
+    let flow = Flow::new().await;
+    flow.sign_in(|_| {}).await;
+    let user = flow.user().await.unwrap();
+    let session = flow
+        .oidc
+        .session_manager
+        .create_session_with_terms_gate(
+            user.username.clone(),
+            user.user_id.clone(),
+            crate::auth::session::TermsSessionGate::AllowedAtLogin,
+            Some(crate::auth::session::OidcSessionBinding {
+                issuer: "https://previous-idp.example.com".to_string(),
+                subject: "user-1".to_string(),
+                sid: None,
+                id_token: Some("previous-providers-id-token".to_string()),
+            }),
+        )
+        .await;
+
+    assert_eq!(
+        sign_out_answer(
+            flow.sign_out("/auth/logout", Some(&session))
+                .await
+        )
+        .await,
+        json!({}),
+        "the other provider's ID token is not sent to this one"
     );
     assert!(
         !flow
