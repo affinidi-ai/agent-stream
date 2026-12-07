@@ -7,12 +7,24 @@ changes:
         The Agent Stream Connector extension adds Agent Stream: Connect Claude Code to this
         workspace, and clients/claude-code-connect adds a Python helper for terminal use.
         Both sign the developer in, take a personal key from the IDE Surface, and write it
-        with the project into the repository's .claude/settings.local.json, which they keep
-        out of git. The project comes from the repository's committed Claude Code settings or
-        the developer's choice, the Access Point comes only from the developer's own
-        configuration, and the key is reused until a week before it expires. The extension
-        renews it in the background when VS Code can sign in silently.
-  changed: []
+        with the project's Team id into the repository's .claude/settings.local.json. The
+        file is written owner-only, including on Windows, and kept out of git; the key is not
+        written when git is missing or cannot read the repository. The project is one of the
+        developer's own, named by the committed Claude Code settings, the folder's existing
+        settings, or the developer's choice, and the Access Point comes only from the
+        developer's own configuration. A cached key is checked on each connect and replaced
+        when the IDE Surface no longer accepts it, and is renewed when less than 7 days, or
+        half its lifetime, are left. The extension also renews it every few hours while VS
+        Code is open and it can sign in silently. CI now runs both clients' tests.
+  changed:
+    - timestamp: '2026-12-07T12:00:00.000Z'
+      title: List each personal key project by Team id and name, and say if one is required
+      description: >-
+        The personal key response now lists projects as objects with the Team's id and name,
+        lists them as an empty array when project attribution is on and the developer is in
+        no Team, and sets project_required when every request must name a project. Clients
+        send the id, which is never ambiguous and survives a rename. Refusals now say to ask
+        an Agent Stream administrator where only they can help.
   fixed: []
   removed: []
   security: []

@@ -439,7 +439,8 @@ To set it up:
    (see [USAGE_LIMITS_AND_ATTRIBUTION.md](USAGE_LIMITS_AND_ATTRIBUTION.md#teams)).
 2. On every Catalogue member LLM Surface, turn on **Surface use contributes to team
    quotas** (`team_attribution`), with a caller identity source that reads the identity
-   callers sign in to the IDE Surface with, such as the `email` claim of its JWT, so the
+   callers sign in to the IDE Surface with, such as the `email` claim of its JWT, or
+   `{ "type": "api_key" }` when callers use [personal keys](#personal-keys), so the
    member's team gate finds the same Member.
 3. On the IDE Surface, turn on **Project attribution**, and **Require every request to
    name a project** if every request must name one.
@@ -483,7 +484,8 @@ Team totals are per project; the per-Member rows within a Team's usage show each
 usage across all their Teams, not within that project alone.
 
 A client that sends custom headers can name the project per repository. For Claude Code,
-set it in the repository's `.claude/settings.json`, here for the Team with id `payments`:
+set it in the repository's `.claude/settings.json`, here for the Team named `payments`; the
+Team's id, shown on its details page in the dashboard, also works and survives a rename:
 
 ```json
 { "env": { "ANTHROPIC_CUSTOM_HEADERS": "X-Agent-Stream-Project: payments" } }
@@ -503,8 +505,9 @@ keep it in `.claude/settings.local.json` so the key is not committed:
 
 Limits of project attribution:
 
-- The [VS Code extension](#vs-code-extension) sends no project header, so its requests
-  count against every Team of the caller's, and are refused with `required` on.
+- The [VS Code extension](#vs-code-extension)'s chat models send no project header, so
+  their requests count against every Team of the caller's, and are refused with `required`
+  on. Claude Code connected through the extension does send one.
 - Model discovery (`GET /v1/models`) ignores the header: it lists the models the caller's
   Teams may use, not those the named project may use.
 - When the member's team attribution reads the caller from a request header or body
@@ -555,7 +558,14 @@ a client that follows it sends its sign-in token in `Authorization`.
 | --- | --- | --- |
 | `sign_in` | required | The check the sign-in token must pass: a JWT verification strategy and the accepted audiences, as for `jwt_bearer` source auth ([SOURCE_AUTH.md](SOURCE_AUTH.md)). |
 | `identity_claim` | `email` | The token claim that names the developer and that their Member is identified by. Pick one the identity provider verifies and the user cannot change, such as Entra's `oid`; Entra ID tokens carry `email` only as an optional claim and never mark it verified. With `email`, the token must also carry `email_verified` as `true`; a token that leaves it out, or sets it to anything else, is refused. A value shaped like a managed API key id (`askey_…`, `atgk_…`) is refused. |
-| `lifetime_days` | `30` | Days a key stays valid, 1 to 90. |
+| `lifetime_days` | `30` | Days a key stays valid, 1 to 90. The bundled clients replace a key once less than 7 days, or half its lifetime, are left, whichever is shorter. |
+
+Before turning personal keys on, add each developer's sign-in identity, the value of
+`identity_claim` (for Entra's `oid`, the user's Object ID), as an identifier of their
+Member. A key authenticates as that identity, so a Member identified only by a key an
+operator issued is not found: its Teams and projects no longer apply to the developer, and
+disabling it no longer stops them being issued a key. A Member may list several
+identifiers, so the old key id can stay while both are in use.
 
 Saving refuses personal keys without `client_auth`, which tells clients how to sign in, and
 unless the IDE Surface's source auth is `api_key_provider`, reading its key from a header,
@@ -578,7 +588,11 @@ Authorization: Bearer {sign-in token}
   "header": "X-Agent-Stream-Key",
   "identity": "dana@example.com",
   "expires_at": "2027-01-01T00:00:00Z",
-  "projects": ["payments", "search"]
+  "projects": [
+    { "id": "7d0c5a52-3f1e-4c55-9a43-4a3f8b0e2c11", "name": "payments" },
+    { "id": "0b8e7c1d-6a2f-4e09-8d5b-2f6c9e1a7b34", "name": "search" }
+  ],
+  "project_required": true
 }
 ```
 
@@ -590,9 +604,12 @@ Authorization: Bearer {sign-in token}
   it and stop it naming the developer, so `POST /api/v1/api-keys/{agent_id}/{key_id}/rotate`
   refuses it with 400 and the dashboard offers no Rotate for it. The developer gets a new key
   by signing in again.
-- `header` names the header to send it in. `projects` lists the developer's Teams by name
-  when [project attribution](#project-attribution) is on; a request that names its project by
-  a Team name stops matching when the Team is renamed.
+- `header` names the header to send it in. With [project attribution](#project-attribution)
+  on, `projects` lists the developer's enabled Teams, each by `id` and `name`, and is empty
+  when they are in none; `project_required` is `true` when every request must name a
+  project. Without project attribution both are left out. A request should name its project
+  by `id`: an id is never ambiguous, any text may be a Team name but not every name can be
+  sent in a header, and a name stops matching when the Team is renamed.
 - Each new key removes the developer's earlier keys except the newest that is still valid,
   and every personal key on the Surface that has expired. So at most two of theirs are valid
   at once, and the previous key keeps working while the developer switches to the new one.
@@ -646,22 +663,39 @@ write the repository's `.claude/settings.local.json`:
 {
   "env": {
     "ANTHROPIC_BASE_URL": "https://gateway.example.com/llm/claude-code",
-    "ANTHROPIC_CUSTOM_HEADERS": "X-Agent-Stream-Key: atgs_…\nX-Agent-Stream-Project: payments"
+    "ANTHROPIC_CUSTOM_HEADERS": "X-Agent-Stream-Key: assec_…\nX-Agent-Stream-Project: 7d0c5a52-3f1e-4c55-9a43-4a3f8b0e2c11"
   }
 }
 ```
 
+- Both sign in with Microsoft Entra ID, which never marks an email as verified, so the IDE
+  Surface needs `identity_claim` set to `oid` and each developer's Object ID among their
+  Member's identifiers.
 - Claude Code reads one `ANTHROPIC_CUSTOM_HEADERS` value, and the local file overrides the
-  committed `.claude/settings.json`, so the key and the project are written together. The
-  project comes from the one the committed file names, else the developer picks from
-  `projects`.
-- The file is added to the repository's `.git/info/exclude` when git does not already
-  ignore it, and written readable by the developer only.
+  committed `.claude/settings.json`, so the key and the project are written together with
+  the committed header lines and any the developer added to the local file.
+- The project is the one the committed file names, by Team id or name, when it is one of
+  the developer's `projects`; else the one the local file already names; else the
+  developer's only project, or the one they pick. The Team id is written, and the client
+  shows its name. A repository can only choose among the developer's own projects. With
+  `project_required` and no projects, the client stops and says to ask an administrator
+  for a Team.
+- The file is written owner-only: with mode 0600, and on Windows with an access list that
+  grants only the developer's account. In a git repository its path is always added to
+  `.git/info/exclude`, and the client refuses to write the key when the file is tracked,
+  still not ignored, or when git is missing or cannot read the repository. Git is run from
+  `PATH`, never from the repository.
 - The Access Point comes only from the developer's own configuration (`agentStream.endpoint`,
   or the helper's `--url`), never from the repository, so a repository cannot send their
   sign-in elsewhere.
-- Both reuse a key until it has 7 days left, then issue a new one; the extension renews in
-  the background when VS Code can sign in silently.
+- Both reuse a key until less than 7 days, or half its lifetime, are left, then issue a new
+  one. On each connect a cached key is first checked against the IDE Surface's
+  `models_path`, and a key it no longer accepts, revoked or replaced, is replaced. The
+  extension also renews every few hours while VS Code is open, when it can sign in silently,
+  and updates the other connected folders that are open.
+- The extension and the helper keep separate keys, and each new key leaves at most two of
+  the developer's keys valid. When Claude Code answers 401, connect again in that folder
+  (or run the helper with `--renew`).
 
 ## Model discovery
 
@@ -915,7 +949,8 @@ refreshed by VS Code's Microsoft account provider.
 - **Fixed paths.** `models_path` and `chat_path` are always `/v1/models` and
   `/v1/chat/completions`.
 - **The VS Code extension's chat does not use personal keys.** It sends its sign-in token on
-  discovery and dispatch, so it cannot use an IDE Surface with personal keys on.
+  discovery and dispatch, so it cannot use an IDE Surface with personal keys on; only
+  Claude Code, connected through the extension or the helper, uses them.
 - **Model Policies apply at dispatch only.** Discovery may list a model a Model
   Policy then refuses.
 - **Anthropic pass-through runs no content stage.** Members that need Prompt Guard, a
