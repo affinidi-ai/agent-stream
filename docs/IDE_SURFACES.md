@@ -293,8 +293,9 @@ Before the call the executor checks the circuit breaker, the rate limit, the pla
 budget and metering, and the shared-credential rules. On a platform key while a budget is
 in scope, a server tool is refused with 403 `tool_not_metered`, as on any request, and a
 request that opens the 1M-token context window with a `context-1m` beta and is estimated
-above 200,000 input tokens is refused with 403 `context_not_metered`: both bill above the
-catalog price. A streamed call is bounded only while it connects; a buffered call and a
+above 200,000 input tokens is refused with 403 `context_not_metered`, and a request with an
+`inference_geo` other than `global` or with server-side `fallbacks` is refused with 403
+`option_not_metered`: each bills above the catalog price, or at another model's price. A streamed call is bounded only while it connects; a buffered call and a
 token count end at the member's `request_timeout_seconds`, like any buffered call, and one
 that runs out is a 504. The answer is recorded like a streamed call on the member and
 mirrored onto the IDE Surface: usage, cost, Governance Records (with the text of the

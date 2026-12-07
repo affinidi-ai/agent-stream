@@ -1533,7 +1533,11 @@ credit left: `PipeError::NotMetered { unmetered, call: Upstream }`
 An IDE Surface's Anthropic pass-through also refuses a request whose
 `anthropic-beta` names a `context-1m` beta and which is estimated above 200k
 input tokens (`context_not_metered`, `anthropic_passthrough::metered`; see
-[IDE_SURFACES.md](IDE_SURFACES.md#what-runs)).
+[IDE_SURFACES.md](IDE_SURFACES.md#what-runs)), and one with an `inference_geo` other than
+`global` (billed at a regional premium) or with server-side `fallbacks` (a refused attempt
+billed beside the answer, and the fallback model at its own price) (`option_not_metered`).
+Refusing them, rather than dropping them, keeps a caller's data-residency request from
+being ignored.
 
 `strip_cost_raising_parameters` drops a `service_tier` other than `auto`,
 `default`, `flex` or `standard_only`, and a `speed` other than `standard`
@@ -1544,7 +1548,7 @@ input tokens (`context_not_metered`, `anthropic_passthrough::metered`; see
 answer `NotMetered` with 403 `permission_error` and the kind's code
 (`batch_not_metered`, `endpoint_not_metered`, `model_not_metered`,
 `tool_not_metered`, `modality_not_metered`, `context_not_metered`,
-`stored_context_not_metered`), a `metering` governance block and a `pipe.error`
+`stored_context_not_metered`, `option_not_metered`), a `metering` governance block and a `pipe.error`
 event with that code.
 
 ### Realtime sessions

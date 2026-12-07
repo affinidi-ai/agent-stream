@@ -45,4 +45,12 @@ changes:
         Member or Team another tenant owns is treated as absent, so the answer no longer lists
         another tenant's Team names and ids or reveals that their Member is disabled. Affects
         unreleased versions only.
+    - timestamp: '2026-12-07T13:05:00.000Z'
+      title: Refuse unmetered Anthropic pass-through options on the operator's key
+      description: >-
+        On a platform key while a budget is in scope, an IDE Surface's Anthropic pass-through
+        now refuses a request with an `inference_geo` other than `global` or with server-side
+        `fallbacks` with 403 `option_not_metered`. Both bill above the catalog price that
+        budgets meter. They are refused rather than dropped, so a caller's data-residency
+        request is never ignored. Affects unreleased versions only.
   breaking: []
