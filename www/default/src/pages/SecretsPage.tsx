@@ -252,7 +252,8 @@ const SecretsPage: React.FC = () => {
       key.client_id.toLowerCase().includes(searchLower) ||
       key.key_id.toLowerCase().includes(searchLower) ||
       surfaceName.toLowerCase().includes(searchLower) ||
-      key.status.toLowerCase().includes(searchLower) ||
+      apiKeyStateBadge(key).label.toLowerCase().includes(searchLower) ||
+      (isPersonalApiKey(key) && 'personal'.includes(searchLower)) ||
       Object.values(key.labels || {}).some(v => v.toLowerCase().includes(searchLower))
     );
   });

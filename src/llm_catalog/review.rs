@@ -1,0 +1,475 @@
+//! What a model list publication changes in the installed catalog.
+//!
+//! It lists the installed models the publication newly marks deprecated or
+//! retired, and the local edits to built-in models the install replaces.
+//!
+//! `llm_catalog_review.json`, next to `llm.json`, records when the last update
+//! check succeeded. The model catalog is appliance-wide, so the record is too.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::store::{
+    CatalogError, LlmProviderCatalog, ModelLifecycle, ModelStatus, model_lifecycle, write_file_atomically,
+};
+
+const RECORD_FILE: &str = "llm_catalog_review.json";
+
+static RECORD_LOCK: Mutex<()> = Mutex::new(());
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ReviewRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_checked_at: Option<DateTime<Utc>>,
+}
+
+fn record_path(catalog: &LlmProviderCatalog) -> PathBuf {
+    catalog
+        .refresh_state_path()
+        .with_file_name(RECORD_FILE)
+}
+
+pub(crate) fn read_record(catalog: &LlmProviderCatalog) -> Result<ReviewRecord, CatalogError> {
+    let path = record_path(catalog);
+    match std::fs::read(&path) {
+        Ok(contents) => serde_json::from_slice(&contents)
+            .map_err(|e| CatalogError::Io(format!("{} is not a valid review record: {e}", path.display()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(ReviewRecord::default()),
+        Err(e) => Err(CatalogError::Io(format!("failed to read {}: {e}", path.display()))),
+    }
+}
+
+pub(crate) fn record_check(
+    catalog: &LlmProviderCatalog,
+    at: DateTime<Utc>,
+) -> Result<(), CatalogError> {
+    let _guard = RECORD_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut record = read_record(catalog)?;
+    record.last_checked_at = Some(at);
+    let path = record_path(catalog);
+    let serialized = serde_json::to_vec_pretty(&record)
+        .map_err(|e| CatalogError::Io(format!("failed to serialize the review record: {e}")))?;
+    write_file_atomically(&path, &serialized)
+        .map_err(|e| CatalogError::Io(format!("failed to write {}: {e}", path.display())))
+}
+
+pub(super) fn text<'a>(
+    document: &'a Value,
+    key: &str,
+) -> Option<&'a str> {
+    document
+        .get(key)
+        .and_then(Value::as_str)
+}
+
+/// An installed model the publication newly marks deprecated or retired.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct RemovedModel {
+    /// Id of the stored provider.
+    pub provider: String,
+    pub provider_name: String,
+    pub value: String,
+    pub name: String,
+    #[serde(flatten)]
+    pub lifecycle: ModelLifecycle,
+}
+
+pub(super) fn find_provider<'a>(
+    stored: &'a [Value],
+    enum_value: &str,
+) -> Option<&'a Value> {
+    stored
+        .iter()
+        .find(|stored| text(stored, "enum_value").is_some_and(|stored| stored.eq_ignore_ascii_case(enum_value)))
+}
+
+pub(super) fn find_model<'a>(
+    provider: &'a Value,
+    value: &str,
+) -> Option<&'a Value> {
+    provider
+        .get("models")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|model| text(model, "value") == Some(value))
+}
+
+/// The models a `stored` provider holds that the `published` one marks
+/// deprecated or retired with a lifecycle the stored entry does not already
+/// carry, earliest retirement first. Models the appliance does not hold are
+/// left out.
+pub(crate) fn removed_models(
+    stored: &[Value],
+    published: &[Value],
+) -> Vec<RemovedModel> {
+    let mut removed: Vec<RemovedModel> = published
+        .iter()
+        .filter_map(|provider| Some((provider, find_provider(stored, text(provider, "enum_value")?)?)))
+        .flat_map(|(provider, stored_provider)| {
+            provider
+                .get("models")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(move |model| {
+                    let value = text(model, "value")?;
+                    let lifecycle = model_lifecycle(model).ok()?;
+                    let stored_model = find_model(stored_provider, value)?;
+                    let unchanged = model_lifecycle(stored_model).is_ok_and(|stored| stored == lifecycle);
+                    if lifecycle.status == ModelStatus::Active || unchanged {
+                        return None;
+                    }
+                    let provider = text(stored_provider, "enum_value")?;
+                    Some(RemovedModel {
+                        provider: provider.to_string(),
+                        provider_name: text(stored_provider, "name")
+                            .unwrap_or(provider)
+                            .to_string(),
+                        value: value.to_string(),
+                        name: text(stored_model, "name")
+                            .unwrap_or(value)
+                            .to_string(),
+                        lifecycle,
+                    })
+                })
+        })
+        .collect();
+    removed.sort_by(|a, b| {
+        let key = |m: &RemovedModel| {
+            (
+                m.lifecycle
+                    .retires_at
+                    .is_none(),
+                m.lifecycle.retires_at,
+            )
+        };
+        key(a)
+            .cmp(&key(b))
+            .then_with(|| a.provider.cmp(&b.provider))
+            .then_with(|| a.value.cmp(&b.value))
+    });
+    removed
+}
+
+/// Provider documents carrying only the published lifecycle of each `removed`
+/// model, to find the Surfaces that use them.
+pub(crate) fn lifecycle_providers(removed: &[RemovedModel]) -> Vec<Value> {
+    let mut providers: Vec<Value> = Vec::new();
+    for model in removed {
+        let mut entry = serde_json::to_value(&model.lifecycle).unwrap_or_else(|_| json!({}));
+        entry["value"] = json!(model.value);
+        match providers
+            .iter_mut()
+            .find(|provider| text(provider, "enum_value") == Some(model.provider.as_str()))
+        {
+            Some(provider) => {
+                if let Some(models) = provider["models"].as_array_mut() {
+                    models.push(entry);
+                }
+            }
+            None => providers.push(json!({ "enum_value": model.provider, "models": [entry] })),
+        }
+    }
+    providers
+}
+
+/// A field of a stored built-in model that differed from the last installed
+/// publication, a local edit, and that an install replaced.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub(crate) struct OverwrittenEdit {
+    /// Id of the stored provider.
+    pub provider: String,
+    pub model: String,
+    pub field: String,
+}
+
+/// The fields of each stored model that differ from the `baseline` (the last
+/// installed publication) and that `published` replaces with another value.
+/// The `enabled` switch carries over an install, so it is never replaced.
+pub(crate) fn overwritten_edits(
+    baseline: &[Value],
+    stored: &[Value],
+    published: &[Value],
+) -> Vec<OverwrittenEdit> {
+    let mut edits = BTreeSet::new();
+    for provider in published {
+        let Some(id) = text(provider, "enum_value") else {
+            continue;
+        };
+        let (Some(stored_provider), Some(baseline_provider)) = (find_provider(stored, id), find_provider(baseline, id))
+        else {
+            continue;
+        };
+        let provider_id = text(stored_provider, "enum_value").unwrap_or(id);
+        for model in provider
+            .get("models")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(value) = text(model, "value") else {
+                continue;
+            };
+            let (Some(stored_model), Some(baseline_model)) =
+                (find_model(stored_provider, value), find_model(baseline_provider, value))
+            else {
+                continue;
+            };
+            let fields: BTreeSet<&String> = [stored_model, baseline_model]
+                .into_iter()
+                .filter_map(Value::as_object)
+                .flat_map(|fields| fields.keys())
+                .filter(|field| field.as_str() != "enabled")
+                .collect();
+            for field in fields {
+                let local = stored_model.get(field);
+                if local != baseline_model.get(field) && model.get(field) != local {
+                    edits.insert(OverwrittenEdit {
+                        provider: provider_id.to_string(),
+                        model: value.to_string(),
+                        field: field.clone(),
+                    });
+                }
+            }
+        }
+    }
+    edits.into_iter().collect()
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::llm_catalog::refresh::CatalogManifest;
+    use crate::llm_catalog::store::sha256_hex;
+    use serde_json::json;
+
+    pub(crate) fn manifest(
+        sequence: u64,
+        catalogue_url: &str,
+        bytes: &[u8],
+    ) -> CatalogManifest {
+        CatalogManifest {
+            schema_version: 1,
+            publication_sequence: sequence,
+            version_id: format!("agent-stream:{sequence}"),
+            version: format!("1.0.{sequence}"),
+            catalogue_url: catalogue_url.to_string(),
+            sha256: sha256_hex(bytes),
+            size_bytes: bytes.len() as u64,
+            published_at: "2026-11-19T00:00:00Z"
+                .parse()
+                .unwrap(),
+        }
+    }
+
+    pub(crate) fn provider(
+        enum_value: &str,
+        models: &[&str],
+        extra: Value,
+    ) -> Value {
+        let mut provider = json!({
+            "enum_value": enum_value,
+            "name": enum_value.to_uppercase(),
+            "default_base_url": "https://api.example.com/v1",
+            "models": models.iter().map(|m| json!({ "name": format!("{m} name"), "value": m })).collect::<Vec<_>>(),
+        });
+        if let (Some(fields), Some(extra)) = (provider.as_object_mut(), extra.as_object()) {
+            fields.extend(extra.clone());
+        }
+        provider
+    }
+
+    pub(crate) fn catalog(directory: &tempfile::TempDir) -> LlmProviderCatalog {
+        let path = directory
+            .path()
+            .join("llm.json");
+        std::fs::write(&path, json!({ "providers": [provider("openai", &["gpt-4o"], json!({}))] }).to_string())
+            .unwrap();
+        LlmProviderCatalog::new(path, None).unwrap()
+    }
+
+    pub(crate) fn write_publications(
+        catalog: &LlmProviderCatalog,
+        installed: Option<&CatalogManifest>,
+        waiting: Option<&CatalogManifest>,
+        rolled_back: bool,
+    ) {
+        let seen: Vec<&str> = installed
+            .iter()
+            .map(|m| m.version_id.as_str())
+            .collect();
+        std::fs::write(
+            catalog.refresh_state_path(),
+            json!({
+                "manifest": installed,
+                "pending_manifest": waiting,
+                "seen_version_ids": seen,
+                "rolled_back": rolled_back,
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn the_record_keeps_the_last_check() {
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = catalog(&directory);
+        assert_eq!(read_record(&catalog).unwrap(), ReviewRecord::default());
+
+        let at: DateTime<Utc> = "2026-12-01T08:00:00Z"
+            .parse()
+            .unwrap();
+        record_check(&catalog, at).unwrap();
+
+        assert_eq!(read_record(&catalog).unwrap(), ReviewRecord { last_checked_at: Some(at) });
+    }
+
+    #[test]
+    fn an_unreadable_record_is_an_error() {
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = catalog(&directory);
+        std::fs::write(record_path(&catalog), "not json").unwrap();
+
+        assert!(matches!(read_record(&catalog), Err(CatalogError::Io(_))));
+        assert!(record_check(&catalog, Utc::now()).is_err());
+    }
+
+    #[test]
+    fn an_installed_model_newly_deprecated_or_retired_is_removed() {
+        let mut stored_openai = provider("openai", &["gpt-4o", "o4-mini", "o3", "gpt-old"], json!({}));
+        stored_openai["models"][3]["status"] = json!("deprecated");
+        stored_openai["models"][3]["retires_at"] = json!("2027-01-15T00:00:00Z");
+        let stored = vec![stored_openai, provider("anthropic", &["claude-3"], json!({ "enabled": false }))];
+
+        let mut published_openai = provider("OpenAI", &["gpt-4o", "o4-mini", "o3", "gpt-old", "gpt-new"], json!({}));
+        published_openai["models"][1]["status"] = json!("deprecated");
+        published_openai["models"][1]["retires_at"] = json!("2027-03-31T00:00:00Z");
+        published_openai["models"][1]["replacement"] = json!("gpt-4o");
+        published_openai["models"][2]["status"] = json!("retired");
+        published_openai["models"][2]["retires_at"] = json!("2027-02-28T00:00:00Z");
+        published_openai["models"][3]["status"] = json!("deprecated");
+        published_openai["models"][3]["retires_at"] = json!("2027-01-15T00:00:00Z");
+        published_openai["models"][4]["status"] = json!("deprecated");
+        published_openai["models"][4]["retires_at"] = json!("2027-01-01T00:00:00Z");
+        let mut published_anthropic = provider("anthropic", &["claude-3"], json!({}));
+        published_anthropic["models"][0]["status"] = json!("deprecated");
+        published_anthropic["models"][0]["retires_at"] = json!("2027-06-30T00:00:00Z");
+        let published = vec![published_openai, published_anthropic, provider("newco", &["x1"], json!({}))];
+
+        let removed = removed_models(&stored, &published);
+
+        let summary: Vec<(&str, &str, &str, ModelStatus)> = removed
+            .iter()
+            .map(|m| (m.provider.as_str(), m.provider_name.as_str(), m.value.as_str(), m.lifecycle.status))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("openai", "OPENAI", "o3", ModelStatus::Retired),
+                ("openai", "OPENAI", "o4-mini", ModelStatus::Deprecated),
+                ("anthropic", "ANTHROPIC", "claude-3", ModelStatus::Deprecated),
+            ]
+        );
+        assert_eq!(removed[1].name, "o4-mini name");
+        assert_eq!(
+            removed[1]
+                .lifecycle
+                .replacement
+                .as_deref(),
+            Some("gpt-4o")
+        );
+        let body = serde_json::to_value(&removed[1]).unwrap();
+        assert_eq!(body["status"], "deprecated");
+        assert_eq!(body["retires_at"], "2027-03-31T00:00:00Z");
+    }
+
+    #[test]
+    fn a_publication_without_lifecycle_changes_removes_nothing() {
+        let stored = vec![provider("openai", &["gpt-4o", "o4-mini"], json!({}))];
+        let mut published = provider("openai", &["gpt-4o", "o4-mini"], json!({}));
+        published["models"][1]["status"] = json!("active");
+
+        assert!(removed_models(&stored, &[published]).is_empty());
+        assert!(removed_models(&stored, &stored).is_empty());
+        assert!(removed_models(&[], &stored).is_empty());
+    }
+
+    #[test]
+    fn lifecycle_providers_group_the_removed_models_by_provider() {
+        let stored =
+            vec![provider("openai", &["o3", "o4-mini"], json!({})), provider("anthropic", &["claude-3"], json!({}))];
+        let mut published = stored.clone();
+        for (provider, model) in [(0, 0), (0, 1), (1, 0)] {
+            published[provider]["models"][model]["status"] = json!("deprecated");
+            published[provider]["models"][model]["retires_at"] = json!("2027-01-15T00:00:00Z");
+        }
+
+        let providers = lifecycle_providers(&removed_models(&stored, &published));
+
+        assert_eq!(providers.len(), 2);
+        assert_eq!(providers[0]["enum_value"], "anthropic");
+        assert_eq!(providers[0]["models"][0]["value"], "claude-3");
+        assert_eq!(providers[1]["enum_value"], "openai");
+        let values: Vec<&str> = providers[1]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["value"].as_str())
+            .collect();
+        assert_eq!(values, vec!["o3", "o4-mini"]);
+        assert_eq!(providers[1]["models"][1]["status"], "deprecated");
+        assert!(lifecycle_providers(&[]).is_empty());
+    }
+
+    fn priced(
+        input: f64,
+        label: &str,
+    ) -> Vec<Value> {
+        vec![json!({ "enum_value": "openai", "models": [
+            { "value": "gpt-4o", "name": label, "cost_per_1k_input": input, "enabled": true },
+            { "value": "gpt-5", "name": "GPT-5", "cost_per_1k_input": 0.001 },
+        ] })]
+    }
+
+    #[test]
+    fn local_edits_the_install_replaces_are_listed() {
+        let baseline = priced(0.002, "GPT-4o");
+        let mut stored = priced(0.003, "GPT-4o");
+        stored[0]["models"][0]["enabled"] = json!(false);
+        stored[0]["models"][0]["notes"] = json!("ours");
+        let published = priced(0.0025, "GPT-4o");
+
+        assert_eq!(
+            overwritten_edits(&baseline, &stored, &published),
+            vec![
+                OverwrittenEdit {
+                    provider: "openai".into(),
+                    model: "gpt-4o".into(),
+                    field: "cost_per_1k_input".into(),
+                },
+                OverwrittenEdit {
+                    provider: "openai".into(),
+                    model: "gpt-4o".into(),
+                    field: "notes".into(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn an_edit_the_publication_keeps_or_an_unedited_model_is_not_listed() {
+        let baseline = priced(0.002, "GPT-4o");
+        assert!(overwritten_edits(&baseline, &priced(0.003, "GPT-4o"), &priced(0.003, "GPT-4o")).is_empty());
+        assert!(overwritten_edits(&baseline, &baseline, &priced(0.0025, "GPT 4o")).is_empty());
+        assert!(overwritten_edits(&[], &priced(0.003, "GPT-4o"), &priced(0.0025, "GPT-4o")).is_empty());
+    }
+}

@@ -22,22 +22,50 @@ pub const PROJECT_NOT_PERMITTED: &str = "project_not_permitted";
 /// Why a project header cannot be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InvalidProject {
-    /// Not visible ASCII text.
+    /// Not UTF-8 text, or it holds a control character.
     NotText,
     /// Longer than [`MAX_PROJECT_LEN`].
     TooLong,
+    /// Sent more than once, so which project is meant is unclear.
+    Repeated,
+}
+
+impl InvalidProject {
+    /// What the caller is told.
+    pub fn message(self) -> String {
+        match self {
+            Self::NotText => {
+                "The X-Agent-Stream-Project header must be UTF-8 text without control characters".to_string()
+            }
+            Self::TooLong => {
+                format!("The X-Agent-Stream-Project header must be at most {MAX_PROJECT_LEN} characters")
+            }
+            Self::Repeated => "Send the X-Agent-Stream-Project header once".to_string(),
+        }
+    }
 }
 
 /// The project `headers` name, trimmed, or `None` when the header is absent or
-/// blank.
+/// blank. A Team name need not be ASCII, so the value is read as UTF-8.
 pub fn requested_project(headers: &HeaderMap) -> Result<Option<String>, InvalidProject> {
-    let Some(value) = headers.get(PROJECT_HEADER) else {
+    let mut values = headers
+        .get_all(PROJECT_HEADER)
+        .iter();
+    let Some(value) = values.next() else {
         return Ok(None);
     };
-    let value = value
-        .to_str()
+    if values.next().is_some() {
+        return Err(InvalidProject::Repeated);
+    }
+    let value = std::str::from_utf8(value.as_bytes())
         .map_err(|_| InvalidProject::NotText)?
         .trim();
+    if value
+        .chars()
+        .any(char::is_control)
+    {
+        return Err(InvalidProject::NotText);
+    }
     if value.is_empty() {
         return Ok(None);
     }
@@ -140,9 +168,38 @@ mod tests {
         assert_eq!(requested_project(&header(&"p".repeat(MAX_PROJECT_LEN))).map(|p| p.map(|p| p.len())), Ok(Some(256)));
         assert_eq!(requested_project(&header(&"p".repeat(MAX_PROJECT_LEN + 1))), Err(InvalidProject::TooLong));
 
+        let bytes = |value: &[u8]| {
+            let mut headers = HeaderMap::new();
+            headers.insert(PROJECT_HEADER, HeaderValue::from_bytes(value).expect("an opaque header value"));
+            headers
+        };
+        assert_eq!(requested_project(&bytes(b"caf\xe9")), Err(InvalidProject::NotText), "not UTF-8");
+        assert_eq!(requested_project(&bytes(b"pay\tments")), Err(InvalidProject::NotText), "a tab");
+        assert_eq!(
+            requested_project(&bytes("pay\u{85}ments".as_bytes())),
+            Err(InvalidProject::NotText),
+            "a C1 control"
+        );
+    }
+
+    #[test]
+    fn a_project_named_in_utf8_is_read() {
         let mut headers = HeaderMap::new();
-        headers.insert(PROJECT_HEADER, HeaderValue::from_bytes(b"caf\xe9").expect("an opaque header value"));
-        assert_eq!(requested_project(&headers), Err(InvalidProject::NotText));
+        headers.insert(PROJECT_HEADER, HeaderValue::from_bytes("Café Zürich".as_bytes()).expect("a header value"));
+        assert_eq!(requested_project(&headers), Ok(Some("Café Zürich".to_string())));
+        assert_eq!(project_team(&[team("t-1", "café zürich")], "Café Zürich").map(|t| t.id), Ok("t-1".to_string()));
+    }
+
+    #[test]
+    fn a_project_sent_twice_is_refused() {
+        let mut headers = header("search");
+        headers.append(PROJECT_HEADER, HeaderValue::from_static("payments"));
+        assert_eq!(requested_project(&headers), Err(InvalidProject::Repeated));
+        assert!(
+            InvalidProject::Repeated
+                .message()
+                .contains("once")
+        );
     }
 
     #[test]

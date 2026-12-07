@@ -111,10 +111,7 @@ export function composeIdePayload(args: ComposeIdePayloadArgs): Record<string, u
         personal_keys: personalKeys
           ? {
               enabled: true,
-              sign_in: {
-                jwt_verification_strategy_id: personalKeys.jwt_verification_strategy_id,
-                audiences: personalKeys.audiences,
-              },
+              sign_in: personalKeys.sign_in,
               identity_claim: personalKeys.identity_claim,
               lifetime_days: personalKeys.lifetime_days,
             }

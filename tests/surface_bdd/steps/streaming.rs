@@ -39,6 +39,21 @@ async fn provider_can_stream_chat_completion(
         .await;
 }
 
+#[given(expr = "provider {string} cuts off its Anthropic event streams before their final usage")]
+async fn provider_cuts_off_anthropic_streams_before_final_usage(
+    world: &mut SurfaceWorld,
+    provider_name: String,
+) {
+    world
+        .ensure_provider(&provider_name)
+        .await;
+    world
+        .provider(&provider_name)
+        .server
+        .cut_anthropic_streams_after_message_start()
+        .await;
+}
+
 #[given(expr = "provider {string} is unavailable for streaming chat completions")]
 async fn provider_is_unavailable_for_streaming_chat_completions(
     world: &mut SurfaceWorld,
@@ -83,6 +98,44 @@ async fn caller_requests_streamed_chat_completion(
 ) {
     let route = route_for_surface(world, &surface_name);
     send_streaming_chat_prompt(world, &route, DEFAULT_CALLER_PROMPT).await;
+}
+
+#[when(expr = "the caller requests a streamed chat completion from LLM Surface {string} with a traceparent set")]
+async fn caller_requests_streamed_chat_completion_with_traceparent(
+    world: &mut SurfaceWorld,
+    surface_name: String,
+) {
+    let route = route_for_surface(world, &surface_name);
+    let traceparent = new_caller_traceparent(world);
+    send_streaming_chat_prompt_with_headers(
+        world,
+        &route,
+        DEFAULT_CALLER_PROMPT,
+        [("traceparent", traceparent.as_str())],
+    )
+    .await;
+}
+
+#[when(
+    expr = "the caller requests a streamed chat completion from LLM Surface {string} with a traceparent, a tracestate and a gateway trace id set"
+)]
+async fn caller_requests_streamed_chat_completion_with_trace_headers(
+    world: &mut SurfaceWorld,
+    surface_name: String,
+) {
+    let route = route_for_surface(world, &surface_name);
+    let [traceparent, tracestate, gateway_trace_id] = new_caller_trace_headers(world);
+    send_streaming_chat_prompt_with_headers(
+        world,
+        &route,
+        DEFAULT_CALLER_PROMPT,
+        [
+            (traceparent.0, traceparent.1.as_str()),
+            (tracestate.0, tracestate.1.as_str()),
+            (gateway_trace_id.0, gateway_trace_id.1.as_str()),
+        ],
+    )
+    .await;
 }
 
 #[when(expr = "the caller requests a streamed chat completion with usage switched off from LLM Surface {string}")]

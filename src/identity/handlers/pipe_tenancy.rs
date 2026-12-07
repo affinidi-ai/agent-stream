@@ -387,6 +387,15 @@ fn collect_effective_references(
         {
             push_reference(references, ResourceKind::OauthIdentifiers, identifier_id);
         }
+        if let Some(keys) = &config.personal_keys {
+            push_reference(
+                references,
+                ResourceKind::JwtVerificationStrategies,
+                &keys
+                    .sign_in
+                    .jwt_verification_strategy_id,
+            );
+        }
         for member in &config.members {
             push_reference(references, ResourceKind::Pipes, &member.pipe_id);
             if let Some(identifier_id) = &member.upstream_oauth_identifier_id {
@@ -592,6 +601,51 @@ mod tests {
         ] {
             assert!(has_secret(&references, id), "{id} is not checked against the caller's tenant");
         }
+    }
+
+    #[test]
+    fn collector_includes_the_personal_key_sign_in_strategy_even_while_switched_off() {
+        let ide = |enabled: bool| {
+            PipeConfig::new(
+                "ide-1".into(),
+                "IDE".into(),
+                PipeType::IDECatalog {
+                    config: crate::pipes::catalog::IdeCatalogConfig {
+                        personal_keys: Some(Box::new(crate::pipes::catalog::PersonalKeysConfig {
+                            enabled,
+                            sign_in: crate::jwt_bearer::models::JwtBearerAuthConfig {
+                                jwt_verification_strategy_id: "strategy-sign-in".into(),
+                                audiences: vec!["api://agent-stream".into()],
+                                ..Default::default()
+                            },
+                            identity_claim: "email".into(),
+                            lifetime_days: 30,
+                        })),
+                        ..Default::default()
+                    },
+                },
+            )
+        };
+        let strategy = PipeReferenceKey {
+            kind: ResourceKind::JwtVerificationStrategies,
+            id: "strategy-sign-in".into(),
+        };
+
+        for enabled in [true, false] {
+            let references = collect_pipe_reference_keys(&ide(enabled)).unwrap();
+            assert!(references.contains(&strategy), "enabled={enabled}: {references:?}");
+        }
+        let without = collect_pipe_reference_keys(&PipeConfig::new(
+            "ide-2".into(),
+            "IDE".into(),
+            PipeType::IDECatalog { config: Default::default() },
+        ))
+        .unwrap();
+        assert!(
+            !without
+                .iter()
+                .any(|reference| reference.kind == ResourceKind::JwtVerificationStrategies)
+        );
     }
 
     #[test]

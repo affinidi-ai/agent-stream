@@ -79,6 +79,32 @@ Feature: IDE Surface entitlements
     Then the caller receives a successful chat completion from provider "bravo"
     And provider "bravo" received 1 chat completion request
 
+  Scenario: A member's model allow-list blocks IDE model dispatch to another model
+    Given provider "bravo" can return chat completions
+    And the operator can use the Admin API
+    And the operator has published LLM Surface "platform-chat" for route "/ide-platform-chat" targeting provider "bravo"
+    And member "Alice" is identified by header "X-Caller-Email" value "alice@example.test" and may use only model "another-model"
+    And team "Platform" contains member "Alice" without a usage cap
+    And LLM Surface "platform-chat" is available only to team "Platform"
+    And the operator has published IDE Surface "developer-tools" for route "/ide-chat"
+    And IDE Surface "developer-tools" publishes LLM Surface "platform-chat" as model "platform"
+    When member "Alice" invokes model "platform" through IDE Surface "developer-tools"
+    Then member "Alice" is rejected because the model is not permitted
+    And provider "bravo" received no chat completion requests
+
+  Scenario: A member's model allow-list admits IDE model dispatch to the model it names
+    Given provider "bravo" can return chat completions
+    And the operator can use the Admin API
+    And the operator has published LLM Surface "platform-chat" for route "/ide-platform-chat" targeting provider "bravo"
+    And member "Alice" is identified by header "X-Caller-Email" value "alice@example.test" and may use only the model LLM Surface "platform-chat" runs
+    And team "Platform" contains member "Alice" without a usage cap
+    And LLM Surface "platform-chat" is available only to team "Platform"
+    And the operator has published IDE Surface "developer-tools" for route "/ide-chat"
+    And IDE Surface "developer-tools" publishes LLM Surface "platform-chat" as model "platform"
+    When member "Alice" invokes model "platform" through IDE Surface "developer-tools"
+    Then the caller receives a successful chat completion from provider "bravo"
+    And provider "bravo" received 1 chat completion request
+
   Scenario: IDE source authentication blocks unauthenticated discovery
     Given provider "bravo" can return chat completions
     And the operator can use the Admin API

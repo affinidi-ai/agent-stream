@@ -99,6 +99,11 @@ where
 {
     Router::new()
         .route("/v1/pipes", gate.gate(get(handlers::list_pipes), Feature::PipesView))
+        .route("/v1/pipes-model-usage", gate.gate(get(crate::pipes::model_usage::get_model_usage), Feature::PipesView))
+        .route(
+            "/v1/pipes-model-lifecycle",
+            gate.gate(get(crate::pipes::model_lifecycle::get_model_lifecycle_usage), Feature::PipesView),
+        )
         .route("/v1/pipes/{pipe_id}", gate.gate(get(handlers::get_pipe), Feature::PipesView))
         .route(
             "/v1/pipes/{pipe_id}/variants/{alias}/resolved",
@@ -924,6 +929,7 @@ pub fn create_identity_api_router(
                 .route("/v1/teams/{team_id}/members", handler_checked(post(handlers::add_member)))
                 .route("/v1/teams/{team_id}/members/{member_id}", handler_checked(delete(handlers::remove_member)))
                 .route("/v1/teams/{team_id}/usage", handler_checked(get(handlers::team_usage)))
+                .route("/v1/teams/usage", handler_checked(get(handlers::list_team_usage)))
                 .layer(middleware::from_fn(crate::auth_manager::middleware::extract_user_id))
                 .layer(Extension(sess_mgr.clone()))
                 .layer(Extension(storage.clone()))
@@ -940,6 +946,7 @@ pub fn create_identity_api_router(
                 .route("/v1/members", handler_checked(post(handlers::create_member)))
                 .route("/v1/members/{member_id}", handler_checked(get(handlers::get_member)))
                 .route("/v1/members/{member_id}/usage", handler_checked(get(handlers::get_member_usage)))
+                .route("/v1/members/usage", handler_checked(get(handlers::list_member_usage)))
                 .route("/v1/members/{member_id}", handler_checked(put(handlers::update_member)))
                 .route("/v1/members/{member_id}", handler_checked(delete(handlers::delete_member)))
                 .layer(middleware::from_fn(crate::auth_manager::middleware::extract_user_id))
@@ -989,6 +996,7 @@ pub fn create_identity_api_router(
             Router::new()
                 .route("/v1/telemetry/series", handler_checked(get(handlers::telemetry_series)))
                 .route("/v1/telemetry/rejections", handler_checked(get(handlers::telemetry_rejections)))
+                .route("/v1/telemetry/history", handler_checked(get(handlers::telemetry_history)))
                 .route("/v1/dashboard/ops-series", handler_checked(get(handlers::ops_series)))
                 .route("/v1/cache/stats", handler_checked(get(handlers::cache_stats)))
                 .route("/v1/prompt-guard/detector-stats", handler_checked(get(handlers::detector_stats)))
@@ -3940,8 +3948,10 @@ mod token_scope_route_tests {
         }
     }
 
-    const SURFACE_CONFIG_READS: [&str; 5] = [
+    const SURFACE_CONFIG_READS: [&str; 7] = [
         "/v1/pipes",
+        "/v1/pipes-model-usage",
+        "/v1/pipes-model-lifecycle",
         "/v1/pipes/p1",
         "/v1/pipes/p1/variants/default/resolved",
         "/v1/pipes/p1/ide-catalog/preview",

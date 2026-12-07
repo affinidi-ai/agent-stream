@@ -697,12 +697,16 @@ mod tests {
             .await;
             if gate == crate::auth::session::TermsSessionGate::ConsentPending {
                 assert!(matches!(passkey, Err(crate::terms::TermsError::Operational(_))));
-                assert_eq!(saml.unwrap_err().status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+                assert_eq!(saml.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
             } else {
                 let Json(passkey) = passkey.unwrap();
                 assert!(passkey.authenticated);
                 assert!(!passkey.consent_required);
-                let Json(saml) = saml.unwrap();
+                assert_eq!(saml.status(), axum::http::StatusCode::OK);
+                let body = axum::body::to_bytes(saml.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                let saml: serde_json::Value = serde_json::from_slice(&body).unwrap();
                 assert_eq!(saml["authenticated"], true);
                 assert_eq!(saml["consent_required"], false);
             }

@@ -40,6 +40,7 @@ describe('nodesFromIde spine seeding', () => {
       personal_keys_audiences: '',
       personal_keys_identity_claim: 'email',
       personal_keys_lifetime_days: 30,
+      personal_keys_sign_in: {},
     });
     expect(nodes.find(n => n.id === 'ide-catalog')?.parentId).toBe('ide-source');
     expect(nodes.find(n => n.id === 'ide-response')?.parentId).toBe('ide-catalog');

@@ -1,0 +1,29 @@
+branch: fix/w3c-trace-context-follow
+changes:
+  added: []
+  changed: []
+  fixed:
+    - timestamp: '2026-12-04T11:00:00.000Z'
+      title: Stamp model lifecycle events with event_id and occurred_at
+      description: >-
+        A model.deprecated, model.retiring or model.retired webhook or stream delivery now
+        carries event_id and occurred_at at the top level of its body, as every other event
+        does, and its NEW_STATE carries the same two. Before, these deliveries carried
+        neither, and no timestamp either, so a consumer could not read their time.
+    - timestamp: '2026-12-04T11:30:00.000Z'
+      title: Retry a Redis stream delivery whose connection is lost
+      description: >-
+        A Redis stream delivery whose connection breaks while the event is being added
+        (broken pipe, reset, end of stream) is now retried like a timeout, instead of
+        failing after one attempt. The entry may already have been added when the
+        connection was lost; the retry carries the same event_id, so a consumer can drop
+        the copy.
+    - timestamp: '2026-12-04T12:00:00.000Z'
+      title: Warn at startup about TIMESTAMP in webhook custom headers
+      description: >-
+        The warning logged each time the appliance becomes Active, for a saved integration
+        that still uses the deprecated TIMESTAMP value, now also covers a webhook that uses it
+        only in a custom header. The warning still names the integration's id and name only.
+  removed: []
+  security: []
+  breaking: []

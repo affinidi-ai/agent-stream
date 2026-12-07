@@ -16,9 +16,35 @@ export interface StreamConfiguration {
   region?: string;
   redis_url_secret_id?: string;
   auth_type?: string;
+  security_protocol?: string;
+  sasl_mechanism?: string;
   sasl_username?: string;
   sasl_password_secret_id?: string;
 }
+
+const KAFKA_SECURITY_PROTOCOLS = [
+  { value: 'plaintext', label: 'PLAINTEXT: no TLS, no authentication' },
+  { value: 'ssl', label: 'SSL: TLS, no authentication' },
+  { value: 'sasl_plaintext', label: 'SASL_PLAINTEXT: SASL authentication, no TLS' },
+  { value: 'sasl_ssl', label: 'SASL_SSL: SASL authentication over TLS' },
+];
+
+const KAFKA_SASL_MECHANISMS = ['PLAIN', 'SCRAM-SHA-256', 'SCRAM-SHA-512'];
+
+const usesSasl = (protocol: string) => protocol.startsWith('sasl_');
+
+/** A Kafka stream saved without `security_protocol` connects as its `auth_type` says. */
+const kafkaSecurityProtocol = (configuration: StreamConfiguration) =>
+  configuration.security_protocol ||
+  (configuration.auth_type === 'sasl' && configuration.sasl_username !== undefined
+    ? 'sasl_plaintext'
+    : 'plaintext');
+
+/** Whether the stream authenticates with a SASL username and password. */
+export const sendsSaslCredentials = (configuration: StreamConfiguration) =>
+  configuration.platform === 'kafka'
+    ? usesSasl(kafkaSecurityProtocol(configuration))
+    : configuration.platform === 'pulsar' && configuration.auth_type === 'sasl';
 
 export interface StreamContent {
   [key: string]: any;
@@ -56,6 +82,8 @@ const StreamIntegrationForm: React.FC<StreamIntegrationFormProps> = ({
   const [region, setRegion] = useState(configuration.region || '');
   const [redisUrlSecretId, setRedisUrlSecretId] = useState(configuration.redis_url_secret_id || '');
   const [authType, setAuthType] = useState(configuration.auth_type || 'none');
+  const [kafkaProtocol, setKafkaProtocol] = useState(kafkaSecurityProtocol(configuration));
+  const [saslMechanism, setSaslMechanism] = useState(configuration.sasl_mechanism || 'PLAIN');
   const [saslUsername, setSaslUsername] = useState(configuration.sasl_username || '');
   const [saslPasswordSecretId, setSaslPasswordSecretId] = useState(
     configuration.sasl_password_secret_id || ''
@@ -74,6 +102,8 @@ const StreamIntegrationForm: React.FC<StreamIntegrationFormProps> = ({
       region: string;
       redisUrlSecretId: string;
       authType: string;
+      kafkaProtocol: string;
+      saslMechanism: string;
       saslUsername: string;
       saslPasswordSecretId: string;
     }> = {}
@@ -84,6 +114,8 @@ const StreamIntegrationForm: React.FC<StreamIntegrationFormProps> = ({
     const currentRegion = overrides.region ?? region;
     const currentRedisUrlSecretId = overrides.redisUrlSecretId ?? redisUrlSecretId;
     const currentAuthType = overrides.authType ?? authType;
+    const currentKafkaProtocol = overrides.kafkaProtocol ?? kafkaProtocol;
+    const currentSaslMechanism = overrides.saslMechanism ?? saslMechanism;
     const currentSaslUsername = overrides.saslUsername ?? saslUsername;
     const currentSaslPasswordSecretId = overrides.saslPasswordSecretId ?? saslPasswordSecretId;
 
@@ -92,7 +124,17 @@ const StreamIntegrationForm: React.FC<StreamIntegrationFormProps> = ({
       topic: currentTopic,
     };
 
-    if (currentPlatform === 'kafka' || currentPlatform === 'pulsar') {
+    if (currentPlatform === 'kafka') {
+      if (currentBrokers) config.brokers = currentBrokers;
+      config.security_protocol = currentKafkaProtocol;
+      if (usesSasl(currentKafkaProtocol)) {
+        config.sasl_mechanism = currentSaslMechanism;
+        if (currentSaslUsername) config.sasl_username = currentSaslUsername;
+        if (currentSaslPasswordSecretId) {
+          config.sasl_password_secret_id = currentSaslPasswordSecretId;
+        }
+      }
+    } else if (currentPlatform === 'pulsar') {
       if (currentBrokers) config.brokers = currentBrokers;
       if (currentAuthType !== 'none') {
         config.auth_type = currentAuthType;
@@ -111,6 +153,40 @@ const StreamIntegrationForm: React.FC<StreamIntegrationFormProps> = ({
 
     return config;
   };
+
+  const renderSaslCredentials = (passwordRequired: boolean) => (
+    <>
+      <div className="mb-3">
+        <label className="form-label">SASL Username</label>
+        <input
+          type="text"
+          className="form-control"
+          value={saslUsername}
+          data-testid="stream-sasl-username-input"
+          onChange={e => {
+            const newUsername = e.target.value;
+            setSaslUsername(newUsername);
+            onConfigurationChange(buildConfiguration({ saslUsername: newUsername }));
+          }}
+          placeholder="kafka-user"
+          disabled={disabled}
+        />
+      </div>
+      <CredentialSecretField
+        label="SASL Password secret"
+        secretOptions={secretOptions}
+        selectedSecretId={saslPasswordSecretId}
+        onChange={secretId => {
+          setSaslPasswordSecretId(secretId);
+          onConfigurationChange(buildConfiguration({ saslPasswordSecretId: secretId }));
+        }}
+        required={passwordRequired}
+        helpText={keepsSavedSaslPassword ? KEEP_SAVED_HINT : ''}
+        disabled={disabled}
+        testId="stream-sasl-password-secret"
+      />
+    </>
+  );
 
   const handlePayloadTemplateChange = (value: string) => {
     setPayloadTemplate(value);
@@ -208,52 +284,81 @@ const StreamIntegrationForm: React.FC<StreamIntegrationFormProps> = ({
                 </small>
               </div>
 
-              <div className="mb-3">
-                <label className="form-label">Authentication Type</label>
-                <select
-                  className="form-control dropdown-styling"
-                  value={authType}
-                  onChange={e => {
-                    const newAuthType = e.target.value;
-                    setAuthType(newAuthType);
-                    onConfigurationChange(buildConfiguration({ authType: newAuthType }));
-                  }}
-                  disabled={disabled}
-                >
-                  <option value="none">None</option>
-                  <option value="sasl">SASL/PLAIN</option>
-                </select>
-              </div>
-
-              {authType === 'sasl' && (
+              {platform === 'kafka' ? (
                 <>
                   <div className="mb-3">
-                    <label className="form-label">SASL Username</label>
-                    <input
-                      type="text"
-                      className="form-control"
-                      value={saslUsername}
+                    <label className="form-label">Security Protocol</label>
+                    <select
+                      className="form-control dropdown-styling"
+                      value={kafkaProtocol}
+                      data-testid="stream-kafka-security-protocol"
                       onChange={e => {
-                        const newUsername = e.target.value;
-                        setSaslUsername(newUsername);
-                        onConfigurationChange(buildConfiguration({ saslUsername: newUsername }));
+                        const newProtocol = e.target.value;
+                        setKafkaProtocol(newProtocol);
+                        onConfigurationChange(buildConfiguration({ kafkaProtocol: newProtocol }));
                       }}
-                      placeholder="kafka-user"
                       disabled={disabled}
-                    />
+                    >
+                      {KAFKA_SECURITY_PROTOCOLS.map(protocol => (
+                        <option key={protocol.value} value={protocol.value}>
+                          {protocol.label}
+                        </option>
+                      ))}
+                    </select>
+                    <small className="form-text text-muted">
+                      TLS always verifies the brokers&apos; certificates against the system CA
+                      store.
+                    </small>
                   </div>
-                  <CredentialSecretField
-                    label="SASL Password secret"
-                    secretOptions={secretOptions}
-                    selectedSecretId={saslPasswordSecretId}
-                    onChange={secretId => {
-                      setSaslPasswordSecretId(secretId);
-                      onConfigurationChange(buildConfiguration({ saslPasswordSecretId: secretId }));
-                    }}
-                    helpText={keepsSavedSaslPassword ? KEEP_SAVED_HINT : ''}
-                    disabled={disabled}
-                    testId="stream-sasl-password-secret"
-                  />
+
+                  {usesSasl(kafkaProtocol) && (
+                    <>
+                      <div className="mb-3">
+                        <label className="form-label">SASL Mechanism</label>
+                        <select
+                          className="form-control dropdown-styling"
+                          value={saslMechanism}
+                          data-testid="stream-kafka-sasl-mechanism"
+                          onChange={e => {
+                            const newMechanism = e.target.value;
+                            setSaslMechanism(newMechanism);
+                            onConfigurationChange(
+                              buildConfiguration({ saslMechanism: newMechanism })
+                            );
+                          }}
+                          disabled={disabled}
+                        >
+                          {KAFKA_SASL_MECHANISMS.map(mechanism => (
+                            <option key={mechanism} value={mechanism}>
+                              {mechanism}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      {renderSaslCredentials(!keepsSavedSaslPassword)}
+                    </>
+                  )}
+                </>
+              ) : (
+                <>
+                  <div className="mb-3">
+                    <label className="form-label">Authentication Type</label>
+                    <select
+                      className="form-control dropdown-styling"
+                      value={authType}
+                      onChange={e => {
+                        const newAuthType = e.target.value;
+                        setAuthType(newAuthType);
+                        onConfigurationChange(buildConfiguration({ authType: newAuthType }));
+                      }}
+                      disabled={disabled}
+                    >
+                      <option value="none">None</option>
+                      <option value="sasl">SASL/PLAIN</option>
+                    </select>
+                  </div>
+
+                  {authType === 'sasl' && renderSaslCredentials(false)}
                 </>
               )}
             </>

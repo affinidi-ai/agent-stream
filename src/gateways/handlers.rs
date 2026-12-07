@@ -816,6 +816,7 @@ pub async fn connect_via_oob<
         error!("❌ Failed to build DIDComm client: {}", e);
         (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to build DIDComm client: {}", e))
     })?;
+    let shutdown = client.shutdown_guard();
     info!("✓ DIDComm client built for temporary DID (can now sign/encrypt messages)");
     info!("");
 
@@ -1056,10 +1057,7 @@ pub async fn connect_via_oob<
     }
     .await;
 
-    client
-        .atm()
-        .graceful_shutdown()
-        .await;
+    shutdown.shutdown().await;
     send_result?;
 
     info!("✓ Connection-setup sent successfully via WebSocket to inviter's mediator");

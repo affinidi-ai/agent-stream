@@ -277,7 +277,10 @@ caused a failure); otherwise the survivors carry on.
   answer, then the response Expert Witnesses run on the combined text. The body is one
   assistant message listing each Candidate's answer, plus an `x_mirror` object with
   `mode: "collect"` and per-Candidate `id`, `name`, `provider`, `model`, `content`,
-  `error`, tokens, cost, and latency. The Jury does not run.
+  `error`, tokens, cost, and latency. Its tokens and `usage` are as the providers
+  reported them; each Candidate's recorded usage adds its Anthropic prompt-cache tokens
+  ([INFERENCE_CONTROLS.md](INFERENCE_CONTROLS.md#provider-prompt-caching)). The Jury
+  does not run.
 - **Summariser (`merge`).** The answers are added to the request for the merger model,
   which then makes the main call. Its answer passes through the Jury and every
   response-side stage like any other.

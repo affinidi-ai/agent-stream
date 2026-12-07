@@ -147,7 +147,14 @@ pub async fn embed_text(
         request = request.bearer_auth(key);
     }
 
-    let response = match request.send().await {
+    let provider_span = crate::observability::provider_call::provider_call_span(
+        crate::observability::provider_call::ProviderCall::Embedding,
+        "",
+        &embedder.model,
+        &embedder.endpoint_url,
+        None,
+    );
+    let response = match tracing::Instrument::instrument(request.send(), provider_span).await {
         Ok(response) => response,
         Err(e) => {
             record_failure(&embedder.endpoint_url);
@@ -260,6 +267,30 @@ fn parse_embedding(value: &Value) -> Result<Vec<f32>, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn an_embedding_call_is_exported_by_default_as_a_child_of_the_request_span() {
+        let upstream = crate::pipes::test_upstreams::CaptureUpstream::answering("not an embedding").await;
+        let _allowed = crate::url_validation::test_service_endpoints::allow(std::slice::from_ref(&upstream.url));
+        let embedder = CacheEmbedder {
+            endpoint_url: upstream.url.clone(),
+            model: "embed".to_string(),
+            api_key_secret: None,
+        };
+        let secrets = SurfaceSecrets::new(None, None);
+
+        // The capture answer is not an embedding, so the result is an error;
+        // the call was still made.
+        let (_, provider_calls, request_span_id) =
+            crate::observability::log_capture::provider_calls_in(embed_text(&embedder, "hello", &secrets)).await;
+
+        assert_eq!(provider_calls.len(), 1, "one provider call is exported: {provider_calls:#?}");
+        assert_eq!(provider_calls[0].parent_span_id, request_span_id);
+        assert_eq!(
+            crate::observability::log_capture::attribute(&provider_calls[0], "llm.call").as_deref(),
+            Some("embedding")
+        );
+    }
 
     #[test]
     fn parses_embedding_vector() {

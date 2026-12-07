@@ -1084,6 +1084,7 @@ async fn create_oob_invitation(
     let mut client = DIDCommClient::new(from_did.to_string(), secrets, Some(mediator_did.to_string()), Some(alias))
         .await
         .map_err(|e| format!("Failed to build DIDComm client: {}", e))?;
+    let shutdown = client.shutdown_guard();
 
     client
         .cache_did_document(from_did, did_document)
@@ -1139,11 +1140,7 @@ async fn create_oob_invitation(
     }
     .await;
 
-    // Cleanup: Graceful shutdown of ATM
-    client
-        .atm()
-        .graceful_shutdown()
-        .await;
+    shutdown.shutdown().await;
 
     match oob_result {
         Ok((oobid, invitation_id)) => {

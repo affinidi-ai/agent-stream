@@ -46,7 +46,6 @@ pub trait ApiKeyStore: Send + Sync {
     }
 
     /// Persist pre-generated key material after the handler authorizes its ID.
-    #[allow(clippy::too_many_arguments)]
     async fn create_with_material_and_expiry(
         &self,
         agent_id: &str,

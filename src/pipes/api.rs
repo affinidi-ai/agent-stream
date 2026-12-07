@@ -44,7 +44,9 @@ pub struct ExecuteRequest {
     pub request: Value,
     /// Optional estimated input tokens for rate limiting
     pub estimated_input_tokens: Option<u64>,
-    /// Optional trace ID for distributed tracing
+    /// Optional trace id for distributed tracing: 32 hexadecimal digits or
+    /// the hyphenated UUID form, kept as 32 lowercase digits. Any other value
+    /// is replaced by a new trace id.
     pub trace_id: Option<String>,
     /// Optional correlation ID to link requests
     pub correlation_id: Option<String>,
@@ -223,6 +225,17 @@ fn sandbox_caller_credentials(authorization: Option<String>) -> crate::pipes::ke
     }
 }
 
+/// Refuse a Sandbox run once a model the resolved Surface `pipe` dispatches
+/// to, or the model the request `body` names, has retired: `410 Gone` with
+/// the retirement message as plain text.
+fn check_sandbox_models(
+    pipe: &crate::pipes::PipeConfig,
+    body: Option<&Value>,
+) -> Result<(), (StatusCode, String)> {
+    crate::pipes::model_lifecycle::check_request_models(pipe, body)
+        .map_err(|retired| (StatusCode::GONE, crate::pipes::model_lifecycle::retired_model_message(&retired)))
+}
+
 /// Shared setup for the sandbox execute endpoints (buffered and streaming):
 /// load the pipe, verify it is enabled, resolve the requested variant, fetch
 /// (or build) the cached executor, derive the default LLM path suffix, and
@@ -281,6 +294,7 @@ pub(crate) async fn prepare_pipe_execution(
             return Err((status, e.to_string()));
         }
     };
+    check_sandbox_models(&pipe_config, None)?;
 
     // Fetch the executor from the shared global cache so rate-limit and
     // circuit-breaker state persist across sandbox requests (and stay in sync
@@ -375,10 +389,7 @@ async fn sandbox_request_context(
         None => Vec::new(),
     };
     crate::observability::request_context::RequestContext {
-        trace_id: trace_id
-            .filter(|id| !id.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+        trace_id: sandbox_trace_id(trace_id),
         usage: crate::governance::UsageAttribution {
             member_id: Some(crate::members::types::SANDBOX_MEMBER_ID.to_string()),
             team_ids: vec![crate::teams::types::SANDBOX_TEAM_ID.to_string()],
@@ -387,6 +398,14 @@ async fn sandbox_request_context(
         },
         ..Default::default()
     }
+}
+
+/// The trace id of a Sandbox execution in its written form: the `trace_id` the
+/// request supplied when it is a valid trace id, otherwise a new one.
+fn sandbox_trace_id(supplied: Option<&str>) -> String {
+    supplied
+        .and_then(crate::observability::trace_context::normalize_trace_id)
+        .unwrap_or_else(crate::observability::trace_context::mint_trace_id)
 }
 
 /// Record a Sandbox request a surface usage limit refused: a signed governance
@@ -433,9 +452,65 @@ async fn record_usage_limit_block(
         let event = crate::integrations::PipeErrorEvent::new(&pipe, reason)
             .at_stage("usage_limit")
             .with_code("rate_limit_exceeded");
-        tokio::spawn(async move {
-            crate::integrations::trigger_pipe_error(&store, &pipe.integrations, &event).await;
-        });
+        crate::integrations::spawn_pipe_error(store, pipe.integrations.clone(), event);
+    }
+}
+
+/// Record a Sandbox call's main-LLM spend in the Surface's usage-limit
+/// buckets (stage and cumulative) and, when it has one, its monthly cost
+/// budget. Judge and Jury spend lands in their own buckets, so only the main
+/// stage counts here.
+async fn record_sandbox_llm_spend(
+    tracker: &crate::pipes::budget_tracker::BudgetTracker,
+    pipe: &crate::pipes::config::PipeConfig,
+    llm: &StageUsage,
+) {
+    if let Some(cost_config) = &pipe.cost_tracking
+        && cost_config.enabled
+        && llm.cost > 0.0
+        && let Err(e) = tracker
+            .record_cost(
+                pipe.id.clone(),
+                pipe.name.clone(),
+                llm.cost,
+                cost_config.monthly_budget_usd,
+                cost_config.alert_threshold_percent,
+            )
+            .await
+    {
+        error!("[PIPE:{}] Failed to record budget usage: {}", pipe.id, e);
+    }
+    tracker
+        .record_llm_usage(&pipe.id, llm.cost, llm.total_tokens())
+        .await;
+}
+
+/// Record the spend a Sandbox execution incurred before it was refused or
+/// failed: its main-LLM spend against the Surface's limits and budget and,
+/// with metrics on, every stage's usage under the built-in sandbox Member
+/// and Team, as a completed Sandbox call records it.
+async fn record_sandbox_incurred_usage(
+    tracker: &crate::pipes::budget_tracker::BudgetTracker,
+    pipe: &crate::pipes::config::PipeConfig,
+    usage: &crate::pipes::executor::RejectedExecutionUsage,
+) {
+    if usage.is_empty() {
+        return;
+    }
+    record_sandbox_llm_spend(tracker, pipe, &usage.llm).await;
+    if pipe.enable_metrics {
+        let sandbox_teams = [crate::teams::types::SANDBOX_TEAM_ID.to_string()];
+        crate::telemetry::record_pipe_execution(
+            &pipe.id,
+            &usage.llm,
+            &usage.judge,
+            &usage.jury,
+            &usage.decider,
+            usage.key_source(),
+            Some(crate::members::types::SANDBOX_MEMBER_ID),
+            &sandbox_teams,
+        )
+        .await;
     }
 }
 
@@ -485,6 +560,7 @@ async fn execute_pipe_in_context(
             }
             Err(e) => return Err(e),
         };
+    check_sandbox_models(&pipe_config, Some(&request.request))?;
 
     // Normalise the optional caller token into an `Authorization` header value
     // (`Bearer {token}`) so the sandbox can forward a delegated identity to
@@ -517,7 +593,7 @@ async fn execute_pipe_in_context(
     let governance_request = governance_active.then(|| request.request.clone());
 
     // Execute request
-    let (response, metrics) = match executor
+    let execution = match executor
         .execute_with_path_and_auth(
             request.request,
             default_path,
@@ -530,16 +606,28 @@ async fn execute_pipe_in_context(
         )
         .await
     {
+        Ok(result) => Ok(result),
+        Err(e) => {
+            let (e, incurred) = e.take_incurred();
+            record_sandbox_incurred_usage(&state.budget_tracker, &pipe_config, &incurred).await;
+            Err(e)
+        }
+    };
+    let (response, metrics) = match execution {
         Ok(result) => result,
         Err(PipeError::RateLimitExceeded(msg)) => {
             // Trigger error integration
-            if let Some(integration_store) = &state.notification_store {
-                crate::integrations::trigger_pipe_error(
+            if let Some(integration_store) = state
+                .notification_store
+                .clone()
+            {
+                crate::integrations::spawn_pipe_error(
                     integration_store,
-                    &pipe_config.integrations,
-                    &crate::integrations::PipeErrorEvent::new(&pipe_config, msg.clone()).at_stage("rate_limit"),
-                )
-                .await;
+                    pipe_config
+                        .integrations
+                        .clone(),
+                    crate::integrations::PipeErrorEvent::new(&pipe_config, msg.clone()).at_stage("rate_limit"),
+                );
             }
             crate::pipes::metrics::spawn_pipe_failure_metric(
                 state.metrics_store.clone(),
@@ -567,13 +655,17 @@ async fn execute_pipe_in_context(
         }
         Err(PipeError::CircuitBreakerOpen(msg)) => {
             // Trigger error integration
-            if let Some(integration_store) = &state.notification_store {
-                crate::integrations::trigger_pipe_error(
+            if let Some(integration_store) = state
+                .notification_store
+                .clone()
+            {
+                crate::integrations::spawn_pipe_error(
                     integration_store,
-                    &pipe_config.integrations,
-                    &crate::integrations::PipeErrorEvent::new(&pipe_config, msg.clone()).at_stage("circuit_breaker"),
-                )
-                .await;
+                    pipe_config
+                        .integrations
+                        .clone(),
+                    crate::integrations::PipeErrorEvent::new(&pipe_config, msg.clone()).at_stage("circuit_breaker"),
+                );
             }
             crate::pipes::metrics::spawn_pipe_failure_metric(
                 state.metrics_store.clone(),
@@ -608,15 +700,19 @@ async fn execute_pipe_in_context(
                 .map(|m| crate::rejection_taxonomy::classify_global(&m.raw_reasons, &m.source))
                 .unwrap_or_default();
             // Trigger error integration
-            if let Some(integration_store) = &state.notification_store {
-                crate::integrations::trigger_pipe_error(
+            if let Some(integration_store) = state
+                .notification_store
+                .clone()
+            {
+                crate::integrations::spawn_pipe_error(
                     integration_store,
-                    &pipe_config.integrations,
-                    &crate::integrations::PipeErrorEvent::new(&pipe_config, body.clone())
+                    pipe_config
+                        .integrations
+                        .clone(),
+                    crate::integrations::PipeErrorEvent::new(&pipe_config, body.clone())
                         .at_stage(gov_block_stage.clone())
                         .with_categories(&block_categories),
-                )
-                .await;
+                );
             }
             // Signed governance record for the blocked sandbox interaction: the
             // caller prompt and the rejecting stage (with its evaluated content
@@ -668,13 +764,17 @@ async fn execute_pipe_in_context(
         Err(e) => {
             error!("[PIPE:{}] Pipe execution failed: {}", pipe_id, e);
             // Trigger error integration
-            if let Some(integration_store) = &state.notification_store {
-                crate::integrations::trigger_pipe_error(
+            if let Some(integration_store) = state
+                .notification_store
+                .clone()
+            {
+                crate::integrations::spawn_pipe_error(
                     integration_store,
-                    &pipe_config.integrations,
-                    &crate::integrations::PipeErrorEvent::new(&pipe_config, e.to_string()).at_stage("execution"),
-                )
-                .await;
+                    pipe_config
+                        .integrations
+                        .clone(),
+                    crate::integrations::PipeErrorEvent::new(&pipe_config, e.to_string()).at_stage("execution"),
+                );
             }
             crate::pipes::metrics::spawn_pipe_failure_metric(
                 state.metrics_store.clone(),
@@ -755,41 +855,7 @@ async fn execute_pipe_in_context(
         }
     }
 
-    // Record budget usage. The legacy cost-tracking budget meters the main-LLM
-    // stage only — Judge and Jury spend lands in their own usage-limit buckets
-    // (see record_stage_usage), so metrics.cost (the grand total) must not be used
-    // here or their cost would be counted against the LLM cost budget.
-    if let Some(cost_config) = &pipe_config.cost_tracking
-        && cost_config.enabled
-        && metrics.llm_usage.cost > 0.0
-        && let Err(e) = state
-            .budget_tracker
-            .record_cost(
-                pipe_id.clone(),
-                pipe_config.name.clone(),
-                metrics.llm_usage.cost,
-                cost_config.monthly_budget_usd,
-                cost_config.alert_threshold_percent,
-            )
-            .await
-    {
-        error!("[PIPE:{}] Failed to record budget usage: {}", pipe_id, e);
-    }
-
-    // Accumulate LLM-stage spend/tokens into the usage-limit buckets (stage + cumulative)
-    // so cost/token caps can trip on the next call. The main LLM stage always counts both
-    // real spend and tokens. Reads metrics.llm_usage only — Judge/Jury record their own
-    // buckets — so the grand totals are never double-counted here.
-    state
-        .budget_tracker
-        .record_llm_usage(
-            &pipe_id,
-            metrics.llm_usage.cost,
-            metrics
-                .llm_usage
-                .total_tokens(),
-        )
-        .await;
+    record_sandbox_llm_spend(&state.budget_tracker, &pipe_config, &metrics.llm_usage).await;
 
     // Trigger pipe.executed integration
     info!("[PIPE:{}] Checking if should trigger pipe.executed integration", pipe_id);
@@ -798,6 +864,7 @@ async fn execute_pipe_in_context(
         info!("[PIPE:{}] pipe integrations count = {}", pipe_id, pipe_config.integrations.len());
 
         let execution = crate::integrations::pipe_integration_triggers::PipeExecution {
+            stamp: crate::integrations::event_stamp::EventStamp::now(),
             pipe_id: pipe_id.clone(),
             pipe_name: pipe_config.name.clone(),
             input_tokens: metrics.input_tokens,
@@ -808,6 +875,7 @@ async fn execute_pipe_in_context(
             provider: metrics.provider.clone(),
             model: metrics.model.clone(),
             trace_id: metrics.trace_id.clone(),
+            span: crate::observability::request_context::RequestSpan::current(),
             success: true,
             error_message: None,
             currency: crate::integrations::pipe_integration_triggers::usd_currency(),
@@ -819,9 +887,13 @@ async fn execute_pipe_in_context(
             response_content: None,
         };
 
-        info!("[PIPE:{}] Calling trigger_pipe_executed", pipe_id);
-        crate::integrations::trigger_pipe_executed(integration_store, &pipe_config.integrations, &execution).await;
-        info!("[PIPE:{}] trigger_pipe_executed returned", pipe_id);
+        crate::integrations::spawn_pipe_executed(
+            integration_store.clone(),
+            pipe_config
+                .integrations
+                .clone(),
+            execution,
+        );
     } else {
         info!("[PIPE:{}] notification_store is None - integrations will not fire", pipe_id);
     }
@@ -912,6 +984,9 @@ async fn execute_pipe_stream_in_context(
             }
             Err((code, msg)) => return (code, msg).into_response(),
         };
+    if let Err(refused) = check_sandbox_models(&pipe_config, Some(&request.request)) {
+        return refused.into_response();
+    }
 
     // Streaming bypasses response-side stages, so a surface with a Jury /
     // Mirror decider / response prompt guard (or a non-streamable schema) cannot
@@ -963,7 +1038,7 @@ async fn execute_pipe_stream_in_context(
     // Force streaming on so the executor takes the SSE path.
     let mut request_body = request.request;
     request_body["stream"] = serde_json::json!(true);
-    let upstream = match executor
+    let execution = match executor
         .execute_streaming(
             request_body,
             default_path,
@@ -972,6 +1047,14 @@ async fn execute_pipe_stream_in_context(
         )
         .await
     {
+        Ok(upstream) => Ok(upstream),
+        Err(e) => {
+            let (e, incurred) = e.take_incurred();
+            record_sandbox_incurred_usage(&state.budget_tracker, &pipe_config, &incurred).await;
+            Err(e)
+        }
+    };
+    let upstream = match execution {
         Ok(upstream) => upstream,
         Err(PipeError::PromptGuardRejected {
             status_code,
@@ -1054,33 +1137,6 @@ async fn execute_pipe_stream_in_context(
             return (StatusCode::SERVICE_UNAVAILABLE, msg).into_response();
         }
         Err(e) => {
-            // Judge/Decider may have already run (billable LLM calls) before this
-            // later infrastructure failure — attribute that already-incurred
-            // spend to the built-in sandbox member/team before it's otherwise
-            // lost, mirroring the buffered sandbox path's per-stage recording.
-            let (incurred_usage, e) = match e {
-                PipeError::WithIncurredUsage { inner, usage } => (Some(usage), *inner),
-                other => (None, other),
-            };
-            if let Some(usage) = incurred_usage
-                && pipe_config.enable_metrics
-            {
-                let pipe_id_for_usage = pipe_id.clone();
-                tokio::spawn(async move {
-                    let sandbox_teams = [crate::teams::types::SANDBOX_TEAM_ID.to_string()];
-                    crate::telemetry::record_pipe_execution(
-                        &pipe_id_for_usage,
-                        &usage.llm,
-                        &usage.judge,
-                        &usage.jury,
-                        &usage.decider,
-                        usage.key_source(),
-                        Some(crate::members::types::SANDBOX_MEMBER_ID),
-                        &sandbox_teams,
-                    )
-                    .await;
-                });
-            }
             error!("[PIPE:{}] Streaming execution failed: {}", pipe_id, e);
             crate::governance::capture_failure(
                 governance_stream_active,
@@ -1113,6 +1169,7 @@ async fn execute_pipe_stream_in_context(
     let enable_metrics = pipe_config.enable_metrics;
     let pipe_id_owned = pipe_id.clone();
     let pipe_name_owned = pipe_config.name.clone();
+    let budget_pipe = pipe_config.clone();
     let provider = upstream.provider.clone();
     let model = upstream.model.clone();
     let pricing = upstream.pricing;
@@ -1190,11 +1247,12 @@ async fn execute_pipe_stream_in_context(
         };
         // The tokens the upstream reported, or, on a key that bills, an
         // estimate when it reported none (recorded as estimated below).
-        let (input_tokens, output_tokens, usage_estimated) = outcome.billed_tokens(stream_key_source, &stream_estimate);
+        let (billed_input_tokens, output_tokens, usage_estimated) =
+            outcome.billed_tokens(stream_key_source, &stream_estimate);
         if usage_estimated {
             warn!(
                 pipe = ?pipe_id_owned,
-                input_tokens,
+                input_tokens = billed_input_tokens,
                 output_tokens,
                 "platform-key stream ended without usage: billed an estimate"
             );
@@ -1205,7 +1263,7 @@ async fn execute_pipe_stream_in_context(
             own_price_honoured,
             &provider,
             &model,
-            input_tokens,
+            billed_input_tokens,
             output_tokens,
         ) + crate::pipes::streaming::cache_cost_for_tokens(
             pricing.as_ref(),
@@ -1214,6 +1272,9 @@ async fn execute_pipe_stream_in_context(
             &model,
             outcome.cache,
         );
+        let input_tokens = outcome
+            .cache
+            .counted_input(billed_input_tokens);
         let llm_tokens = input_tokens + output_tokens;
         // Grand total folds in the request-side Judge + Route decider spend so a
         // Judge/decider surface bills them like the buffered path (parity with
@@ -1317,10 +1378,12 @@ async fn execute_pipe_stream_in_context(
             });
         }
 
-        if !enable_metrics {
-            return;
-        }
         tokio::spawn(async move {
+            crate::pipes::budget_tracker::record_surface_llm_usage(&pipe_id_owned, llm_cost, llm_tokens).await;
+            crate::pipes::budget_tracker::record_surface_budget_cost(&budget_pipe, llm_cost).await;
+            if !enable_metrics {
+                return;
+            }
             let sandbox_teams = [crate::teams::types::SANDBOX_TEAM_ID.to_string()];
             crate::telemetry::record_pipe_execution(
                 &pipe_id_owned,
@@ -1509,7 +1572,121 @@ pub struct BudgetUsageResponse {
 
 #[cfg(test)]
 mod tests {
-    use super::build_caller_auth_header;
+    use super::{build_caller_auth_header, record_sandbox_incurred_usage, sandbox_trace_id};
+    use crate::observability::trace_context::normalize_trace_id;
+    use crate::pipes::budget_tracker::BudgetTracker;
+    use crate::pipes::config::{
+        CUMULATIVE_SCOPE_KEY, CostTrackingConfig, PipeConfig, PipeType, StageUsage, UsageStage,
+    };
+    use crate::pipes::executor::RejectedExecutionUsage;
+    use crate::pipes::key_source::KeySource;
+
+    fn budgeted_surface() -> PipeConfig {
+        let mut pipe = PipeConfig::new(
+            "sandbox-surface".to_string(),
+            "Sandbox surface".to_string(),
+            PipeType::Webhook {
+                endpoint: "https://example.com".to_string(),
+            },
+        );
+        pipe.enable_metrics = false;
+        pipe.cost_tracking = Some(CostTrackingConfig {
+            enabled: true,
+            input_price_per_1k: None,
+            output_price_per_1k: None,
+            monthly_budget_usd: Some(100.0),
+            alert_threshold_percent: Some(80),
+        });
+        pipe
+    }
+
+    #[tokio::test]
+    async fn a_refused_sandbox_call_counts_the_model_spend_it_incurred_toward_the_surface_limits() {
+        let tracker = BudgetTracker::new();
+        let pipe = budgeted_surface();
+        let usage = RejectedExecutionUsage {
+            llm: StageUsage::call(3011, 7, 0.25, 40, KeySource::Platform),
+            judge: StageUsage::call(50, 2, 0.01, 5, KeySource::Platform),
+            ..Default::default()
+        };
+
+        record_sandbox_incurred_usage(&tracker, &pipe, &usage).await;
+
+        for scope in [UsageStage::Llm.scope_key(), CUMULATIVE_SCOPE_KEY] {
+            assert_eq!(
+                tracker
+                    .scope_usage(&pipe.id, scope)
+                    .await,
+                (0.25, 3018),
+                "scope {scope}"
+            );
+        }
+        let budget = tracker
+            .get_usage(&pipe.id)
+            .await
+            .expect("the main call's spend reaches the cost budget");
+        assert_eq!(budget.total_spent, 0.25);
+    }
+
+    #[tokio::test]
+    async fn a_sandbox_call_refused_before_the_model_ran_leaves_the_surface_limits_untouched() {
+        let tracker = BudgetTracker::new();
+        let pipe = budgeted_surface();
+
+        record_sandbox_incurred_usage(&tracker, &pipe, &RejectedExecutionUsage::default()).await;
+        let judge_only = RejectedExecutionUsage {
+            judge: StageUsage::call(50, 2, 0.01, 5, KeySource::Platform),
+            ..Default::default()
+        };
+        record_sandbox_incurred_usage(&tracker, &pipe, &judge_only).await;
+
+        for scope in [UsageStage::Llm.scope_key(), CUMULATIVE_SCOPE_KEY] {
+            assert_eq!(
+                tracker
+                    .scope_usage(&pipe.id, scope)
+                    .await,
+                (0.0, 0),
+                "scope {scope}"
+            );
+        }
+        assert!(
+            tracker
+                .get_usage(&pipe.id)
+                .await
+                .is_none(),
+            "no main-call spend reaches the budget"
+        );
+    }
+
+    /// Whether `id` is a trace id in its written form: 32 lowercase
+    /// hexadecimal digits, not all zero.
+    fn is_written_trace_id(id: &str) -> bool {
+        normalize_trace_id(id).as_deref() == Some(id)
+    }
+
+    #[test]
+    fn a_sandbox_execution_without_a_trace_id_gets_one_in_its_written_form() {
+        for supplied in [None, Some("")] {
+            let minted = sandbox_trace_id(supplied);
+            assert!(is_written_trace_id(&minted), "minted for {supplied:?}: {minted:?}");
+        }
+    }
+
+    #[test]
+    fn a_supplied_trace_id_is_kept_in_its_written_form() {
+        let written = "0af7651916cd43dd8448eb211c80319c";
+        for supplied in [written, "0AF7651916CD43DD8448EB211C80319C", "0af76519-16cd-43dd-8448-eb211c80319c"] {
+            assert_eq!(sandbox_trace_id(Some(supplied)), written, "supplied {supplied:?}");
+        }
+    }
+
+    #[test]
+    fn a_supplied_value_that_is_not_a_trace_id_is_replaced() {
+        for supplied in ["not-a-trace", "00000000000000000000000000000000", "0af7651916cd43dd8448eb211c80319c\n", " "] {
+            let replaced = sandbox_trace_id(Some(supplied));
+            assert!(is_written_trace_id(&replaced), "replaced {supplied:?} with {replaced:?}");
+        }
+    }
 
     #[test]
     fn caller_auth_header_adds_bearer_scheme() {

@@ -57,7 +57,7 @@ pub fn signed_token_for(
     sign(claims_for(issuer, audience, subject))
 }
 
-/// A valid sign-in token whose `email` claim names `email`.
+/// A valid sign-in token whose `email` claim names `email`, marked as verified.
 pub fn signed_token_naming(
     issuer: &str,
     audience: &str,
@@ -65,6 +65,7 @@ pub fn signed_token_naming(
 ) -> String {
     let mut claims = claims_for(issuer, audience, email);
     claims["email"] = json!(email);
+    claims["email_verified"] = json!(true);
     sign(claims)
 }
 

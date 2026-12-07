@@ -19,10 +19,12 @@ use serde::Serialize;
 use tracing::{error, info, warn};
 
 use crate::api_keys::traits::ApiKeyStore;
-use crate::api_keys::{ApiKeyCreated, ApiKeyMeta, ApiKeyResult, ApiKeyStatus};
+use crate::api_keys::{ApiKeyCreated, ApiKeyError, ApiKeyMeta, ApiKeyResult, ApiKeyStatus};
+use crate::members::FileSystemMemberStore;
 use crate::members::types::normalize_identifier;
 use crate::pipes::catalog::{PERSONAL_KEY_PATH, PersonalKeysConfig};
 use crate::pipes::{PipeConfig, PipeType};
+use crate::source_auth::errors::SourceAuthError;
 use crate::source_auth::models::SourceAuthConfig;
 use crate::source_auth::{AuthenticatedIdentity, SourceAuthMiddleware};
 
@@ -60,16 +62,30 @@ pub fn key_front_door(pipe: &PipeConfig) -> Result<KeyFrontDoor<'_>, &'static st
 }
 
 /// The developer a verified sign-in token names in `claim`, normalised as
-/// Member identifiers are, or `None` when the claim is absent or blank.
+/// Member identifiers are, or `None` when the claim is absent or blank, when
+/// it is `email` and the token does not say the address is verified, or when
+/// it has the shape of a managed API key id, which operator keys authenticate
+/// as.
 pub fn signed_in_identity(
     claims: &serde_json::Value,
     claim: &str,
 ) -> Option<String> {
+    if claim == "email"
+        && !claims
+            .get("email_verified")
+            .is_some_and(|verified| matches!(verified, serde_json::Value::Bool(true)) || verified == "true")
+    {
+        return None;
+    }
     claims
         .get(claim)
         .and_then(|value| value.as_str())
         .map(normalize_identifier)
-        .filter(|identity| !identity.is_empty())
+        .filter(|identity| {
+            !identity.is_empty()
+                && !identity.starts_with(crate::api_keys::KEY_ID_PREFIX)
+                && !identity.starts_with(crate::api_keys::LEGACY_KEY_ID_PREFIX)
+        })
 }
 
 fn still_valid(
@@ -82,8 +98,10 @@ fn still_valid(
             .is_none_or(|expiry| expiry > now)
 }
 
-/// The ids of `identity`'s personal keys among `keys` to remove before
-/// issuing it another: every one but the newest that is still valid.
+/// The ids of the personal keys among `keys` to remove before issuing
+/// `identity` another: every one of theirs but the newest that is still
+/// valid, and anyone's that has expired. A revoked key stays, as the
+/// operator's record, until an operator deletes it.
 pub fn superseded_keys(
     keys: &[ApiKeyMeta],
     identity: &str,
@@ -98,55 +116,68 @@ pub fn superseded_keys(
         .iter()
         .find(|key| still_valid(key, now))
         .map(|key| key.key_id.as_str());
-    own.into_iter()
+    keys.iter()
+        .filter(|key| key.is_personal_key() && key.status == ApiKeyStatus::Active)
         .filter(|key| Some(key.key_id.as_str()) != kept)
+        .filter(|key| key.client_id == identity || !still_valid(key, now))
         .map(|key| key.key_id.clone())
         .collect()
 }
 
 type IssuingLock = Arc<tokio::sync::Mutex<()>>;
 
-/// One lock per developer on each surface, so two sign-ins at once cannot both
-/// keep the same earlier key and leave more than one earlier key valid.
-fn issuing_lock(
-    agent_id: &str,
-    identity: &str,
-) -> IssuingLock {
-    static LOCKS: std::sync::LazyLock<dashmap::DashMap<(String, String), IssuingLock>> =
+/// One lock per surface, so two sign-ins at once can neither both keep the
+/// same earlier key nor both remove the same expired one.
+fn issuing_lock(agent_id: &str) -> IssuingLock {
+    static LOCKS: std::sync::LazyLock<dashmap::DashMap<String, IssuingLock>> =
         std::sync::LazyLock::new(dashmap::DashMap::new);
     LOCKS
-        .entry((agent_id.to_string(), identity.to_string()))
+        .entry(agent_id.to_string())
         .or_default()
         .clone()
 }
 
 /// Issue `identity` a personal key under `agent_id` that stays valid for
-/// `lifetime_days`, first removing the keys it supersedes. Returns the key and
-/// how many keys it superseded.
+/// `lifetime_days`, first removing the keys it supersedes. `room_for_one`
+/// checks the API key limit; it runs after those keys are gone, so a key
+/// that expired never blocks its own replacement. Returns the key and how
+/// many keys it superseded.
 pub async fn issue(
     store: &dyn ApiKeyStore,
     agent_id: &str,
     identity: &str,
     lifetime_days: u32,
     now: DateTime<Utc>,
+    room_for_one: impl Future<Output = Result<(), String>>,
 ) -> ApiKeyResult<(ApiKeyCreated, usize)> {
-    let lock = issuing_lock(agent_id, identity);
+    let lock = issuing_lock(agent_id);
     let _issuing = lock.lock().await;
     let existing = store.list(agent_id).await?;
     let superseded = superseded_keys(&existing, identity, now);
     for key_id in &superseded {
-        store
+        match store
             .delete(agent_id, key_id)
-            .await?;
+            .await
+        {
+            Ok(()) | Err(ApiKeyError::KeyNotFound { .. }) => {}
+            Err(e) => return Err(e),
+        }
     }
+    room_for_one
+        .await
+        .map_err(ApiKeyError::validation)?;
     let created = store
         .create_personal_key(agent_id, identity, now + Duration::days(i64::from(lifetime_days)))
         .await?;
-    Ok((created, superseded.len()))
+    let own_superseded = existing
+        .iter()
+        .filter(|key| key.client_id == identity && superseded.contains(&key.key_id))
+        .count();
+    Ok((created, own_superseded))
 }
 
 /// The answer to a developer who signed in: their key, shown once.
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 pub struct IssuedPersonalKey {
     pub key: String,
     pub key_id: String,
@@ -159,6 +190,22 @@ pub struct IssuedPersonalKey {
     /// project, when the surface attributes usage to projects.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub projects: Vec<String>,
+}
+
+impl std::fmt::Debug for IssuedPersonalKey {
+    fn fmt(
+        &self,
+        f: &mut std::fmt::Formatter<'_>,
+    ) -> std::fmt::Result {
+        f.debug_struct("IssuedPersonalKey")
+            .field("key", &"[REDACTED]")
+            .field("key_id", &self.key_id)
+            .field("header", &self.header)
+            .field("identity", &self.identity)
+            .field("expires_at", &self.expires_at)
+            .field("projects", &self.projects)
+            .finish()
+    }
 }
 
 /// Why a personal key was not issued.
@@ -225,9 +272,10 @@ pub async fn serve(
     pipe: Option<PipeConfig>,
     middleware: Option<&SourceAuthMiddleware>,
     store: Option<Arc<dyn ApiKeyStore>>,
+    members: Option<Arc<FileSystemMemberStore>>,
     headers: &HeaderMap,
 ) -> Response {
-    match issue_for(pipe, middleware, store, headers).await {
+    match issue_for(pipe, middleware, store, members, headers).await {
         Ok(issued) => {
             let mut response = (StatusCode::OK, Json(issued)).into_response();
             response
@@ -243,16 +291,26 @@ async fn issue_for(
     pipe: Option<PipeConfig>,
     middleware: Option<&SourceAuthMiddleware>,
     store: Option<Arc<dyn ApiKeyStore>>,
+    members: Option<Arc<FileSystemMemberStore>>,
     headers: &HeaderMap,
 ) -> Result<IssuedPersonalKey, Refusal> {
     let pipe = pipe.ok_or(Refusal::NotOffered)?;
     let config = issuing_config(&pipe).ok_or(Refusal::NotOffered)?;
+    config
+        .validate()
+        .map_err(|reason| {
+            error!(pipe_id = %pipe.id, reason = %reason, "IDE Surface's personal key settings are not valid");
+            Refusal::Unavailable
+        })?;
     let front_door = key_front_door(&pipe).map_err(|reason| {
         error!(pipe_id = %pipe.id, reason, "IDE Surface turns personal keys on but cannot take them");
         Refusal::Unavailable
     })?;
-    let (Some(middleware), Some(store)) = (middleware, store) else {
-        error!(pipe_id = %pipe.id, "Personal keys requested but caller authentication or the API key store is unavailable");
+    let (Some(middleware), Some(store), Some(members)) = (middleware, store, members) else {
+        error!(
+            pipe_id = %pipe.id,
+            "Personal keys requested but caller authentication, the API key store or the Member store is unavailable"
+        );
         return Err(Refusal::Unavailable);
     };
 
@@ -263,6 +321,10 @@ async fn issue_for(
     {
         Ok(AuthenticatedIdentity::JwtBearer { claims, .. }) => claims,
         Ok(_) => return Err(Refusal::SignInFailed),
+        Err(e @ (SourceAuthError::Internal { .. } | SourceAuthError::ConfigNotFound { .. })) => {
+            error!(pipe_id = %pipe.id, error = %e, "Personal key sign-in could not be checked");
+            return Err(Refusal::Unavailable);
+        }
         Err(e) => {
             warn!(target: "security_audit", event = "personal_key_refused", pipe_id = %pipe.id, reason = %e, "Personal key sign-in failed");
             return Err(Refusal::SignInFailed);
@@ -279,14 +341,9 @@ async fn issue_for(
         return Err(Refusal::SignInRefused("The sign-in does not name you in the claim this surface reads"));
     };
 
-    let member = match crate::members::store::global_member_store() {
-        Some(members) => {
-            members
-                .find_for_gate(&identity)
-                .await
-        }
-        None => None,
-    };
+    let member = members
+        .find_for_gate(&identity)
+        .await;
     if member
         .as_ref()
         .is_some_and(|member| !member.status.is_enabled())
@@ -295,16 +352,18 @@ async fn issue_for(
         return Err(Refusal::SignInRefused("Your access to this surface is disabled"));
     }
 
-    if let Err(e) = crate::config::enforce_add("secrets.apikeys").await {
-        error!(pipe_id = %pipe.id, reason = %e.message(), "Personal key refused: the API key limit is reached");
-        return Err(Refusal::Unavailable);
-    }
-    let (created, superseded) = issue(store.as_ref(), front_door.agent_id, &identity, config.lifetime_days, Utc::now())
-        .await
-        .map_err(|e| {
-            error!(pipe_id = %pipe.id, error = %e, "Personal key could not be issued");
-            Refusal::Unavailable
-        })?;
+    let room_for_one = async {
+        crate::config::enforce_add("secrets.apikeys")
+            .await
+            .map_err(|e| e.message())
+    };
+    let (created, superseded) =
+        issue(store.as_ref(), front_door.agent_id, &identity, config.lifetime_days, Utc::now(), room_for_one)
+            .await
+            .map_err(|e| {
+                error!(pipe_id = %pipe.id, error = %e, "Personal key could not be issued");
+                Refusal::Unavailable
+            })?;
     info!(
         target: "security_audit",
         event = "personal_key_issued",
@@ -412,11 +471,31 @@ mod tests {
 
     #[test]
     fn the_identity_is_the_claim_normalised() {
-        let claims = serde_json::json!({ "email": "  Dana@Example.COM ", "oid": 7, "blank": " " });
+        let claims =
+            serde_json::json!({ "email": "  Dana@Example.COM ", "email_verified": true, "oid": 7, "blank": " " });
         assert_eq!(signed_in_identity(&claims, "email"), Some("dana@example.com".to_string()));
         assert_eq!(signed_in_identity(&claims, "oid"), None, "a claim that is not text names no one");
         assert_eq!(signed_in_identity(&claims, "blank"), None);
         assert_eq!(signed_in_identity(&claims, "preferred_username"), None);
+    }
+
+    #[test]
+    fn an_unverified_email_or_a_key_id_names_no_one() {
+        let email = |verified: serde_json::Value| serde_json::json!({ "email": "dana@example.com", "email_verified": verified });
+        for verified in [serde_json::json!(true), serde_json::json!("true")] {
+            assert_eq!(signed_in_identity(&email(verified), "email"), Some("dana@example.com".to_string()));
+        }
+        for unverified in [serde_json::json!(false), serde_json::json!("false"), serde_json::Value::Null] {
+            assert_eq!(signed_in_identity(&email(unverified.clone()), "email"), None, "{unverified}");
+        }
+        let no_verified_claim = serde_json::json!({ "email": "dana@example.com" });
+        assert_eq!(signed_in_identity(&no_verified_claim, "email"), None, "an email the token does not vouch for");
+        let unverified_but_other_claim = serde_json::json!({ "email_verified": false, "oid": "0b5c-dana" });
+        assert_eq!(signed_in_identity(&unverified_but_other_claim, "oid"), Some("0b5c-dana".to_string()));
+        for key_id in ["askey_0f1e2d", "ATGK_0f1e2d"] {
+            let claims = serde_json::json!({ "preferred_username": key_id });
+            assert_eq!(signed_in_identity(&claims, "preferred_username"), None, "{key_id}");
+        }
     }
 
     #[test]
@@ -428,11 +507,18 @@ mod tests {
             meta("revoked-newer", "dana@example.com", PERSONAL_KEY_METHOD, 5, ApiKeyStatus::Revoked, 600),
             meta("expired-newer", "dana@example.com", PERSONAL_KEY_METHOD, 4, ApiKeyStatus::Active, -1),
             meta("someone-else", "erin@example.com", PERSONAL_KEY_METHOD, 50, ApiKeyStatus::Active, 600),
+            meta("someone-else-expired", "erin@example.com", PERSONAL_KEY_METHOD, 50, ApiKeyStatus::Active, -1),
+            meta("someone-else-revoked", "erin@example.com", PERSONAL_KEY_METHOD, 50, ApiKeyStatus::Revoked, -1),
             meta("operator-key", "dana@example.com", "api", 50, ApiKeyStatus::Active, 600),
+            meta("operator-expired", "ci-runner", "api", 50, ApiKeyStatus::Active, -1),
         ];
         let mut superseded = superseded_keys(&keys, "dana@example.com", Utc::now());
         superseded.sort();
-        assert_eq!(superseded, vec!["expired-newer", "middle", "oldest", "revoked-newer"]);
+        assert_eq!(
+            superseded,
+            vec!["expired-newer", "middle", "oldest", "someone-else-expired"],
+            "revoked keys stay as the operator's record, and operator keys are never touched"
+        );
     }
 
     #[test]
@@ -474,6 +560,81 @@ mod tests {
         assert!(key_front_door(&ide_pipe(None)).is_err());
     }
 
+    fn no_limit() -> std::future::Ready<Result<(), String>> {
+        std::future::ready(Ok(()))
+    }
+
+    /// The API key limit as `enforce_add` applies it: room for one more key
+    /// while the store holds fewer than `limit`.
+    async fn within(
+        store: &FsApiKeyStore,
+        limit: usize,
+    ) -> Result<(), String> {
+        let held = store
+            .list("claude-code")
+            .await
+            .unwrap()
+            .len();
+        if held < limit {
+            Ok(())
+        } else {
+            Err(format!("API key limit of {limit} reached"))
+        }
+    }
+
+    #[tokio::test]
+    async fn an_expired_key_does_not_hold_the_api_key_limit_against_its_replacement() {
+        let (_dir, store) = key_store().await;
+        let issued_at = Utc::now() - Duration::days(31);
+        let (expired, _) = issue(store.as_ref(), "claude-code", "dana@example.com", 30, issued_at, no_limit())
+            .await
+            .unwrap();
+
+        let (renewed, superseded) =
+            issue(store.as_ref(), "claude-code", "dana@example.com", 30, Utc::now(), within(store.as_ref(), 1))
+                .await
+                .expect("the expired key makes room for its replacement");
+
+        assert_eq!(superseded, 1);
+        let held: Vec<String> = store
+            .list("claude-code")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|key| key.key_id)
+            .collect();
+        assert_eq!(held, vec![renewed.key_id.clone()]);
+        assert_ne!(renewed.key_id, expired.key_id);
+    }
+
+    #[tokio::test]
+    async fn a_new_key_that_would_pass_the_api_key_limit_is_refused() {
+        let (_dir, store) = key_store().await;
+        let now = Utc::now();
+        let (erins, _) = issue(store.as_ref(), "claude-code", "erin@example.com", 30, now, no_limit())
+            .await
+            .unwrap();
+
+        let refused = issue(store.as_ref(), "claude-code", "dana@example.com", 30, now, within(store.as_ref(), 1))
+            .await
+            .unwrap_err();
+
+        assert!(
+            refused
+                .to_string()
+                .contains("limit"),
+            "{refused}"
+        );
+        let held: Vec<String> = store
+            .list("claude-code")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|key| key.key_id)
+            .collect();
+        assert_eq!(held, vec![erins.key_id], "another developer's key is never reclaimed");
+    }
+
     async fn key_store() -> (tempfile::TempDir, Arc<FsApiKeyStore>) {
         let dir = tempfile::tempdir().unwrap();
         let store = FsApiKeyStore::new(dir.path().to_str().unwrap())
@@ -482,11 +643,23 @@ mod tests {
         (dir, Arc::new(store))
     }
 
+    async fn member_store() -> (tempfile::TempDir, Arc<FileSystemMemberStore>) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileSystemMemberStore::new(
+            dir.path()
+                .to_string_lossy()
+                .to_string(),
+        )
+        .await
+        .unwrap();
+        (dir, Arc::new(store))
+    }
+
     #[tokio::test]
     async fn an_issued_key_authenticates_as_its_developer_until_it_expires() {
         let (_dir, store) = key_store().await;
         let now = Utc::now();
-        let (created, superseded) = issue(store.as_ref(), "claude-code", "dana@example.com", 30, now)
+        let (created, superseded) = issue(store.as_ref(), "claude-code", "dana@example.com", 30, now, no_limit())
             .await
             .unwrap();
         assert_eq!(superseded, 0);
@@ -507,6 +680,54 @@ mod tests {
                 .is_none(),
             "a personal key opens only the surface it was issued for"
         );
+
+        let (lapsed, _) =
+            issue(store.as_ref(), "claude-code", "erin@example.com", 30, now - Duration::days(31), no_limit())
+                .await
+                .unwrap();
+        assert!(
+            store
+                .validate("claude-code", &lapsed.secret)
+                .await
+                .unwrap()
+                .is_none(),
+            "a key past its lifetime no longer authenticates"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn developers_signing_in_at_once_all_get_keys_while_reclaiming_an_expired_one() {
+        let (_dir, store) = key_store().await;
+        let now = Utc::now();
+        issue(store.as_ref(), "claude-code", "erin@example.com", 30, now - Duration::days(31), no_limit())
+            .await
+            .unwrap();
+        let sign_ins: Vec<_> = (0..8)
+            .map(|developer| {
+                let store = store.clone();
+                tokio::spawn(async move {
+                    issue(store.as_ref(), "claude-code", &format!("dev-{developer}@example.com"), 30, now, no_limit())
+                        .await
+                })
+            })
+            .collect();
+        for sign_in in sign_ins {
+            let (_, superseded) = sign_in
+                .await
+                .unwrap()
+                .expect("a key that another sign-in already removed does not stop this one");
+            assert_eq!(superseded, 0, "only the developer's own keys count as superseded");
+        }
+        let keys = store
+            .list("claude-code")
+            .await
+            .unwrap();
+        assert_eq!(keys.len(), 8);
+        assert!(
+            keys.iter()
+                .all(|key| key.client_id != "erin@example.com"),
+            "the expired key is reclaimed"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -517,7 +738,7 @@ mod tests {
             .map(|_| {
                 let store = store.clone();
                 tokio::spawn(async move {
-                    issue(store.as_ref(), "claude-code", "dana@example.com", 30, now)
+                    issue(store.as_ref(), "claude-code", "dana@example.com", 30, now, no_limit())
                         .await
                         .unwrap()
                 })
@@ -544,13 +765,19 @@ mod tests {
         let now = Utc::now();
         let mut issued = Vec::new();
         for minutes in 0..3 {
-            let (created, _) =
-                issue(store.as_ref(), "claude-code", "dana@example.com", 30, now + Duration::minutes(minutes))
-                    .await
-                    .unwrap();
+            let (created, _) = issue(
+                store.as_ref(),
+                "claude-code",
+                "dana@example.com",
+                30,
+                now + Duration::minutes(minutes),
+                no_limit(),
+            )
+            .await
+            .unwrap();
             issued.push(created);
         }
-        let (other, _) = issue(store.as_ref(), "claude-code", "erin@example.com", 30, now)
+        let (other, _) = issue(store.as_ref(), "claude-code", "erin@example.com", 30, now, no_limit())
             .await
             .unwrap();
 
@@ -652,6 +879,7 @@ mod tests {
         });
         if let Some(email) = email {
             claims["email"] = serde_json::json!(email);
+            claims["email_verified"] = serde_json::json!(true);
         }
         claims
     }
@@ -668,10 +896,12 @@ mod tests {
     async fn a_developer_who_signs_in_receives_a_key_in_the_surfaces_header() {
         let (_strategies, middleware, strategy_id) = sign_in_middleware().await;
         let (_keys, store) = key_store().await;
+        let (_members, members) = member_store().await;
         let response = serve(
             Some(surface_issuing_keys(&strategy_id)),
             Some(&middleware),
             Some(store.clone()),
+            Some(members),
             &signed_in(sign_in_claims(Some("Dana@Example.com"))),
         )
         .await;
@@ -701,6 +931,7 @@ mod tests {
     async fn a_sign_in_that_does_not_verify_or_names_no_one_gets_no_key() {
         let (_strategies, middleware, strategy_id) = sign_in_middleware().await;
         let (_keys, store) = key_store().await;
+        let (_members, members) = member_store().await;
         let surface = surface_issuing_keys(&strategy_id);
 
         let mut wrong_audience = sign_in_claims(Some("dana@example.com"));
@@ -711,8 +942,11 @@ mod tests {
             (signed_in(sign_in_claims(None)), StatusCode::FORBIDDEN, "sign_in_refused"),
         ];
         for (headers, expected_status, expected_code) in cases {
-            let (status, body) =
-                body_of(serve(Some(surface.clone()), Some(&middleware), Some(store.clone()), &headers).await).await;
+            let (status, body) = body_of(
+                serve(Some(surface.clone()), Some(&middleware), Some(store.clone()), Some(members.clone()), &headers)
+                    .await,
+            )
+            .await;
             assert_eq!(status, expected_status);
             assert_eq!(body["error"]["code"], expected_code);
         }
@@ -727,9 +961,82 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_developer_whose_member_is_disabled_gets_no_key() {
+        use crate::entity_status::EntityStatus;
+        use crate::members::types::{Member, MemberIdentifier};
+
+        let (_strategies, middleware, strategy_id) = sign_in_middleware().await;
+        let (_keys, store) = key_store().await;
+        let (_members, members) = member_store().await;
+        let now = Utc::now();
+        members
+            .save(Member {
+                id: "m-dana".to_string(),
+                name: None,
+                description: None,
+                status: EntityStatus::Disabled,
+                system: false,
+                tenant_id: None,
+                test_fixture: false,
+                auto_provisioned: false,
+                identifiers: vec![MemberIdentifier::Email {
+                    email: "dana@example.com".to_string(),
+                }],
+                monthly_budget_usd: None,
+                monthly_token_cap: None,
+                budget_period_anchor: None,
+                requests_per_minute: None,
+                tokens_per_minute: None,
+                allowed_models: None,
+                created_at: now,
+                updated_at: now,
+            })
+            .await
+            .unwrap();
+
+        let (status, body) = body_of(
+            serve(
+                Some(surface_issuing_keys(&strategy_id)),
+                Some(&middleware),
+                Some(store.clone()),
+                Some(members),
+                &signed_in(sign_in_claims(Some("dana@example.com"))),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["error"]["code"], "sign_in_refused");
+        assert!(
+            store
+                .list("claude-code")
+                .await
+                .unwrap()
+                .is_empty(),
+            "no key was issued"
+        );
+    }
+
+    #[test]
+    fn an_issued_key_never_shows_in_debug_output() {
+        let issued = IssuedPersonalKey {
+            key: "askey_secret-value".to_string(),
+            key_id: "askey_0f1e2d".to_string(),
+            header: "X-Agent-Stream-Key".to_string(),
+            identity: "dana@example.com".to_string(),
+            expires_at: None,
+            projects: Vec::new(),
+        };
+        let shown = format!("{issued:?}");
+        assert!(!shown.contains("secret-value"), "{shown}");
+        assert!(shown.contains("[REDACTED]") && shown.contains("askey_0f1e2d"), "{shown}");
+    }
+
+    #[tokio::test]
     async fn a_surface_that_issues_no_keys_answers_not_found() {
         let (_strategies, middleware, strategy_id) = sign_in_middleware().await;
         let (_keys, store) = key_store().await;
+        let (_members, members) = member_store().await;
         let headers = signed_in(sign_in_claims(Some("dana@example.com")));
 
         let mut switched_off = surface_issuing_keys(&strategy_id);
@@ -744,7 +1051,9 @@ mod tests {
         disabled.status = crate::entity_status::EntityStatus::Disabled;
 
         for pipe in [None, Some(ide_pipe(None)), Some(switched_off), Some(disabled)] {
-            let (status, body) = body_of(serve(pipe, Some(&middleware), Some(store.clone()), &headers).await).await;
+            let (status, body) =
+                body_of(serve(pipe, Some(&middleware), Some(store.clone()), Some(members.clone()), &headers).await)
+                    .await;
             assert_eq!(status, StatusCode::NOT_FOUND);
             assert_eq!(body["error"]["code"], "not_found");
         }
@@ -754,16 +1063,56 @@ mod tests {
     async fn a_surface_that_cannot_keep_keys_is_unavailable() {
         let (_strategies, middleware, strategy_id) = sign_in_middleware().await;
         let (_keys, store) = key_store().await;
+        let (_members, members) = member_store().await;
         let headers = signed_in(sign_in_claims(Some("dana@example.com")));
 
         let mut elsewhere = surface_issuing_keys(&strategy_id);
         elsewhere.source_auth = managed_keys("another-surface", in_header("X-Agent-Stream-Key"));
-        let (status, _) = body_of(serve(Some(elsewhere), Some(&middleware), Some(store.clone()), &headers).await).await;
+        let (status, _) = body_of(
+            serve(Some(elsewhere), Some(&middleware), Some(store.clone()), Some(members.clone()), &headers).await,
+        )
+        .await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 
-        let (status, body) =
-            body_of(serve(Some(surface_issuing_keys(&strategy_id)), Some(&middleware), None, &headers).await).await;
+        let (status, body) = body_of(
+            serve(Some(surface_issuing_keys(&strategy_id)), Some(&middleware), None, Some(members.clone()), &headers)
+                .await,
+        )
+        .await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(body["error"]["code"], "personal_keys_unavailable");
+
+        let (status, body) = body_of(
+            serve(Some(surface_issuing_keys(&strategy_id)), Some(&middleware), Some(store.clone()), None, &headers)
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "a Member store that cannot be checked issues nothing");
+        assert_eq!(body["error"]["code"], "personal_keys_unavailable");
+
+        let mut no_lifetime = surface_issuing_keys(&strategy_id);
+        if let PipeType::IDECatalog { config } = &mut no_lifetime.pipe_type {
+            config
+                .personal_keys
+                .as_mut()
+                .unwrap()
+                .lifetime_days = 0;
+        }
+        for pipe in [no_lifetime, surface_issuing_keys("no-such-strategy")] {
+            let (status, body) = body_of(
+                serve(Some(pipe), Some(&middleware), Some(store.clone()), Some(members.clone()), &headers).await,
+            )
+            .await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(body["error"]["code"], "personal_keys_unavailable");
+        }
+        assert!(
+            store
+                .list("claude-code")
+                .await
+                .unwrap()
+                .is_empty(),
+            "no key was issued"
+        );
     }
 }

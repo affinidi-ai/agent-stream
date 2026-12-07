@@ -13,6 +13,38 @@ async fn provider_can_return_chat_completions(
         .await;
 }
 
+#[given(expr = "provider {string} answers chat completions in the Anthropic Messages format")]
+async fn provider_answers_chat_completions_in_anthropic_format(
+    world: &mut SurfaceWorld,
+    provider_name: String,
+) {
+    world
+        .ensure_provider(&provider_name)
+        .await;
+    world
+        .provider(&provider_name)
+        .server
+        .answer_chat_completions_in_anthropic_format()
+        .await;
+}
+
+#[given(expr = "provider {string} reports prompt-cache usage of {int} written and {int} read tokens")]
+async fn provider_reports_prompt_cache_usage(
+    world: &mut SurfaceWorld,
+    provider_name: String,
+    written: u64,
+    read: u64,
+) {
+    world
+        .ensure_provider(&provider_name)
+        .await;
+    world
+        .provider(&provider_name)
+        .server
+        .report_anthropic_cache_usage(written, read)
+        .await;
+}
+
 #[given(expr = "provider {string} takes {int} seconds to return chat completions")]
 async fn provider_takes_seconds_to_return_chat_completions(
     world: &mut SurfaceWorld,
@@ -234,7 +266,7 @@ async fn provider_did_not_receive_header(
         !requests[0]
             .headers
             .contains_key(&header_name.to_ascii_lowercase()),
-        "expected source credential header {header_name:?} to be stripped, got {:?}",
+        "expected header {header_name:?} not to reach the provider, got {:?}",
         requests[0].headers
     );
 }
@@ -276,6 +308,59 @@ async fn provider_received_chat_prompt(
             .any(|message| message["role"] == "user" && message["content"] == expected_prompt),
         "provider request should include exact prompt {expected_prompt:?}, got {}",
         requests[0].body
+    );
+}
+
+#[then(expr = "provider {string} received no Anthropic Messages requests")]
+async fn provider_received_no_anthropic_messages(
+    world: &mut SurfaceWorld,
+    provider_name: String,
+) {
+    let requests = world
+        .provider(&provider_name)
+        .server
+        .received_anthropic_messages()
+        .await;
+    assert!(requests.is_empty(), "expected provider {provider_name:?} to receive no Anthropic Messages requests");
+}
+
+#[then(expr = "provider {string} received no token count requests")]
+async fn provider_received_no_token_counts(
+    world: &mut SurfaceWorld,
+    provider_name: String,
+) {
+    let requests = world
+        .provider(&provider_name)
+        .server
+        .received_token_counts()
+        .await;
+    assert!(requests.is_empty(), "expected provider {provider_name:?} to receive no token count requests");
+}
+
+#[then(expr = "provider {string} received the token count request unchanged")]
+async fn provider_received_token_count_unchanged(
+    world: &mut SurfaceWorld,
+    provider_name: String,
+) {
+    let requests = world
+        .provider(&provider_name)
+        .server
+        .received_token_counts()
+        .await;
+    assert_eq!(requests.len(), 1, "expected provider {provider_name:?} to receive one token count request");
+    let received = &requests[0];
+    let sent = anthropic_token_count_body("");
+    for field in ["messages", "context_management"] {
+        assert_eq!(received.body[field], sent[field], "expected {field} to reach the provider unchanged");
+    }
+    assert_eq!(received.body["model"], "mock-small", "expected the LLM Surface's own model");
+    assert_eq!(
+        received
+            .headers
+            .get("anthropic-beta")
+            .map(String::as_str),
+        Some(ANTHROPIC_BETA),
+        "expected the caller's anthropic-beta header"
     );
 }
 
@@ -331,8 +416,8 @@ async fn provider_received_callers_own_anthropic_key(
     );
 }
 
-#[then(expr = "provider {string} received no Anthropic Messages requests")]
-async fn provider_received_no_anthropic_messages(
+#[then(expr = "provider {string} received the caller's own Anthropic sign-in instead of the operator's key")]
+async fn provider_received_callers_own_anthropic_sign_in(
     world: &mut SurfaceWorld,
     provider_name: String,
 ) {
@@ -341,7 +426,19 @@ async fn provider_received_no_anthropic_messages(
         .server
         .received_anthropic_messages()
         .await;
-    assert!(requests.is_empty(), "expected provider {provider_name:?} to receive no Anthropic Messages requests");
+    assert_eq!(requests.len(), 1, "expected provider {provider_name:?} to receive one Anthropic Messages request");
+    let headers = &requests[0].headers;
+    assert_eq!(
+        headers
+            .get("authorization")
+            .map(String::as_str),
+        Some(OWN_ANTHROPIC_SIGN_IN),
+        "expected the caller's own sign-in"
+    );
+    assert!(
+        !headers.contains_key("x-api-key"),
+        "expected no other credential, the operator's included, got {headers:?}"
+    );
 }
 
 #[then(expr = "provider {string} received the chat completion request")]

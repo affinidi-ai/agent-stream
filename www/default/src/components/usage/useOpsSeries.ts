@@ -57,6 +57,7 @@ function toRailPoints(series: OpsSeriesResponse | undefined): SeriesPoint[] {
   return series.points.map(p => ({
     t: p.t,
     cost: p.connections,
+    billed_cost: 0,
     tokens: p.input_tokens + p.output_tokens,
     requests: p.connections,
   }));

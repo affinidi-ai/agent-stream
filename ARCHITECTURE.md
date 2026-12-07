@@ -145,9 +145,9 @@ unless the table says otherwise.
 | Router and Variant | `$alias`, then a routing rule, then a canary split, then base (`resolve_route_decision`; Variants in [`src/pipes/pipe_variants.rs`](src/pipes/pipe_variants.rs)) | 404, 503, 500 |
 | Source auth | The resolved Variant's API key, JWT, or mTLS check ([`src/source_auth/`](src/source_auth/)) | 401, or 503 if the middleware is unavailable |
 | Inbound policy | VP evidence, then the appliance-wide policy for the Surface type, then the Surface policy; deny-overrides, fail-closed (`enforce_inbound_policy`; engines in [`src/pipes/policy_manager.rs`](src/pipes/policy_manager.rs)) | 403 |
-| Team gate | Member and Team resolution (narrowed to the one Team a request names as its project on an IDE Surface with project attribution), access, model allow-list, per-Member rate and token caps; sets the call budget but does not check it ([`src/teams/gate.rs`](src/teams/gate.rs), [`src/teams/project.rs`](src/teams/project.rs)) | 403, 429, 503 |
+| Team gate | Member and Team resolution (narrowed to the one Team a request names as its project on an IDE Surface with project attribution), access, model allow-list, per-Member rate and token caps; sets the call budget but does not check it ([`src/teams/gate.rs`](src/teams/gate.rs), [`src/teams/project.rs`](src/teams/project.rs)). A dispatched request that names a project and reaches a member without team attribution is refused | 400, 403, 429, 503 |
 | Usage limits | Surface-level monthly spend (catalog cost) and token caps | 429 |
-| Anthropic pass-through | IDE Surfaces with pass-through on: an Anthropic Messages request leaves here, after the model allow-list, for `execute_anthropic_passthrough` ([`src/pipes/anthropic_passthrough.rs`](src/pipes/anthropic_passthrough.rs)) | 400 |
+| Anthropic pass-through | IDE Surfaces with pass-through on: an Anthropic Messages request leaves here, after the model allow-list, for `execute_anthropic_passthrough` ([`src/pipes/anthropic_passthrough.rs`](src/pipes/anthropic_passthrough.rs)) | 400, 401 |
 | Prompt reference | Expands a stored Prompt ([`src/prompts/`](src/prompts/)) | 400 |
 | Document ingestion, audio and image gates | Allow-lists, capability, format, and size | 400 |
 | Context-window guard | Middle-out compression to fit the model | — |
@@ -211,9 +211,10 @@ Catalogue member LLM Surface:
 5. Continue as a request to the Catalogue member LLM Surface, from the Router and Variant stage on. The Catalogue member's source auth is skipped; the identity authenticated at the IDE Surface is carried in.
 6. With Anthropic pass-through on, an Anthropic Messages request leaves after the member's usage limits and model allow-list. It goes upstream with the caller's body (only `model` replaced) through `execute_anthropic_passthrough`, and its answer is relayed and metered unchanged; none of the content stages runs. See [`docs/IDE_SURFACES.md`](docs/IDE_SURFACES.md#anthropic-pass-through).
 
-`POST {route}/v1/personal-key` on an IDE Surface with personal keys on is answered before
-the front door: it verifies the developer's sign-in token and issues them a managed API key
-that authenticates as the identity it names
+`POST {route}/v1/personal-key` is answered before the front door on every Surface. On an
+IDE Surface with personal keys on, it verifies the developer's sign-in token and issues them
+a managed API key that authenticates as the identity it names; any other Surface answers it
+404 `not_found`
 ([`src/pipes/personal_keys.rs`](src/pipes/personal_keys.rs); see
 [`docs/IDE_SURFACES.md`](docs/IDE_SURFACES.md#personal-keys)).
 
@@ -301,7 +302,7 @@ Breaking one of these is a correctness bug, not a style question.
 | The appliance-wide policy runs before the Surface policy on every path that reaches a provider, deny-overrides and fail-closed. | A Surface owner could opt out of appliance policy. |
 | A missing, broken, or wrong-package policy denies. | A malformed policy would silently allow traffic. |
 | The Variant is resolved before source auth, and a Variant can carry its own source auth, policy, and guards. | Each enabled Variant is a separately reachable entry point; a Variant with weaker settings is weaker in fact. |
-| A Surface that declares source authentication is never served unauthenticated on its own Access Point, apart from the read-only `health`, `v1/models` and `.well-known/agent-stream` GETs listed in [`docs/SOURCE_AUTH.md`](docs/SOURCE_AUTH.md); when it is dispatched from an IDE Surface, the IDE Surface's source authentication applies instead. If the middleware failed to start, the request is refused with 503. | Callers would reach providers on the operator's credentials. |
+| A Surface that declares source authentication is never served unauthenticated on its own Access Point, apart from the read-only `health`, `v1/models` and `.well-known/agent-stream` GETs and the `v1/personal-key` POST, which checks a sign-in token instead, listed in [`docs/SOURCE_AUTH.md`](docs/SOURCE_AUTH.md); when it is dispatched from an IDE Surface, the IDE Surface's source authentication applies instead. If the middleware failed to start, the request is refused with 503. | Callers would reach providers on the operator's credentials. |
 | The front-door caller credential is never forwarded upstream. | The caller's credential would leak to a provider or target. |
 | Request-side guards run before any model sees the prompt: Prompt Guard, then Expert Witness, then Judge and Decider, then the provider. | Raw sensitive data would reach third-party classifiers or models. |
 | Streaming is used only when no response-side stage is configured. | Jury and response guard verdicts would be bypassed on streamed answers. |
@@ -351,6 +352,7 @@ from.
 | [`config/`](src/config/) | Bootstrap and configuration loading, listeners, limits, the internal surface record | [`CONFIGURATION_REFERENCE.md`](docs/CONFIGURATION_REFERENCE.md), [`CONFIGURATION_RELOAD.md`](docs/CONFIGURATION_RELOAD.md) |
 | [`surfaces/`](src/surfaces/) | Storage for internal surface records | Source only: [`src/surfaces/filesystem.rs`](src/surfaces/filesystem.rs) |
 | [`llm_catalog/`](src/llm_catalog/) | The editable model catalog | [`PROVIDERS_AND_CREDENTIALS.md`](docs/PROVIDERS_AND_CREDENTIALS.md) |
+| [`pipes/model_usage.rs`](src/pipes/model_usage.rs) | Which Surfaces use each model, scanned on demand from stored Surfaces and grouped by tenant; nothing is stored | [`PROVIDERS_AND_CREDENTIALS.md`](docs/PROVIDERS_AND_CREDENTIALS.md#model-usage) |
 | [`pipe_templates/`](src/pipe_templates/) | Built-in and user Surface templates | [Templates README](config/examples/surface_templates/README.md) |
 | [`prompts/`](src/prompts/) | Versioned Prompts | [`PROMPTS.md`](docs/PROMPTS.md) |
 | [`entity_status.rs`](src/entity_status.rs) | Shared enabled, disabled, and deleted lifecycle | Source only: [`src/entity_status.rs`](src/entity_status.rs) |
@@ -437,6 +439,7 @@ Cost, key sources, and metering live in `pipes/`; see
 | [`backup_restore/`](src/backup_restore/) | Storage backup and restore | [`ENCRYPTION_AT_REST.md`](docs/ENCRYPTION_AT_REST.md) |
 | [`export/`](src/export/) | Redacted, encrypted storage export | [`DEVELOPMENT.md`](docs/development/DEVELOPMENT.md#storage-export-and-backup) |
 | [`component_tests/`](src/component_tests/) | Cross-module tests that need no Docker | [`TESTING.md`](docs/development/TESTING.md) |
+| [`gate.rs`](src/gate.rs) | `Gate`, a request gate's decision: continue, or deny for a reason the handler renders as its response | Source only |
 | [`main.rs`](src/main.rs) | Entry point and module declarations | [Startup](#startup) |
 
 `src/apikeys/` and `src/notifications/` are not declared in `main.rs` and are not

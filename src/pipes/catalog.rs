@@ -122,9 +122,11 @@ impl PersonalKeysConfig {
         {
             return Err("personal keys need a JWT verification strategy for the sign-in token".to_string());
         }
-        if !self
+        if self
             .sign_in
-            .accepts_some_audience()
+            .audiences
+            .iter()
+            .all(|audience| audience.trim().is_empty())
         {
             return Err("personal keys sign-in must list at least one accepted audience".to_string());
         }
@@ -1330,6 +1332,18 @@ mod tests {
             .sign_in
             .audiences
             .clear();
+        let mut any_audience = personal_keys(true);
+        any_audience
+            .sign_in
+            .audiences
+            .clear();
+        any_audience
+            .sign_in
+            .allow_missing_audience = true;
+        let mut blank_audience = personal_keys(true);
+        blank_audience
+            .sign_in
+            .audiences = vec![" ".into()];
         let mut no_claim = personal_keys(true);
         no_claim.identity_claim = "".into();
         let mut forever = personal_keys(true);
@@ -1339,6 +1353,8 @@ mod tests {
         for (config, needle) in [
             (no_strategy, "JWT verification strategy"),
             (no_audience, "audience"),
+            (any_audience, "audience"),
+            (blank_audience, "audience"),
             (no_claim, "claim"),
             (forever, "1 to 90 days"),
             (instant, "1 to 90 days"),

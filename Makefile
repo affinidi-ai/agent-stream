@@ -15,12 +15,12 @@ SHELL := /bin/bash
 # ==============================================================================
 
 .PHONY: help cargo-release cargo-build run-debug run-watch run-release \
-        config-certs config-debug config-debug-dev config-debug-x config-test config-release install-deps install-rust-deps verify-rust-deps verify-xml-libs fix-xml-libs install-git-hooks \
+        config-certs config-debug config-debug-dev config-debug-x config-test config-release install-deps install-rust-deps install-python-deps verify-rust-deps verify-xml-libs fix-xml-libs install-git-hooks \
         docker-build-local docker-build-local-dev docker-rebuild-local docker-rebuild-local-dev docker-run docker-run-dev docker-shell docker-network \
         config-docker \
-	test test-unit test-bins test-integration test-policies test-coverage test-junit test-rust-ci test-bdd npm-test npm-test-ci npm-build npm-build-ci npm-install npm-install-ci clippy clippy-ci fmt fmt-www-all fmt-check lint lint-bdd-gherkin npm-lint npm-lint-www-all npm-lint-ci check cargo-build-ci node-ci rust-ci node-local rust-local local audit-www-all audit-fix-www-all license-check \
+	test test-unit test-bins test-module test-integration test-policies test-coverage test-junit test-rust-ci test-bdd npm-test npm-test-ci npm-build npm-build-ci npm-install npm-install-ci clippy clippy-ci fmt fmt-www-all fmt-check lint lint-bdd-gherkin lint-changelog shellcheck npm-lint npm-lint-www-all npm-lint-ci check cargo-build-ci node-ci rust-ci ci-happy ci-happy-full ci-happy-quick ci-fmt ci-clippy ci-audit ci-deny ci-frontend ci-frontend-lint ci-local-tooling ci-docs ci-gherkin ci-changelog ci-toolchain ci-test ci-coverage ci-surface-bdd node-local rust-local local audit-www-all audit-fix-www-all license-check \
         www www-dev \
-        clean clean-all clear-storage clear-storage-local \
+        clean clean-all clean-stale clear-storage clear-storage-local \
         setup-dynamodb \
         generate-cert trust-cert mediator mediator-up mediator-down \
         ngrok pre-commit pre-commit-rust pre-commit-rust-test pre-commit-node dev full-setup release \
@@ -50,6 +50,9 @@ RUST_LLVM_DEPS := $(if $(RUST_LLVM_MAJOR),llvm@$(RUST_LLVM_MAJOR),llvm)
 # pkg-config can find, rdkafka's sasl2-sys falls back to `-L /usr/lib`, and that
 # search path makes the linker take macOS's libxml2 and libxslt from the SDK.
 RUST_DEPS := sccache keith/formulae/ld64.lld protobuf xmlsec1 cmake libxml2 libxslt cyrus-sasl $(RUST_LLVM_DEPS)
+# What verify-rust-deps checks off macOS, where the system package manager
+# installs the build dependencies (docs/development/GETTING_STARTED.md).
+LINUX_BUILD_TOOLS := cmake pkg-config protoc xmlsec1
 BREW_PREFIX := $(shell brew --prefix 2>/dev/null)
 XML_PKG_CONFIG_PATH := $(BREW_PREFIX)/opt/libxml2/lib/pkgconfig:$(BREW_PREFIX)/opt/libxslt/lib/pkgconfig:$(BREW_PREFIX)/opt/libxmlsec1/lib/pkgconfig:$(BREW_PREFIX)/opt/cyrus-sasl/lib/pkgconfig
 # Every cargo build make starts links the Homebrew XML libraries, never the
@@ -62,7 +65,33 @@ endif
 endif
 endif
 CARGO_TOOLS := cargo-llvm-cov cargo-nextest cargo-audit cargo-deny cargo-watch
+# Only clean-stale needs these, and a missing one costs disk, not a broken
+# build, so a failed install is not fatal and verify-rust-deps and clean-stale
+# only warn about it.
+OPTIONAL_CARGO_TOOLS := cargo-sweep@0.8.0
+# clean-stale keeps the newest incremental cache of each crate name and drops
+# the others once no build touched them for this many hours,
+INCREMENTAL_KEEP_HOURS ?= 168
+# and other build artifacts untouched for this many days.
+SWEEP_KEEP_DAYS ?= 7
+# 1 makes clean-stale, and so make local and ci-happy-*, prune nothing.
+SKIP_CLEAN_STALE ?= 0
+# What verify-rust-deps checks besides the Homebrew formulae; ci-happy-quick
+# narrows it to the cargo tools its checks run.
+VERIFY_CARGO_TOOLS ?= $(CARGO_TOOLS)
+VERIFY_LLVM_TOOLS ?= 1
 DEPS := jq pre-commit gitleaks
+# Python packages the changelog tooling imports. Homebrew's python3 is
+# externally managed (PEP 668), so a plain `pip install` into it fails; these go
+# into a repo-local venv instead. lint-changelog falls back to whatever python3
+# is on PATH when the venv is absent, which covers a developer whose python3
+# already provides PyYAML and a clone where the venv could not be built.
+# The pin is updated by hand, and the workflows under .github/workflows install
+# the same version.
+# `override` so a command-line VENV cannot point the `--clear` rebuild below at
+# another directory.
+override VENV := .venv
+PYTHON_DEPS := PyYAML==6.0.2
 COVERAGE_THRESHOLD ?= 37
 WWW_DIR ?= www/default
 WWW_DIRS := www/default
@@ -108,22 +137,35 @@ help: ## Show this help message
 
 install-rust-deps: ## Install Rust build toolchain dependencies (sccache, lld, etc.)
 	@echo "$(BLUE)📦 Installing Rust build dependencies...$(NC)"
-	@brew install $(RUST_DEPS) 2>/dev/null || true
+	@# Not silenced, for the same reason as $(DEPS) in install-deps: a formula that
+	@# fails here is why verify-rust-deps or a build later cannot find its tool, and
+	@# discarding the reason is what makes that look mysterious. Still non-fatal.
+	@brew install $(RUST_DEPS) || echo "$(YELLOW)⚠️  brew could not install one or more of: $(RUST_DEPS). 'make verify-rust-deps' will name anything still missing.$(NC)"
 	@rustup component add llvm-tools-preview
 	@for tool in $(CARGO_TOOLS); do cargo install $$tool --locked; done
+	@for tool in $(OPTIONAL_CARGO_TOOLS); do cargo install $$tool --locked || true; done
 	@echo "$(GREEN)✅ Rust dependencies installed!$(NC)"
 
 verify-rust-deps: ## Verify Rust build toolchain dependencies (sccache, lld, etc.)
 	@echo "$(BLUE)📦 Verifying Rust build dependencies...$(NC)"
-	@brew ls --version $(RUST_DEPS) 2>/dev/null || (echo "$(RED)❌ Rust dependencies are not installed. Please run 'make install-rust-deps' to install them.$(NC)" && exit 1)
-	@for tool in $(CARGO_TOOLS); do \
+	@if [ "$$(uname -s)" = "Darwin" ]; then \
+		brew ls --version $(RUST_DEPS) 2>/dev/null || { echo "$(RED)❌ Rust dependencies are not installed. Please run 'make install-rust-deps' to install them.$(NC)"; exit 1; }; \
+	else \
+		for tool in $(LINUX_BUILD_TOOLS); do \
+			command -v $$tool >/dev/null 2>&1 || { echo "$(RED)❌ $$tool not found. Install the build dependencies listed under 'Linux (native)' in docs/development/GETTING_STARTED.md.$(NC)"; exit 1; }; \
+		done; \
+	fi
+	@for tool in $(VERIFY_CARGO_TOOLS); do \
 		command -v $$tool >/dev/null 2>&1 || (echo "$(RED)❌ $$tool not found. Please run 'make install-rust-deps' to install it.$(NC)" && exit 1); \
 	done
-	@rustup component list --installed 2>/dev/null | grep -q llvm-tools || (echo "$(RED)❌ llvm-tools-preview not installed. Please run 'make install-rust-deps'.$(NC)" && exit 1)
+	@[ "$(VERIFY_LLVM_TOOLS)" = 0 ] || rustup component list --installed 2>/dev/null | grep -q llvm-tools || (echo "$(RED)❌ llvm-tools-preview not installed. Please run 'make install-rust-deps'.$(NC)" && exit 1)
+	@for tool in $(OPTIONAL_CARGO_TOOLS); do \
+		command -v $${tool%@*} >/dev/null 2>&1 || echo "$(YELLOW)⚠️  $${tool%@*} not found, so make clean-stale prunes only the incremental caches. Install it with 'cargo install $$tool --locked'.$(NC)"; \
+	done
 	@$(MAKE) --no-print-directory verify-xml-libs
 	@echo "$(GREEN)✅ Rust dependencies verified!$(NC)"
 
-verify-xml-libs: ## Verify libxml2/libxslt/libxmlsec1 resolve to a single Homebrew copy
+verify-xml-libs: ## Verify libxml2/libxslt/libxmlsec1/libsasl2 resolve to a single Homebrew copy
 	@echo "$(BLUE)🔍 Verifying XML library linkage...$(NC)"
 	@if [ "$$(uname -s)" != "Darwin" ]; then \
 		echo "$(GREEN)✅ Not macOS; system packages provide a single libxml2.$(NC)"; \
@@ -132,7 +174,7 @@ verify-xml-libs: ## Verify libxml2/libxslt/libxmlsec1 resolve to a single Homebr
 	@if [ -z "$(BREW_PREFIX)" ]; then \
 		echo "$(RED)❌ Homebrew not found; cannot verify XML library linkage.$(NC)"; exit 1; \
 	fi
-	@for pc in libxml-2.0 libxslt xmlsec1-openssl; do \
+	@for pc in libxml-2.0 libxslt xmlsec1-openssl libsasl2; do \
 		libdir=$$(PKG_CONFIG_PATH="$(XML_PKG_CONFIG_PATH)" pkg-config --variable=libdir $$pc 2>/dev/null); \
 		if [ -z "$$libdir" ]; then \
 			echo "$(RED)❌ pkg-config cannot find $$pc. Run 'make install-rust-deps'.$(NC)"; exit 1; \
@@ -174,16 +216,171 @@ fix-xml-libs: ## (macOS) Relink against Homebrew's libxml2/libxslt/libxmlsec1 af
 	@cargo build
 	@$(MAKE) --no-print-directory verify-xml-libs
 
-install-git-hooks: ## Install git hooks via pre-commit framework
-	@echo "$(BLUE)🔗 Installing git hooks...$(NC)"
-	@pre-commit install
-	@echo "$(GREEN)✅ Git hooks installed!$(NC)"
+install-python-deps: ## Install the Python packages the changelog tooling needs, into .venv
+	@echo "$(BLUE)🐍 Installing Python dependencies...$(NC)"
+	@# Nothing here fails the build: a missing python3, a python3 that cannot build
+	@# a venv and a pip that cannot reach the index all warn and return 0. The cost
+	@# is only 'make lint-changelog', which guards itself and says so at the point
+	@# of use, and this target is a prerequisite of install-deps, so failing would
+	@# take the whole dependency install down with it. `.SHELLFLAGS` runs every
+	@# recipe with -eu -o pipefail, so those guards are mandatory: one unguarded
+	@# command that fails aborts the whole install-deps run. Success is decided by
+	@# importing yaml rather than by the venv existing: a venv whose pip install
+	@# failed is present and empty, and reporting that as installed is what sends
+	@# lint-changelog to a broken interpreter.
+	@if ! command -v python3 >/dev/null 2>&1; then \
+		echo "$(YELLOW)⚠️  python3 not found, skipping. 'make lint-changelog' will not work.$(NC)"; \
+		echo "$(YELLOW)   Install it (brew install python3), then re-run 'make install-python-deps'.$(NC)"; \
+		exit 0; \
+	fi; \
+	if ! python3 -c 'import ensurepip' >/dev/null 2>&1; then \
+		echo "$(YELLOW)⚠️  python3 cannot create virtual environments, skipping. 'make lint-changelog' will not work.$(NC)"; \
+		echo "$(YELLOW)   Debian and Ubuntu ship it separately: apt install python3-venv, then re-run 'make install-python-deps'.$(NC)"; \
+		exit 0; \
+	fi; \
+	python3 -m venv $(VENV) || true; \
+	if ! "$(VENV)/bin/python3" -c 'import sys' >/dev/null 2>&1; then \
+		python3 -m venv --clear $(VENV) || true; \
+	fi; \
+	if [ -x "$(VENV)/bin/python3" ]; then "$(VENV)/bin/python3" -m pip install --quiet $(PYTHON_DEPS) || true; fi; \
+	if "$(VENV)/bin/python3" -c 'import yaml' >/dev/null 2>&1; then \
+		echo "$(GREEN)✅ Python dependencies installed!$(NC)"; \
+	elif python3 -c 'import yaml' >/dev/null 2>&1; then \
+		echo "$(YELLOW)⚠️  The $(VENV) install did not complete; see the error above.$(NC)"; \
+		echo "$(YELLOW)   'make lint-changelog' falls back to the python3 on PATH, which has PyYAML, so it still works.$(NC)"; \
+	else \
+		echo "$(YELLOW)⚠️  Python dependencies were NOT installed; see the error above.$(NC)"; \
+		echo "$(YELLOW)   'make lint-changelog' will not work until 'make install-python-deps' succeeds.$(NC)"; \
+	fi
 
-install-deps: install-rust-deps ## Install all local development dependencies (macOS)
+# SKIP_GIT_HOOKS is the acknowledgement that you manage this repo's hooks
+# yourself, and only 1, true or yes mean that; every other value installs hooks,
+# so SKIP_GIT_HOOKS=0 does not silently skip them. Shared between
+# install-git-hooks and the closing notice in install-deps so the two agree.
+# Exported so the check reads it as shell data: pasted into the command text, a
+# value carrying a quote, a backtick or a `$` would reshape the recipe.
+export SKIP_GIT_HOOKS
+SKIP_HOOKS_CHECK = skip_hooks=0; case "$$(printf '%s' "$${SKIP_GIT_HOOKS:-}" | tr 'A-Z' 'a-z')" in 1|true|yes) skip_hooks=1;; esac
+SKIP_HOOKS_NOTICE = echo "$(YELLOW)⏭️  SKIP_GIT_HOOKS set: hooks were NOT installed. This repo's pre-commit checks, gitleaks included, will not run locally.$(NC)"
+
+install-git-hooks: ## Install git hooks via pre-commit framework (SKIP_GIT_HOOKS=1 if you manage hooks yourself)
+	@echo "$(BLUE)🔗 Installing git hooks...$(NC)"
+	@# pre-commit writes to .git/hooks and refuses to install while core.hooksPath
+	@# is set, since git reads hooks from that directory instead. This target does
+	@# not move that setting aside for you: a dependency target that clears it
+	@# loses it wherever it was set if it is killed before restoring it. So it
+	@# refuses, prints the commands for the scope that actually holds the value,
+	@# and never reports hooks git would ignore as installed. Presence of the key
+	@# decides, not its value: `git config core.hooksPath ""` is set, resolves
+	@# hooks against an empty path and runs none, and `git config --get` exits
+	@# non-zero only when the key is absent.
+	@set -e; \
+	$(SKIP_HOOKS_CHECK); \
+	if [ "$$skip_hooks" = 1 ]; then \
+		$(SKIP_HOOKS_NOTICE); \
+		exit 0; \
+	fi; \
+	command -v pre-commit >/dev/null 2>&1 || { \
+		echo "$(RED)❌ pre-commit not found. Install it: brew install pre-commit$(NC)"; \
+		exit 1; \
+	}; \
+	if hooks_path=$$(git config --get core.hooksPath); then \
+		if git config --local --get core.hooksPath >/dev/null 2>&1; then scope="--local"; \
+		elif git config --global --get core.hooksPath >/dev/null 2>&1; then scope="--global"; \
+		else scope=""; fi; \
+		origin=$$(git config --show-origin --get core.hooksPath 2>/dev/null | cut -f1 || true); \
+		echo "$(RED)❌ core.hooksPath is set to '$$hooks_path'.$(NC)"; \
+		echo "$(RED)   git reads hooks from there, so pre-commit refuses to install into .git/hooks and$(NC)"; \
+		echo "$(RED)   this repo's checks, gitleaks included, will not run locally until you resolve it.$(NC)"; \
+		if [ -n "$$scope" ]; then \
+			echo "$(RED)   It is set in your $${scope#--} config. Either stop using it:$(NC)"; \
+			echo "$(RED)     git config $$scope --unset-all core.hooksPath$(NC)"; \
+			echo "$(RED)   or, if '$$hooks_path' chains to .git/hooks, install by hand once per clone:$(NC)"; \
+			echo "$(RED)     git config $$scope --unset-all core.hooksPath$(NC)"; \
+			echo "$(RED)     pre-commit install$(NC)"; \
+			echo "$(RED)     git config $$scope core.hooksPath '$$hooks_path'$(NC)"; \
+		else \
+			echo "$(RED)   It comes from neither your local nor your global config, but from $${origin:-another config}.$(NC)"; \
+			echo "$(RED)   Remove it there, or, if '$$hooks_path' chains to .git/hooks, run 'pre-commit install' by$(NC)"; \
+			echo "$(RED)   hand with the setting removed and put it back afterwards.$(NC)"; \
+		fi; \
+		echo "$(RED)   Set in more than one scope, it has to be unset in each; this lists every file that sets it:$(NC)"; \
+		echo "$(RED)     git config --show-origin --get-all core.hooksPath$(NC)"; \
+		echo "$(RED)   or acknowledge that you manage this repo's hooks yourself:$(NC)"; \
+		echo "$(RED)     make install-git-hooks SKIP_GIT_HOOKS=1$(NC)"; \
+		exit 1; \
+	fi; \
+	pre-commit install; \
+	echo "$(GREEN)✅ Git hooks installed!$(NC)"
+
+install-deps: ## Install all local development dependencies (macOS)
 	@echo "$(BLUE)📦 Installing dependencies...$(NC)"
-	@brew install $(DEPS) 2>/dev/null || true
-	@$(MAKE) install-git-hooks
-	@echo "$(GREEN)✅ Dependencies installed!$(NC)"
+	@# Every step runs in the body and has its result captured, so the run always
+	@# reaches the closing lines and they name whatever is missing. Prerequisites
+	@# would not: `.SHELLFLAGS` runs each recipe with -eu, so a failing
+	@# install-rust-deps would take the target down before anything warned, leaving
+	@# no hooks and no message. Run directly, those targets keep their own
+	@# behaviour; only this target treats them as non-fatal, and only a refused
+	@# hook install leaves this target non-zero. The brew step comes before the
+	@# hooks step because $(DEPS) supplies the pre-commit it needs. brew is not
+	@# silenced, because a formula that fails to install is why a later step cannot
+	@# find its tool. install-rust-deps warns over its own brew failure and still
+	@# exits 0, so its formulas are re-probed here the way verify-rust-deps does.
+	@rust_ok=1; \
+	$(MAKE) install-rust-deps || rust_ok=0; \
+	if [ "$$rust_ok" = 1 ] && command -v brew >/dev/null 2>&1; then \
+		brew ls --version $(RUST_DEPS) >/dev/null 2>&1 || rust_ok=0; \
+	fi; \
+	python_ok=1; \
+	venv_ok=1; \
+	$(MAKE) install-python-deps || python_ok=0; \
+	if ! "$(VENV)/bin/python3" -c 'import yaml' >/dev/null 2>&1; then \
+		venv_ok=0; \
+		if ! python3 -c 'import yaml' >/dev/null 2>&1; then python_ok=0; fi; \
+	fi; \
+	brew_ok=1; \
+	brew install $(DEPS) || { \
+		brew_ok=0; \
+		echo "$(YELLOW)⚠️  brew could not install one or more of: $(DEPS). The step that needs a missing tool will say so.$(NC)"; \
+	}; \
+	hooks_ok=1; \
+	$(MAKE) install-git-hooks || hooks_ok=0; \
+	$(SKIP_HOOKS_CHECK); \
+	if [ "$$rust_ok" = 1 ] && [ "$$python_ok" = 1 ] && [ "$$venv_ok" = 1 ] && [ "$$brew_ok" = 1 ] && [ "$$hooks_ok" = 1 ] && [ "$$skip_hooks" = 0 ]; then \
+		echo "$(GREEN)✅ Dependencies installed!$(NC)"; \
+	else \
+		echo "$(BLUE)📦 Dependency install finished, see the warnings below.$(NC)"; \
+	fi; \
+	if [ "$$rust_ok" = 0 ]; then \
+		echo ""; \
+		echo "$(YELLOW)⚠️  Rust build dependencies were NOT fully installed; see the error above.$(NC)"; \
+		echo "$(YELLOW)   'make verify-rust-deps' names what is missing; re-run 'make install-rust-deps' to retry.$(NC)"; \
+	fi; \
+	if [ "$$brew_ok" = 0 ]; then \
+		echo ""; \
+		echo "$(YELLOW)⚠️  brew could not install one or more of: $(DEPS); see the error above.$(NC)"; \
+		echo "$(YELLOW)   The step that needs a missing tool will say so; install it and re-run 'make install-deps'.$(NC)"; \
+	fi; \
+	if [ "$$hooks_ok" = 0 ]; then \
+		echo ""; \
+		echo "$(YELLOW)⚠️  Git hooks were NOT installed; see the error above.$(NC)"; \
+		echo "$(YELLOW)   This repo's pre-commit checks, gitleaks included, will not run locally.$(NC)"; \
+		echo "$(YELLOW)   Fix the error above and re-run 'make install-git-hooks', or acknowledge with SKIP_GIT_HOOKS=1.$(NC)"; \
+	elif [ "$$skip_hooks" = 1 ]; then \
+		echo ""; \
+		$(SKIP_HOOKS_NOTICE); \
+	fi; \
+	if [ "$$python_ok" = 0 ]; then \
+		echo ""; \
+		echo "$(YELLOW)⚠️  Python dependencies were NOT installed; see the warning above.$(NC)"; \
+		echo "$(YELLOW)   'make lint-changelog' will not work until 'make install-python-deps' succeeds.$(NC)"; \
+	elif [ "$$venv_ok" = 0 ]; then \
+		echo ""; \
+		echo "$(YELLOW)⚠️  The $(VENV) install did not complete; see the warning above.$(NC)"; \
+		echo "$(YELLOW)   'make lint-changelog' falls back to the python3 on PATH, which has PyYAML, so it still works.$(NC)"; \
+		echo "$(YELLOW)   Re-run 'make install-python-deps' to repair $(VENV).$(NC)"; \
+	fi; \
+	if [ "$$hooks_ok" = 0 ]; then exit 1; fi
 
 # ==============================================================================
 # Build Commands
@@ -395,6 +592,12 @@ test-bins: config-test ## Run binary tests only
 	$(call rust_test,cargo test --bins)
 	@echo "$(GREEN)✅ Binary tests completed!$(NC)"
 
+test-module: config-test ## Run the unit and component tests whose name matches test=<name>, built as make test builds them
+	@if [ -z "$(test)" ]; then echo "$(RED)❌ Pass test=<name>, such as test=observability::trace_context::$(NC)"; exit 1; fi
+	@echo "$(BLUE)🧪 Running tests matching $(test)...$(NC)"
+	$(call rust_test,cargo test --no-fail-fast --all-features --bin agent-stream -- $(test))
+	@echo "$(GREEN)✅ Tests matching $(test) completed!$(NC)"
+
 test-integration: ## Run the end-to-end testkit (self-hosted appliance via docker-compose)
 	@echo "$(BLUE)🧪 Running integration tests...$(NC)"
 	@cd tests/appliance && ./run.sh managed
@@ -518,10 +721,40 @@ npm-lint-ci: ## Run ESLint on frontend app like CI (no autofix, fails on errors)
 	@cd $(WWW_DIR) && npm run lint
 	@echo "$(GREEN)✅ CI-equivalent npm lint passed!$(NC)"
 
-lint: ## Run all linters (format check + Clippy + ESLint)
+shellcheck: ## Lint all Bash scripts with ShellCheck (fails on warnings)
+	@echo "$(BLUE)📎 Running ShellCheck...$(NC)"
+	@command -v shellcheck >/dev/null 2>&1 || { \
+		echo "$(RED)❌ shellcheck not found — install it (brew install shellcheck / apt-get install shellcheck)$(NC)"; \
+		exit 1; \
+	}
+	@shellcheck --severity=warning $$(git ls-files -- '*.sh')
+	@echo "$(GREEN)✅ ShellCheck passed!$(NC)"
+
+lint-changelog: ## Validate changelog fragments like CI, requiring the current branch's fragment (needs PyYAML: run 'make install-python-deps')
+	@echo "$(BLUE)📝 Validating changelog fragments...$(NC)"
+	@if [ -x "$(VENV)/bin/python3" ] && "$(VENV)/bin/python3" -c 'import yaml' >/dev/null 2>&1; then py="$(VENV)/bin/python3"; else py="python3"; fi; \
+	command -v "$$py" >/dev/null 2>&1 || { \
+		echo "$(RED)❌ python3 not found. Install it (brew install python3), then run 'make install-python-deps'$(NC)"; \
+		exit 1; \
+	}; \
+	"$$py" -c 'import yaml' 2>/dev/null || { \
+		echo "$(RED)❌ PyYAML not found. Run 'make install-python-deps'$(NC)"; \
+		exit 1; \
+	}; \
+	branch="$$(git rev-parse --abbrev-ref HEAD)"; \
+	if [ "$$branch" = "main" ] || [ "$$branch" = "HEAD" ]; then \
+		"$$py" .github/scripts/changelog.py check; \
+	else \
+		"$$py" .github/scripts/changelog.py check --require "$$branch"; \
+	fi
+	@echo "$(GREEN)✅ Changelog fragments are valid!$(NC)"
+
+lint: ## Run all linters (format check + Clippy + ESLint + ShellCheck + changelog)
 	@$(MAKE) fmt-check
 	@$(MAKE) clippy
 	@$(MAKE) npm-lint
+	@$(MAKE) shellcheck
+	@$(MAKE) lint-changelog
 
 audit: ## Run security audit (manage ignores in .cargo/audit.toml)
 	@echo "$(BLUE)🔍 Running security audit...$(NC)"
@@ -623,6 +856,117 @@ confidence-full: ## Run the full release-confidence suite, including the applian
 	@$(MAKE) test-integration
 	@echo "$(GREEN)✅ Full release-confidence suite passed!$(NC)"
 
+# --- ci-happy: each target runs one job of .github/workflows/{ci,checks,release-guards}.yml
+# with that job's own commands. Keep them in step with the workflows. Not mirrored:
+# the smoke job (non-blocking in CI, and it takes port 8443 and rewrites envs/local),
+# rust-scan (needs repository secrets), the PR title check and the release workflows.
+# Unlike CI, the tools are the ones installed locally, not CI's pinned versions.
+
+# The commit the changelog job diffs the branch against, as CI diffs the PR base.
+CI_BASE ?= origin/main
+# Clippy builds into a target directory of its own, so it runs beside the tests
+# instead of waiting on the lock of theirs.
+CI_CLIPPY_TARGET_DIR ?= target/ci-clippy
+# The venv's python3 only when it can import PyYAML, as lint-changelog chooses.
+CHANGELOG_PY = $(if $(shell [ -x "$(VENV)/bin/python3" ] && "$(VENV)/bin/python3" -c 'import yaml' >/dev/null 2>&1 && echo yes),$(VENV)/bin/python3,python3)
+
+ci-fmt: ## CI job fmt: rustfmt check
+	@cargo fmt --all -- --check
+
+ci-clippy: ## CI job clippy-all-targets: Clippy on the binary, the surface BDD target and the BDD support target, warnings fail
+	@for target in "--bin agent-stream" "--test surface_bdd" "--test bdd_support_tests"; do \
+		echo "$(BLUE)📎 cargo clippy $$target$(NC)"; \
+		CARGO_TARGET_DIR=$(CI_CLIPPY_TARGET_DIR) cargo clippy $$target --all-features -- -D warnings; \
+	done
+
+ci-audit: ## CI job audit: cargo audit of the Rust dependencies
+	@cargo audit
+
+ci-deny: ## CI job cargo-deny: bans, licenses and sources
+	@cargo deny check bans licenses sources
+
+ci-frontend: ## CI job frontend: npm ci, audit (non-blocking), format check, lint, test, build
+	@cd $(WWW_DIR) && npm ci
+	@cd $(WWW_DIR) && npm audit --omit=dev --audit-level=high || echo "$(YELLOW)⚠️  npm audit found advisories (non-blocking, as in CI)$(NC)"
+	@cd $(WWW_DIR) && npm run format:check
+	@cd $(WWW_DIR) && npm run lint
+	@cd $(WWW_DIR) && CI=true npm test -- --watchAll=false
+	@cd $(WWW_DIR) && npm run build
+
+ci-frontend-lint: ## The frontend job's install, format check and lint, without its tests and build
+	@cd $(WWW_DIR) && npm ci
+	@cd $(WWW_DIR) && npm run format:check
+	@cd $(WWW_DIR) && npm run lint
+
+ci-docs: ## CI job docs: local links and documented Make targets
+	@python3 .github/scripts/check_docs.py
+
+ci-gherkin: ## CI job gherkin: the linter's self-test, then the feature files and step bindings
+	@python3 -m py_compile scripts/bdd-gherkin.py
+	@python3 scripts/bdd-gherkin.py --self-test
+	@python3 scripts/bdd-gherkin.py --lint
+
+ci-changelog: ## CI job changelog: validator tests, then, off main, the release check and a committed fragment for this branch against CI_BASE (needs PyYAML)
+	@$(CHANGELOG_PY) -m unittest discover -s .github/scripts -p 'test_*.py'
+	@branch="$$(git rev-parse --abbrev-ref HEAD)"; \
+	if [ "$$branch" != "main" ] && [ "$$branch" != "HEAD" ]; then \
+		$(CHANGELOG_PY) .github/scripts/changelog.py check; \
+		if git diff --name-only "$(CI_BASE)...HEAD" | grep -Fxq "CHANGELOG.md"; then \
+			echo "$(RED)❌ Update changelog fragments, not CHANGELOG.md directly$(NC)"; exit 1; \
+		fi; \
+		fragment=".changelog/wip/$${branch//\//_}.yaml"; \
+		git diff --name-status --find-renames --diff-filter=AMR "$(CI_BASE)...HEAD" | awk -F '\t' -v expected="$$fragment" ' \
+			($$1 == "A" || $$1 == "M") && $$2 == expected { found = 1 } \
+			$$1 ~ /^R[0-9]+$$/ && $$3 == expected { found = 1 } \
+			END { exit !found }' || { echo "$(RED)❌ Commit a change to $$fragment (CI compares $(CI_BASE)...HEAD)$(NC)"; exit 1; }; \
+		$(CHANGELOG_PY) .github/scripts/changelog.py check --require "$$branch"; \
+	fi
+
+ci-toolchain: ## CI job release guards: workflow toolchain pins match the MSRV
+	@bash scripts/check-toolchain-sync.sh
+
+ci-local-tooling: ## CI job local-tooling: tests of scripts/local/parallel.sh, the runner behind make local and ci-happy-*, and of scripts/local/clean-stale.sh
+	@bash scripts/local/test-parallel.sh
+	@bash scripts/local/test-clean-stale.sh
+
+ci-test: ## CI job test: unit and component tests of the appliance binary (needs make config-test)
+	@cargo test --bin agent-stream --all-features --no-run
+	$(call rust_test,cargo test --bin agent-stream --all-features --no-fail-fast)
+
+ci-coverage: ## CI job coverage: line coverage of the appliance binary against COVERAGE_THRESHOLD (needs make config-test)
+	$(call rust_test,$(LLVM_COV_ENV) cargo llvm-cov --bin agent-stream --all-features --summary-only --fail-under-lines $(COVERAGE_THRESHOLD))
+
+ci-surface-bdd: ## CI job surface-bdd: the surface BDD suite
+	@cargo test --test surface_bdd
+
+# The groups run side by side (scripts/local/parallel.sh; logs in tmp/local/latest/).
+# Coverage runs the same tests as ci-test (CI runs both), so ci-test is left out.
+# Coverage builds in target/llvm-cov-target, Clippy in CI_CLIPPY_TARGET_DIR and
+# the surface suite in target/, so the three builds run beside each other.
+CI_CHECK_GROUPS := "fmt=ci-fmt" "toolchain=ci-toolchain" "docs=ci-docs" "gherkin=ci-gherkin" \
+	"changelog=ci-changelog" "audit=ci-audit" "deny=ci-deny" "clippy=ci-clippy" \
+	"local-tooling=ci-local-tooling"
+CI_HAPPY_GROUPS := $(CI_CHECK_GROUPS) \
+	"frontend=ci-frontend" "coverage=ci-coverage" "surface-bdd=ci-surface-bdd"
+CI_HAPPY_QUICK_GROUPS := $(CI_CHECK_GROUPS) "frontend-lint=ci-frontend-lint"
+
+ci-happy-full: ## Run the blocking CI jobs locally as CI runs them, side by side, no autofix (PARALLEL=0: one at a time; CI_BASE=origin/main)
+	@$(MAKE) --no-print-directory clean-stale
+	@$(MAKE) --no-print-directory verify-rust-deps
+	@$(MAKE) --no-print-directory config-test
+	@MAKE="$(MAKE)" PARALLEL=$(PARALLEL) bash scripts/local/parallel.sh "CI" $(CI_HAPPY_GROUPS)
+	@secs=$$(( $$(date +%s) - $(LOCAL_STARTED) )); \
+	  echo "$(GREEN)✅ CI is happy, in $$((secs / 60))m $$((secs % 60))s.$(NC)"
+
+ci-happy: ci-happy-full ## Alias of ci-happy-full
+
+ci-happy-quick: ## Run the CI format, lint and dependency checks side by side, no tests or frontend build (PARALLEL=0: one at a time)
+	@$(MAKE) --no-print-directory clean-stale
+	@$(MAKE) --no-print-directory verify-rust-deps VERIFY_CARGO_TOOLS="cargo-audit cargo-deny" VERIFY_LLVM_TOOLS=0
+	@MAKE="$(MAKE)" PARALLEL=$(PARALLEL) bash scripts/local/parallel.sh "CI checks" $(CI_HAPPY_QUICK_GROUPS)
+	@secs=$$(( $$(date +%s) - $(LOCAL_STARTED) )); \
+	  echo "$(GREEN)✅ CI checks are happy, in $$((secs / 60))m $$((secs % 60))s; the tests are left to make ci-happy-full.$(NC)"
+
 # --- Local targets: autofix, for development workflow ---
 
 node-local: ## Run frontend checks locally with autofix (fmt + lint --fix + build + test)
@@ -644,8 +988,8 @@ rust-local: ## Run Rust checks locally with autofix (fmt + clippy --fix + audit 
 # When this make started, for the run's total on local's last line.
 LOCAL_STARTED := $(shell date +%s)
 
-# `make local`: formatting first, alone, since everything after it reads the
-# files it rewrites. Then the checks as groups side by side, then the tests
+# `make local`: clean-stale first, then formatting, alone, since everything
+# after it reads the files it rewrites. Then the checks as groups side by side, then the tests
 # (scripts/local/parallel.sh; each run's logs and summary in
 # tmp/local/<date>_<time>/, tmp/local/latest the newest). The frontend and
 # backend groups touch different folders, so nothing writes what another reads;
@@ -656,7 +1000,8 @@ LOCAL_STARTED := $(shell date +%s)
 PARALLEL ?= 1
 LOCAL_CHECKS := "frontend=node-local audit" "backend=clippy cargo-build"
 LOCAL_TESTS := "backend-tests=test"
-local: ## Run all local checks with autofix: fmt, then the frontend and backend checks side by side, then the tests (PARALLEL=0: one at a time); ends with the time taken
+local: ## Run all local checks with autofix: clean-stale, fmt, then the frontend and backend checks side by side, then the tests (PARALLEL=0: one at a time); ends with the time taken
+	@$(MAKE) --no-print-directory clean-stale
 	@$(MAKE) fmt
 	@MAKE="$(MAKE)" PARALLEL=$(PARALLEL) bash scripts/local/parallel.sh "Checks" $(LOCAL_CHECKS)
 	@MAKE="$(MAKE)" PARALLEL=$(PARALLEL) bash scripts/local/parallel.sh "Tests" $(LOCAL_TESTS)
@@ -766,6 +1111,12 @@ clean-cargo: INFO="cargo build artifacts"
 clean-cargo: clean-info ## Clean cargo build artifacts
 	@cargo clean 2>/dev/null || true
 	@echo "$(GREEN)✅ Cargo build artifacts cleaned!$(NC)"
+
+# scripts/local/clean-stale.sh says what it prunes and why. A bad setting stops
+# it; every other failure is only a warning.
+clean-stale: ## Keep the newest incremental cache per crate name and remove the others once untouched for INCREMENTAL_KEEP_HOURS hours (168), and build artifacts for SWEEP_KEEP_DAYS days (7), in target/ and in CARGO_TARGET_DIR too when set, saying what it cleans as it starts, showing its size before and after, the incremental folders it removed and their size, and the time taken; make local and ci-happy-* run it first (SKIP_CLEAN_STALE=1: skip it)
+	@SKIP_CLEAN_STALE='$(SKIP_CLEAN_STALE)' INCREMENTAL_KEEP_HOURS='$(INCREMENTAL_KEEP_HOURS)' SWEEP_KEEP_DAYS='$(SWEEP_KEEP_DAYS)' \
+		CI_CLIPPY_TARGET_DIR='$(CI_CLIPPY_TARGET_DIR)' bash scripts/local/clean-stale.sh
 
 clean-www: INFO="www artifacts"
 clean-www: clean-info ## Clean www artifacts

@@ -64,7 +64,11 @@ buttons, empty states, list/table, page shell) and a new-page recipe, see
     the general variables plus the category's own), so a sample only uses
     variables that category can substitute. A category variable only some of its
     events fill (`EVENT_SPECIFIC_VARIABLES`: `OUTCOME`, filled on `user.deleted`)
-    is left out, since the sample serves every event. Every sample leads with
+    is left out, since the sample serves every event. A Stream/Webhook payload
+    sample writes no `timestamp` key: the appliance sets each such delivery's
+    top-level `event_id` and `occurred_at`. Email and Slack samples, and the
+    content placeholders, show the time as `${OCCURRED_AT}`, never the
+    deprecated `${TIMESTAMP}`. Every sample leads with
     `appliance_id: ${APPLIANCE_ID}` (a general variable the backend fills on
     every delivery and never takes from event or caller values: the **Appliance
     ID** set in Settings › System Settings (`appliance_id`,
@@ -104,8 +108,17 @@ buttons, empty states, list/table, page shell) and a new-page recipe, see
     `useSecretOptions` reloads the secrets when the window regains focus; it
     reads them only with `secrets.view`, waiting for permissions to load, and the
     link shows only with `secrets.edit`) bound
-    to `<key>_secret_id`. The SMTP password is required on create; the SASL
-    password is optional; both are optional on edit. Kinesis has no credential
+    to `<key>_secret_id`. The SMTP password is required on create, and so is the
+    SASL password of a Kafka stream with a SASL security protocol; both are
+    optional on edit. A Kafka stream offers **Security Protocol**
+    (`stream-kafka-security-protocol`: plaintext, ssl, sasl_plaintext, sasl_ssl)
+    and, for a SASL protocol, **SASL Mechanism** (`stream-kafka-sasl-mechanism`:
+    PLAIN, SCRAM-SHA-256, SCRAM-SHA-512) with the username
+    (`stream-sasl-username-input`) and password secret; it saves
+    `security_protocol` instead of `auth_type`, and a stream saved with only
+    `auth_type` opens as the protocol the server reads from it
+    (`sendsSaslCredentials` in `StreamIntegrationForm.tsx` decides for the Edit
+    page's save check). Pulsar keeps its Authentication Type select. Kinesis has no credential
     fields: it uses the appliance's AWS credential chain (environment, profile or
     IAM role). Integration URLs (Slack `webhook_url`, Webhook `url`, Stream
     `redis_url`) are accepted only as secret references: each is a
@@ -212,15 +225,27 @@ Surface's dispatch settings below its member list. **Anthropic pass-through**
 `anthropic_passthrough`, seeded by `nodesFromIde` from
 `pipe_type.config.anthropic_passthrough.enabled`, and saved by `readIdeDispatch` in
 `composeIdePayload` as `anthropic_passthrough: { enabled: true }`, left out while off.
+Its help text names what keeps a member from taking pass-through, as
+`anthropic_passthrough::unsupported_reason` refuses it, and says every member must be an
+Anthropic LLM Surface that takes it.
 Below it, **Use each caller's own Anthropic credential**
 (`ide-catalog-forward-caller-credential-toggle`, node field `forward_caller_credential`) is
 disabled until pass-through is on and is saved only with it, as
-`anthropic_passthrough.forward_caller_credential: true`.
+`anthropic_passthrough.forward_caller_credential: true`; turning pass-through off clears it
+(one `updateFields` call). While it is on, a warning
+(`ide-catalog-forward-caller-credential-warning`) says each caller's credential goes to the
+host its member calls, which anyone who can edit the member can repoint.
 **Project attribution** (`ide-catalog-project-attribution-toggle`, node field
 `project_attribution`) and, below it, **Require every request to name a project**
 (`ide-catalog-project-required-toggle`, node field `project_required`, disabled until
 project attribution is on) save as `project_attribution: { enabled: true, required? }`,
-left out while off.
+left out while off; turning project attribution off clears the required switch (one
+`updateFields` call). The help text names **Surface use contributes to team quotas** as the
+setting every member needs, and the required switch's help says a request without the header
+gets 400 `project_required`, so clients that cannot send custom headers, the Agent Stream
+VS Code extension among them, cannot use the Surface. While project attribution is on, a
+warning (`ide-catalog-project-attribution-warning`) says a request is charged to and checked
+against the named Team only, while the Member's own budget and caps still apply.
 
 ### IDE Access Point personal keys
 
@@ -231,23 +256,26 @@ JWT verification strategy (`ide-source-personal-keys-strategy`, node field
 `personal_keys_strategy_id`), its accepted audiences as comma- or space-separated text
 (`ide-source-personal-keys-audiences`, `personal_keys_audiences`), the claim that names the
 developer (`ide-source-personal-keys-claim`, `personal_keys_identity_claim`, default
-`email`) and the days a key stays valid (`ide-source-personal-keys-lifetime`,
+`email`, with a hint, `ide-source-personal-keys-claim-hint`, that `email` needs a sign-in
+marking the address verified and that Entra ID needs `oid`) and the days a key stays valid (`ide-source-personal-keys-lifetime`,
 `personal_keys_lifetime_days`, default 30, at most 90). `nodesFromIde` seeds them from
 `pipe_type.config.personal_keys`, and `readIdePersonalKeys` saves them in
 `composeIdePayload` as `personal_keys: { enabled: true, sign_in: {
 jwt_verification_strategy_id, audiences }, identity_claim, lifetime_days }`, left out while
-off. `ideSourceDefinition.validate` blocks the save while personal keys are on without
+off. The stored `sign_in` fields the panel does not show (`token_header`, `token_scheme`)
+ride on the node as `personal_keys_sign_in` and are saved unchanged. `ideSourceDefinition.validate` blocks the save while personal keys are on without
 published OAuth metadata, a strategy, an audience, a claim, or a lifetime from 1 to 90 days.
 
-The three API key views (the Secrets page's API Keys tab, `ApiKeysPage` and
-`ApiKeyDetailPage`) take a key's state and actions from `utils/apiKeyStatus.ts`:
-`apiKeyStateBadge` shows **Active**, **Expired** (active but past `expires_at`) or
-**Revoked**; `isPersonalApiKey` (issuer method `ide_sign_in`) adds a **Personal** badge
-(`api-key-personal-badge-<key_id>`, `apikey-personal-badge-<key_id>`) or the detail page's
-notice (`api-key-detail-personal-notice`); and `canRotateApiKey` hides Rotate
+The two API key views (the Secrets page's API Keys tab and `ApiKeyDetailPage`) take a
+key's state and actions from `utils/apiKeyStatus.ts`: `apiKeyStateBadge` shows **Active**,
+**Expired** (active but past `expires_at`) or **Revoked** (`api-key-status-<key_id>`,
+`api-key-detail-status`); `isPersonalApiKey` (issuer method `ide_sign_in`) adds a
+**Personal** badge (`api-key-personal-badge-<key_id>`) or the detail page's notice
+(`api-key-detail-personal-notice`); and `canRotateApiKey` hides Rotate
 (`api-key-rotate-<key_id>`, `api-key-detail-rotate`) on a personal key, which the backend
 refuses to rotate. The Secrets tab has an **Expires** column (`api-key-expires-<key_id>`)
-and the detail page an **Expires** row (`api-key-detail-expires`), "Never" when unset.
+and the detail page an **Expires** row (`api-key-detail-expires`), "Never" when unset. Its
+search matches the shown state and **Personal**.
 
 ### Caller Context
 
@@ -374,8 +402,118 @@ blocked only, never) and saves exactly the values the backend writes (`true`, `"
 `upstream_pricing` round-trips through the form unedited. The Models page (`/llm-providers`)
 and its sidebar entry need `llm_catalog.edit`.
 
+Model list updates install themselves on the appliance; the dashboard has no update, review
+or install control and never calls `POST /llm-providers/refresh`. An `llm_catalog_update`
+notification shows the backend's title and message and no action. When `metadata.link` is
+a dashboard path (`isDashboardPath`; the backend sends `/llm` when an install affects
+Surfaces using a deprecated model), its modal appends a plain **Go to LLM Surfaces** link
+(`notification-model-list-link`) to that path inline, right after the message text;
+otherwise there is no link. The Models page card
+header shows holders of `llm_catalog.edit` the installed model list and when it was last
+checked, as a relative time (`llm-catalog-version`), from `GET /llm-providers/refresh`. The
+`RefreshStatus` type and `catalogVersionText` live in
+`src/pages/LlmProvidersPage/updateReview.ts`.
+
+The provider page (`/llm-providers/:enumValue`, `EditLlmProviderPage`) is read-only, except
+for a provider a model list install added that no one has enabled yet (`added_by_refresh`
+and not `enabled`). It then shows a warning (`edit-llm-provider-approval`) with **Enable
+provider and models** (`edit-llm-provider-approve-button`). That button sends
+`PUT /llm-providers/{enum_value}` with the stored provider, `enabled: true` and every model
+switched on, then shows the saved provider. An error stays in the warning
+(`edit-llm-provider-approve-error`). The helpers `awaitsApproval` and `approvedProvider` are in
+`src/pages/EditLlmProviderPage/helpers.ts`.
+
+Every model picker goes through `src/utils/modelVisibility.ts`: `selectableModels` hides
+disabled and `retired` models except the current selection, `firstEnabledModelValue` and
+`isModelSelectable` never default to a retired model, and option text comes from
+`modelOptionLabel` ("Name (deprecated, retires on YYYY-MM-DD)", "Name (retired)"). A model
+counts as retired from its `retires_at` on, even while its status is still `deprecated`
+(`isModelRetired`), matching the backend.
+
+Retirement notices come from `GET /v1/pipes-model-lifecycle` through
+`src/utils/modelLifecycle.ts`:
+
+- The LLM Surfaces list shows a warning strip (`surfaces-model-removal-strip`,
+  `removalStripText` over `groupByRemovedModel`): one model names it and its removal date,
+  several give the count and the earliest date, with **Show models and Surfaces**
+  (`surfaces-model-removal-toggle`) listing each model, its date and Surfaces. Each affected
+  row shows **Needs attention · {date}** as plain text, not a button
+  (`pipes-model-lifecycle-badge-<id>`, tooltip from `lifecycleSummary`); clicking the row opens
+  the Surface editor, where the canvas popover points to the LLM. The model pill turns amber (`pipes-model-pill-warn-<id>`) when the Surface's main model is the
+  one being removed. The list suggests no replacement.
+- The LLM Surface editor (`hooks/useModelLifecycle.ts`) shows a dashed amber ring around
+  each affected canvas node, with the badge text as its tooltip (`modelLifecycleBadges` in
+  `PipePanelData`, drawn by `SurfaceCanvas` from `nodeBadges` as
+  `node-lifecycle-badge-<nodeId>`, for the active Variant only). It has no header badge and
+  no notice above the canvas, and never suggests or switches to a replacement model.
+- When the LLM node's model is being removed, the canvas shows a popover above it
+  (`node-attention-popover-pipe-upstream`, from `modelLifecycleAttention` /
+  `removalAttentionText`): "Model being removed", "This LLM uses **{model}**, which will be
+  removed on {date}. After that, this Surface stops working. Open the LLM to choose another
+  model.", a close button (`node-attention-popover-close-button`, hides it for that model
+  until the page reloads) and **Open LLM** (`node-attention-popover-open-button`), which
+  selects the node and opens its panel. The popover is hidden while the node is selected.
+- The LLM panel (`PipeUpstreamPanel`) shows `pipe-upstream-model-removal` from
+  `modelLifecycleModels` / `removalPanelText`: "{model} will be removed on {date}" and
+  "Choose another model in Model below, then save.", "**{model}** selected. Save the Surface
+  to apply it.", or "**{model}** is also being removed. Choose another model."; the Model
+  select (`pipe-upstream-model-select`) gets an amber border while a deprecated or retired
+  model is picked. After a save, `usePipeSave` hands the refetched lifecycle usage to
+  `useModelLifecycle.apply`, so the ring, popover and warning clear once the Surface no
+  longer uses the model.
+- After a successful save, `usePipeSave` shows a `warning` toast from
+  `saveLifecycleWarning` when the saved Surface still uses a deprecated or retired model.
+- A `model_lifecycle` notification (`isModelLifecycleNotification`) shows **Open
+  configuration** (`notification-model-lifecycle-link`) in its modal, linking to
+  `metadata.config_url` only when `lifecycleNoticeLink` finds a rooted dashboard path.
+- `?model_ref=<JSON Pointer>` opens the editor at that configuration once the builder is
+  seeded: `modelRefTarget` maps the pointer to a Variant index and a node id
+  (`pipe-upstream`, `pipe-router`, `pipe-judge`, `pipe-jury`, `pipe-juror-<i>`,
+  `pipe-decider`, `pipe-candidate-<i>`, `pipe-prompt-guard-request`, or `__surface__` for
+  the cache embedder). The page switches to that Variant first, then opens the node's
+  full-page editor. The dashboard
+has no rollback button.
+
 ## Monitoring pages
 
+- **Audit views**: the Audit Log page (`src/pages/AuditPage/`) and the Credential Delegation
+  Audit Log (`CredentialAuditTab.tsx`) show `UnreadableAuditRowsNotice`
+  (`components/shared/`, `audit-unreadable-rows` and `credential-audit-unreadable-rows`), a
+  `role="status"` warning with the page's `unreadable_rows`, only when the server reports
+  rows it could not read.
+- **Usage and budget figures** (`src/components/usage/`): `SeriesPoint.cost` is catalog
+  spend and `SeriesPoint.billed_cost` the part billed to the account; `sumWindow` returns
+  both (`WindowTotals.cost`, `WindowTotals.billed`). Member and Team budgets count billed
+  cost only, so a USD `CapUsageBar` captions its figure "billed" with the
+  `BILLED_SPEND_HINT` tooltip. Budget and token bars show the figures the budget is
+  enforced on: billed cost and tokens in a Member's current budget period (the calendar
+  month, or from its `budget_period_anchor` when set) and a Team's UTC calendar month. The
+  Team and Member Caps & Limits tabs read them from `/teams/{id}/usage` and
+  `/members/{id}/usage` (the Team tab falls back to billed telemetry without a report);
+  the Teams and Members lists read `/teams/usage` and `/members/usage` through
+  `useBudgetUsage` and sort their Budget and Tokens columns by them. When that read fails,
+  `useBudgetUsage` reports `failed`, the list shows `BudgetUsageUnavailableNotice`
+  (`role="status"`, `teams-budget-usage-unavailable` / `members-budget-usage-unavailable`),
+  and each `CapUsageBar` gets `used={null}`, which shows a dash against the cap instead of
+  a zero bar. The row types of these reports live in `components/usage/usageReports.ts`. A
+  Team's Usage tab reads each member row and member chart line from `teamMemberKey`
+  (`team:{teamId}:member:{memberId}`), that Member's usage within the Team, which holds
+  only usage recorded after the `double_counted_before` marker.
+  `useUsageHistory` reads `double_counted_before` (unix seconds) from `/telemetry/history`
+  once per page load, `null` on a fresh install or on error. While the selected window
+  starts before it, `UsageHistoryNotice` (`role="status"`) says usage before then may count
+  calls made through an IDE Surface twice, on the Dashboard
+  (`dashboard-usage-history-notice`), a Member's Usage tab (`member-usage-history-notice`)
+  and a Team's Usage tab (`team-usage-history-notice`), where it adds that per-member
+  figures start then. `UsageSummary` shows Spend (`usage-summary-spend`) with the billed amount beneath it (`usage-summary-billed`,
+  same tooltip) and a Billed column per row. Client totals summed over `pipe_stats` (the
+  Dashboard cache hit rate, the Tasks page totals) leave out IDE Surfaces through
+  `withoutIdeSurfaces` (`utils/ideSurfaceStats.ts`), since their stats repeat calls their
+  Catalogue members hold; per-Surface rows and charts keep them. `isIdeSurface` is the one
+  test for an IDE Surface, and `usePipeList` / `useIdeSurfaceIds` read `/pipes`; both are
+  `null` until loaded and on error, and `withoutIdeSurfaces` then returns `null`, so the
+  Dashboard hides its cache cards and the Tasks page shows a dash for its totals rather
+  than a figure that counts IDE Surface calls twice.
 - **Governance Records** (`src/pages/GovernanceRecordsPage/`, route `/governance`, sidebar
   under Monitoring, gated by `governance.view`): pick a recorded Surface by name, scan its
   signed records (cards show Surface name, description, id, and interaction time), inspect

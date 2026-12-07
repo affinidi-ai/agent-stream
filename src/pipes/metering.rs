@@ -70,7 +70,9 @@ pub enum Unmetered {
     /// model).
     Modality,
     /// A request above the model's long-context threshold (Gemini Pro's 200k
-    /// tokens), whose higher tier the catalog does not price.
+    /// tokens, or 200k on an Anthropic pass-through that opens the 1M-token
+    /// window with a `context-1m` beta), whose higher tier the catalog does
+    /// not price.
     LongContext,
     /// A Responses call that builds on context the provider stores
     /// (`previous_response_id`, `conversation`): billed as input, but not in

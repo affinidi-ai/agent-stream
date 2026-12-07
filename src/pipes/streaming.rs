@@ -500,8 +500,10 @@ impl StreamOutcome {
     /// key that bills (`source` not owned), at least `estimate` (see
     /// [`StreamEstimate`]) over the partial usage seen, so a platform-key
     /// stream that ends, or is cut off, without its final usage never bills
-    /// less than it could have run. A stream on an owned key bills nothing,
-    /// so it is never estimated.
+    /// less than it could have run. The input is the part outside the prompt
+    /// cache, which [`Self::cache`] prices and counts apart, so an estimate of
+    /// the whole prompt leaves out the cache tokens already reported. A stream
+    /// on an owned key bills nothing, so it is never estimated.
     pub fn billed_tokens(
         &self,
         source: crate::pipes::key_source::KeySource,
@@ -510,9 +512,12 @@ impl StreamOutcome {
         if self.usage_reported || source.owned() {
             return (self.input_tokens, self.output_tokens, false);
         }
+        let uncached_estimate = estimate
+            .input_tokens
+            .saturating_sub(self.cache.counted_input(0));
         (
             self.input_tokens
-                .max(estimate.input_tokens),
+                .max(uncached_estimate),
             self.output_tokens
                 .max(estimate.output_tokens(self.output_estimate, self.drain_cut)),
             true,
@@ -598,6 +603,9 @@ pub(crate) struct StreamMeter {
     running_usage: bool,
     /// The `[DONE]` sentinel went past.
     done: bool,
+    /// An `error` event went past: the upstream gave up after its 200, as an
+    /// Anthropic stream does with `overloaded_error`.
+    error_event: bool,
     output_text: TextCounts,
     /// The bytes of the line being received.
     pending: Vec<u8>,
@@ -695,6 +703,9 @@ impl StreamMeter {
         let kind = event
             .get("type")
             .and_then(Value::as_str);
+        if kind == Some("error") {
+            self.error_event = true;
+        }
         if let Some(usage) = event
             .get("usage")
             .filter(|usage| usage.is_object())
@@ -848,6 +859,12 @@ impl StreamMeter {
         self.final_usage
     }
 
+    /// Whether the upstream sent an `error` event, failing the stream it had
+    /// begun with a 200.
+    pub(crate) fn saw_error_event(&self) -> bool {
+        self.error_event
+    }
+
     /// Whether the usage counts as reported: a final usage event, or a running
     /// chat count on a stream that ended (`ended`: the upstream closed
     /// cleanly, or sent `[DONE]`).
@@ -872,12 +889,13 @@ impl StreamMeter {
 /// Accumulates the assistant completion text from the OpenAI-shaped SSE lines a
 /// stream forwards to the client, so a streamed interaction can be recorded with
 /// the same fidelity as a buffered one. Off (zero-cost) unless `enabled`. Handles
-/// partial lines split across network chunks via an internal line buffer, and
-/// skips role/finish/`[DONE]` chunks that carry no `content`.
+/// partial lines split across network chunks, a multi-byte character included,
+/// via an internal byte buffer, and skips role/finish/`[DONE]` chunks that carry
+/// no `content`.
 #[derive(Default)]
 struct CompletionAccumulator {
     enabled: bool,
-    pending: String,
+    pending: Vec<u8>,
     text: String,
     /// Whether the upstream's terminal frame went past — a `finish_reason` or
     /// the `[DONE]` sentinel.
@@ -895,21 +913,31 @@ impl CompletionAccumulator {
         Self { enabled, ..Default::default() }
     }
 
-    /// Feed a slice of outgoing SSE text (one or more `data:` lines, possibly
-    /// ending mid-line). Appends any `choices[0].delta.content` to the buffer.
+    /// Feed a slice of outgoing SSE bytes (one or more `data:` lines, possibly
+    /// ending mid-line or mid-character). Appends any
+    /// `choices[0].delta.content` to the buffer.
     fn feed(
         &mut self,
-        chunk: &str,
+        chunk: impl AsRef<[u8]>,
     ) {
         if !self.enabled {
             return;
         }
-        self.pending.push_str(chunk);
-        while let Some(idx) = self.pending.find('\n') {
-            let line = self.pending[..idx]
-                .trim_end_matches('\r')
-                .to_string();
-            self.pending.drain(..=idx);
+        self.pending
+            .extend_from_slice(chunk.as_ref());
+        while let Some(idx) = self
+            .pending
+            .iter()
+            .position(|byte| *byte == b'\n')
+        {
+            let raw: Vec<u8> = self
+                .pending
+                .drain(..=idx)
+                .collect();
+            let Ok(line) = std::str::from_utf8(&raw) else {
+                continue;
+            };
+            let line = line.trim_end_matches(['\n', '\r']);
             let Some(payload) = line.strip_prefix("data:") else {
                 continue;
             };
@@ -992,8 +1020,8 @@ async fn forward_sse(
     match rehydrator.as_mut() {
         Some(rh) => {
             let out = rh.feed(&raw);
-            if capture && let Ok(text) = std::str::from_utf8(&out) {
-                completion.feed(text);
+            if capture {
+                completion.feed(&out);
             }
             if out.is_empty() {
                 return false;
@@ -1003,8 +1031,8 @@ async fn forward_sse(
                 .is_err()
         }
         None => {
-            if capture && let Ok(text) = std::str::from_utf8(&raw) {
-                completion.feed(text);
+            if capture {
+                completion.feed(&raw);
             }
             tx.send(Ok(raw))
                 .await
@@ -1028,8 +1056,8 @@ async fn flush_sse(
     if tail.is_empty() {
         return 0;
     }
-    if capture && let Ok(text) = std::str::from_utf8(&tail) {
-        completion.feed(text);
+    if capture {
+        completion.feed(&tail);
     }
     let bytes = tail.len() as u64;
     let _ = tx
@@ -1564,7 +1592,7 @@ where
             input_tokens,
             output_tokens,
             response_bytes,
-            completed: !errored && !aborted,
+            completed: !errored && !aborted && !meter.saw_error_event(),
             answer_complete: completion.saw_finish(),
             flushed_response_bytes,
             flushed_input_tokens: 0,
@@ -2558,6 +2586,17 @@ mod tests {
     }
 
     #[test]
+    fn a_character_split_across_chunks_stays_in_the_completion() {
+        let sse = anthropic_sse_of(&anthropic_events("héllo ✓"));
+        let mut completion = CompletionAccumulator::new(true);
+        for byte in sse.as_bytes() {
+            completion.feed([*byte]);
+        }
+        assert!(completion.saw_finish());
+        assert_eq!(completion.finish().as_deref(), Some("héllo ✓"));
+    }
+
+    #[test]
     fn a_buffered_anthropic_message_is_metered_like_a_finished_stream() {
         let message = json!({
             "type": "message",
@@ -2658,6 +2697,22 @@ mod tests {
         .await;
         assert!(running.usage_reported);
         assert_eq!(running.output_tokens, 2);
+    }
+
+    #[tokio::test]
+    async fn a_pass_through_stream_that_sends_an_error_event_does_not_complete() {
+        let schema = crate::pipes::anthropic_passthrough::PASSTHROUGH_SCHEMA;
+        let mut events = anthropic_events("Hi");
+        events.truncate(3);
+        events.push(json!({ "type": "error", "error": { "type": "overloaded_error", "message": "Overloaded" } }));
+        let (failed, relayed) = run_stream(upstream_of(&sse_of(&events), 16, false), schema, None, false).await;
+        assert!(!failed.completed, "an error event after the 200 fails the stream");
+        assert!(!failed.answer_complete);
+        assert!(relayed.contains("overloaded_error"), "the error event reaches the caller unchanged: {relayed}");
+
+        let (whole, _) =
+            run_stream(upstream_of(&sse_of(&anthropic_events("Hi")), 16, false), schema, None, false).await;
+        assert!(whole.completed, "a stream without an error event completes");
     }
 
     #[tokio::test]
@@ -2762,11 +2817,12 @@ mod tests {
         };
         assert_eq!(silent.billed_tokens(KeySource::Platform, &reasoning), (100, 5_000, true));
 
-        // Partial usage over a smaller estimate: the larger of each.
+        // Partial usage over a smaller estimate: the larger of each, the
+        // estimate less the 1,400 cache tokens reported.
         let mut events = anthropic_events("Hi");
         events.truncate(3);
         let partial = proxied(&events, 64).await;
-        assert_eq!(partial.billed_tokens(KeySource::Platform, &plain), (100, 1, true));
+        assert_eq!(partial.billed_tokens(KeySource::Platform, &plain), (30, 1, true));
         let small = StreamEstimate {
             input_tokens: 10,
             reasoning: ReasoningEstimate::None,
@@ -2777,6 +2833,39 @@ mod tests {
         let reported =
             proxied(&[json!({ "choices": [], "usage": { "prompt_tokens": 7, "completion_tokens": 2 } })], 64).await;
         assert_eq!(reported.billed_tokens(KeySource::Platform, &plain), (7, 2, false));
+    }
+
+    #[tokio::test]
+    async fn an_estimated_stream_leaves_its_reported_cache_out_of_the_billed_input() {
+        use crate::pipes::key_source::KeySource;
+        let estimate = |input_tokens| StreamEstimate {
+            input_tokens,
+            ..Default::default()
+        };
+        let mut events = anthropic_events("Hi");
+        events.truncate(3);
+        let cut = proxied(&events, 64).await;
+        for (whole_prompt, uncached) in [(100, 30), (2_000, 600)] {
+            let (billed, _, estimated) = cut.billed_tokens(KeySource::Platform, &estimate(whole_prompt));
+            assert!(estimated);
+            assert_eq!(billed, uncached, "an estimate of {whole_prompt} less the 1,400 cache tokens reported");
+            assert_eq!(
+                cut.cache
+                    .counted_input(billed),
+                uncached + 1_400
+            );
+        }
+
+        let whole = proxied(&anthropic_events("Hi"), 64).await;
+        let (billed, _, estimated) = whole.billed_tokens(KeySource::Platform, &estimate(2_000));
+        assert!(!estimated);
+        assert_eq!(
+            whole
+                .cache
+                .counted_input(billed),
+            1_430,
+            "30 uncached, 1,000 written and 400 read"
+        );
     }
 
     #[test]

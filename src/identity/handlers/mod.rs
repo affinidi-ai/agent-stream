@@ -56,7 +56,9 @@ pub use health::{alive_check, health_check};
 pub use limits::list_limits;
 pub use logs::{download_logs, truncate_old_logs};
 pub use member_provisioning::{get_provisioning_config, preview_provisioning, update_provisioning_config};
-pub use members::{create_member, delete_member, get_member, get_member_usage, list_members, update_member};
+pub use members::{
+    create_member, delete_member, get_member, get_member_usage, list_member_usage, list_members, update_member,
+};
 pub use metrics::{prometheus_metrics, truncate_metrics};
 pub use metrics_config::{get_metrics_config, test_otlp_connection, update_metrics_config};
 pub use pipes::{
@@ -73,10 +75,13 @@ pub use policy_validation::validate_policy;
 pub use prompts::{create_prompt, delete_prompt, get_prompt, list_prompts, render_prompt, update_prompt};
 pub use settings::{get_settings, reset_settings, update_settings};
 pub use spend_report::spend_report;
-pub use teams::{add_member, create_team, delete_team, get_team, list_teams, remove_member, team_usage, update_team};
+pub use teams::{
+    add_member, create_team, delete_team, get_team, list_team_usage, list_teams, remove_member, team_usage, update_team,
+};
 pub use telemetry::cache_stats;
 pub use telemetry::detector_stats;
 pub use telemetry::detector_test;
+pub use telemetry::history as telemetry_history;
 pub use telemetry::ops_series;
 pub use telemetry::rejections as telemetry_rejections;
 pub use telemetry::series as telemetry_series;

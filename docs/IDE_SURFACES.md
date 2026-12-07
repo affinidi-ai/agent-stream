@@ -95,6 +95,8 @@ Every create and update runs `IdeCatalogConfig::validate` and
   that Surface is an **LLM** Surface;
 - a `variant_alias` names a real Variant of that Surface;
 - every `model_id()` is unique across the Catalogue;
+- with `project_attribution` on, every member's LLM Surface attributes usage to Teams
+  (`team_attribution` enabled; see [Project attribution](#project-attribution));
 - `client_auth`, when present, has a non-blank `provider`, and for `entra`
   without an OAuth Identifier reference also a `tenant_id`, a `client_id` and
   at least one scope;
@@ -130,11 +132,14 @@ Surface. The order, in `handle_chat_completions`:
 4. **IDE rate limit**, the IDE Surface's own aggregate `rate_limit`, held in an
    executor cached under the IDE Surface's id. Members' own limits still apply
    after dispatch.
-5. **Member lookup.** The request's `model` must equal the `model_id()` of an
+5. **Project**, with [project attribution](#project-attribution): the project the
+   `X-Agent-Stream-Project` header names is read and checked for form; the member's team
+   gate checks it against the caller's Teams in step 8.
+6. **Member lookup.** The request's `model` must equal the `model_id()` of an
    exposed member; the member's Surface must exist and be enabled.
-6. **Model Policy**, when the member has `opa_policy_id`, under the
+7. **Model Policy**, when the member has `opa_policy_id`, under the
    front-door identity. A policy that is set but not compiled fails closed.
-7. **Member LLM Surface pipeline.** The request is re-pointed at the member
+8. **Member LLM Surface pipeline.** The request is re-pointed at the member
    Surface (and its Variant) and continues from the Router and Variant stage
    on: the member's inbound policy, team gate, usage limits, guards, executor
    and recording. The member's source auth is skipped; the identity
@@ -145,18 +150,19 @@ flowchart TB
     A[IDE source auth] --> B[Appliance-wide IDE policy]
     B --> C[IDE Surface policy]
     C --> D[IDE rate limit]
-    D --> E["Member lookup by model id"]
+    D --> P["Project header,<br/>with project attribution"]
+    P --> E["Member lookup by model id"]
     E --> F[Model Policy]
     F --> G["Member LLM Surface pipeline,<br/>from the Router and Variant stage"]
 ```
 
-Before step 7 the `model` field is removed from the body, so the member's own
+Before step 8 the `model` field is removed from the body, so the member's own
 provider configuration supplies the upstream model. Circuit breaking, retry
 and failover belong to the member, not the IDE front door.
 
 `POST {route}/v1/vp-challenge` is the exception: it dispatches nothing. When an
 exposed, enabled member has VP evidence enabled, it issues the VP challenge
-that member redeems in step 7, after IDE source auth only. An IDE Surface takes
+that member redeems in step 8, after IDE source auth only. An IDE Surface takes
 no VP evidence of its own: saving one with VP evidence is refused. See
 [POLICY.md](POLICY.md#getting-a-vp-challenge).
 
@@ -188,21 +194,25 @@ See [POLICY.md](POLICY.md).
 | 403 | `model_policy_denied` | Model Policy denied |
 | 403 | `model_policy_evaluation_error` | Model Policy could not be evaluated |
 | 400 | `passthrough_not_supported` | An Anthropic pass-through request reached a member that cannot take one, or one that cannot be sent the caller's own credential; see [Anthropic pass-through](#anthropic-pass-through) |
-| 401 | `caller_credential_required` | The IDE Surface forwards the caller's own Anthropic credential and the request carried none |
+| 401 | `caller_credential_required` | The IDE Surface forwards the caller's own Anthropic credential and the request carried none of its own |
+| 404 | `ingress_format_not_accepted` | The IDE Surface does not accept the request's API format; one that forwards the caller's own Anthropic credential accepts Anthropic Messages requests and token counts only |
 | 400 | `project_required` | Project attribution requires a project and the request named none |
-| 400 | `project_invalid` | The `X-Agent-Stream-Project` header is not text, or longer than 256 characters |
-| 403 | `project_not_permitted` | The project is not one of the caller's Teams, names more than one of them, or is a Team the member Surface does not permit (from the member's team gate) |
+| 400 | `project_invalid` | The `X-Agent-Stream-Project` header is sent more than once, is not UTF-8 text, has a control character, or is longer than 256 characters |
+| 403 | `project_not_permitted` | From the member's team gate: the project is not one of the caller's Teams or names more than one of them, the caller is not a recognised Member or is in no Team, or the member's `allowed_teams` does not permit that Team |
 | 400 | `project_attribution_unavailable` | A request named a project but the member Surface attributes no usage to Teams |
 
 After dispatch, refusals are the member LLM Surface's own; see
-[ARCHITECTURE.md](../ARCHITECTURE.md#front-door-and-gates).
+[ARCHITECTURE.md](../ARCHITECTURE.md#front-door-and-gates). Its team gate and the
+standalone model scope check the caller's model allow-list against the model the member
+runs, as discovery does, so a model discovery hides for that reason is refused with
+`403 model_not_allowed`.
 
 ### Credentials on a dispatched request
 
 The IDE front door's credential authenticates the caller only:
 
-- A dispatched request never offers `Authorization` or
-  `X-Agent-Stream-Upstream-Authorization` to a member's provider as the
+- Apart from the caller's own credential below, a dispatched request never offers
+  `Authorization` or `X-Agent-Stream-Upstream-Authorization` to a member's provider as the
   caller's own provider key. The front door's source auth and tenant are
   captured before the request is re-pointed. See
   [PROVIDERS_AND_CREDENTIALS.md](PROVIDERS_AND_CREDENTIALS.md#where-the-callers-key-comes-from).
@@ -218,10 +228,24 @@ The IDE front door's credential authenticates the caller only:
 
 Every dispatched execution is recorded on the member Surface and mirrored onto
 the IDE Surface (`mirror_front_door_execution`): usage telemetry, operational
-metrics, cost, the activity log and a `[PIPE:{ide}]` log line. Failures and
-guard rejections are mirrored too. So the IDE Surface's own Monitoring and Logs
-show its traffic, and the cost recorded on it equals the member's cost for the
-same execution.
+metrics, cost, the activity log and a `[PIPE:{ide}]` log line. The log line names
+the member and gives the call's input tokens, with the prompt-cache writes (and
+their 1-hour part, on a stream) and reads they include, and its output tokens
+beside its cost, so the cost can be checked against the provider's prices.
+Failures, guard rejections with the spend they incurred, and response-cache hits
+are mirrored too. So the IDE Surface's own Monitoring and Logs show its traffic,
+and the cost recorded on it equals the member's cost for the same execution.
+
+The mirror feeds only the IDE Surface's own series (`surface:{ide}`, its stages,
+`ops:surface:{ide}` and `rejection:surface:{ide}:*`), and its connection record is
+tagged `front_door`. The member's record is the one that counts the call in the
+appliance-wide series (`surfaces:all`, `ops:all`, `rejection:all:*`), the Dashboard's
+appliance-wide totals and charts, the Prometheus, OpenTelemetry and CloudWatch
+exports, and the caller's Member and Team series, so each dispatched call is counted
+there once. The spend report lists the IDE Surface's row but leaves it out of its
+totals. Usage recorded by Agent Stream 1.0.2 and earlier can still count such a call
+twice; the dashboard and the spend report mark it
+([USAGE_LIMITS_AND_ATTRIBUTION.md](USAGE_LIMITS_AND_ATTRIBUTION.md#usage-recorded-by-agent-stream-102-and-earlier)).
 
 ## Anthropic pass-through
 
@@ -241,45 +265,73 @@ is sent to its member as the caller wrote it
 
 | Path on the IDE Surface | What happens |
 | --- | --- |
-| `{route}/v1/messages` | The body goes upstream unchanged, apart from `model`, which becomes the member's model. `anthropic-version` and `anthropic-beta` are sent as the caller sent them, in place of the provider's own. The answer, streamed or not, comes back unchanged, metered from Anthropic's own `usage`. |
-| `{route}/v1/messages/count_tokens` | Sent to the upstream's `count_tokens` endpoint and answered unchanged. A count costs nothing, so it is not metered or recorded. |
+| `{route}/v1/messages` | The body goes upstream unchanged, apart from `model`, which becomes the member's model, a body `api_key`, which is removed, and, on a platform key while a budget is in scope, a `service_tier` or `speed` that only raises the cost (see [PROVIDERS_AND_CREDENTIALS.md](PROVIDERS_AND_CREDENTIALS.md)). `anthropic-version` and `anthropic-beta` are sent as the caller sent them, in place of the provider's own, unless the IDE Surface's source auth reads its credential from one: that header is never sent upstream. The answer, streamed or not, comes back unchanged, metered from Anthropic's own `usage`. |
+| `{route}/v1/messages/count_tokens` | Sent to the upstream's `count_tokens` endpoint and answered unchanged. A count costs nothing: whether it succeeds or fails, it is not metered or recorded, takes no rate-limit slot, needs no catalog price and leaves the circuit breaker as it was. An open breaker, a spent budget or a body the platform key cannot meter still refuses it, as they would the message it counts. |
 
-A query string such as `?beta=true` is ignored. OpenAI Chat and Responses requests on the
-same IDE Surface are converted as before.
+A query string such as `?beta=true` is ignored. Both paths are Anthropic Messages requests,
+so the IDE Surface's accepted client API formats must include Anthropic Messages. OpenAI
+Chat and Responses requests on the same IDE Surface are converted as before.
 
 The member's upstream must take the Anthropic Messages format: an `anthropic` provider, or
 an OpenAI-compatible provider with `api_schema: "anthropic"`, whose base URL gets the
-caller's path.
+caller's path. Pass-through applies to the whole Catalogue, so every member must be able to
+take it (see [What runs](#what-runs)): a Catalogue that also lists GPT or Gemini members
+cannot turn it on. Publish those through a second IDE Surface without pass-through.
 
 ### What runs
 
 Every gate up to the content stages runs as for any dispatched request: the IDE front door,
 then the member's Router and Variant stage, inbound policy, team gate, model allow-list and
-Surface usage limits. Before the call the executor checks the circuit breaker, the rate
-limit, the platform-key budget and metering, and the shared-credential rules. The answer
-is recorded like a streamed call on the member and mirrored onto the IDE Surface: usage,
-cost, Governance Records (with the text of the answer), `pipe.executed`, usage alerts and
-drift.
+Surface usage limits, then the checks of document ingestion (its allow-list and size cap),
+the audio gate and the image gate, which refuse but change nothing. The Router reads the
+body as the caller wrote it, since that is what the upstream receives; the other gates read
+its converted form, which carries the same images and documents. An image a tool returned
+is gated like the caller's own: a member that does not accept image input refuses it rather
+than dropping it, since the body goes upstream unchanged.
+
+Before the call the executor checks the circuit breaker, the rate limit, the platform-key
+budget and metering, and the shared-credential rules. On a platform key while a budget is
+in scope, a server tool is refused with 403 `tool_not_metered`, as on any request, and a
+request that opens the 1M-token context window with a `context-1m` beta and is estimated
+above 200,000 input tokens is refused with 403 `context_not_metered`: both bill above the
+catalog price. A streamed call is bounded only while it connects; a buffered call and a
+token count end at the member's `request_timeout_seconds`, like any buffered call, and one
+that runs out is a 504. The answer is recorded like a streamed call on the member and
+mirrored onto the IDE Surface: usage, cost, Governance Records (with the text of the
+answer), `pipe.executed`, usage alerts and drift, whose replay session keeps the system
+prompt.
 
 The stages that read or rewrite the conversation do not run: prompt references, document
-ingestion, the audio and image gates, the context-window guard, the IDE Surface's
-`max_reasoning_tokens`, failover, load balancing and retries. A member that configures
-Prompt Guard rules, a Judge, a Jury, a Decider, an Expert Witness, the response cache or
-server tools, or forwards the caller's token (`forward_caller_token`), cannot take
-pass-through. Saving the IDE Surface refuses such a member (base or the Variant it names).
-A request that still reaches one, after a later edit or through a Variant or routing rule,
-is refused with 400 `passthrough_not_supported`.
+extraction, the context-window guard, failover, load balancing and retries. A member cannot
+take pass-through when it configures Prompt Guard rules, a Judge, a Jury, a Decider, an
+Expert Witness, the response cache or server tools, when its override policy would set a
+request parameter (a `temperature`, `max_tokens`, `top_p`, `frequency_penalty` or
+`presence_penalty` its provider sets, or a reasoning effort, under
+`gateway_wins` or `inject_if_missing`), or when it forwards the caller's token
+(`forward_caller_token`). Saving the IDE Surface refuses such a member (base or the Variant
+it names). A request that still reaches one, after a later edit or through a Variant or
+routing rule, is refused with 400 `passthrough_not_supported` once every gate above has
+run, as is any pass-through request to an IDE Surface that sets `max_reasoning_tokens`,
+which cannot bound a body that goes upstream unchanged. The reason is logged, not told to
+the caller. On `/v1/messages` the refusal is an Anthropic `invalid_request_error`, whose
+envelope has no code; its message says the model cannot be served as an Anthropic
+pass-through.
 
 ### Answers and errors
 
 A refusal from the upstream comes back with its status, body and `retry-after`,
-unconverted, and is recorded as a failed request. A refusal of the credentials sent (see
+unconverted, and is recorded as a failed request, as is a stream that sends an Anthropic
+`error` event (such as `overloaded_error`) after its 200. An answer comes back with its
+body and content type only: the upstream's other headers, such as `request-id`, are not
+relayed, and `anthropic-ratelimit-*` would describe the member's stored key. An answer
+whose body cannot be read is a 502 `api_error`. A refusal of the credentials sent (see
 [PROVIDERS_AND_CREDENTIALS.md](PROVIDERS_AND_CREDENTIALS.md#a-refused-caller-key-is-final))
 gets a generic Anthropic error in place of the provider's body, which can echo part of a
-key. The circuit breaker counts a server error or a 429 as a failure; any other refusal is
-the request's own and leaves it as it was. On `/v1/messages`, errors Agent Stream raises
-itself, such as a policy denial or a spent quota, use the Anthropic error envelope, as for
-any Anthropic Messages request.
+key. The circuit breaker counts a failed send, a timeout, a server error or a 429 as a failure,
+except a 429 to a call sent the caller's own credential, which is that caller's limit; any
+other refusal is the request's own and leaves it as it was. On both paths, errors
+Agent Stream raises itself, such as a policy denial or a spent quota, use the Anthropic
+error envelope, as for any Anthropic Messages request.
 
 ### The caller's own credential
 
@@ -292,29 +344,62 @@ its place, so the provider meters and bills each caller on their own key or sign
 ```
 
 - The caller's `x-api-key` is sent when it sent one, else its `Authorization`, unchanged
-  (`caller_credential` in
+  and whatever the member's `override_policy.api_key` (`caller_credential` in
   [`src/pipes/anthropic_passthrough.rs`](../src/pipes/anthropic_passthrough.rs)). The
   member's stored key and every other provider credential header are dropped, and
   `anthropic-beta` is forwarded as for any pass-through request, which a sign-in token
   needs.
-- The IDE Surface must authenticate its callers on another header, such as mTLS or an API
-  key in its own header: `x-api-key` and `Authorization` carry the caller's Anthropic
-  credential. Saving refuses forwarding without pass-through, without source auth, or with
-  source auth that reads either header.
-- Only the member's own upstream is sent the credential. A request a Variant or routing
-  rule sends to another upstream is refused with 400 `passthrough_not_supported`, rather
-  than sent the stored key; so is one whose front door, after an edit on disk, reads either
-  header.
-- A request that carries neither header is refused with 401 `caller_credential_required`
-  before any provider is called.
+- The IDE Surface's source auth must read neither `x-api-key` nor `Authorization`: use
+  mTLS, an API key in its own header, or a JWT read from its own `token_header`. JWT
+  sign-in on `Authorization`, and so the bootstrap sign-in and the VS Code extension, cannot
+  be used. Saving refuses forwarding without pass-through, without source auth, with source
+  auth that reads either header, or with `client_auth` set, since a client that follows the
+  bootstrap sends its sign-in token in `Authorization`. To record each developer against their own Member,
+  give each a front-door credential of their own: a managed API key per developer
+  (`api_key_provider`), whose key id is an `api_key` identifier on their Member, or a
+  certificate bound by `email_san`. Every key of an `api_key` secret authenticates as that
+  secret's id, so it cannot tell developers apart.
+- The IDE Surface accepts Anthropic Messages requests and token counts only. A request in
+  another API format would be sent the member's stored key, so it is refused with 404
+  `ingress_format_not_accepted`.
+- Only the member's own upstream is sent the credential. Saving refuses a member that
+  stores no key (no API key, no `upstream_headers`) unless it calls Anthropic's own API
+  (provider type `anthropic`): such an upstream may not check the credential, so any value
+  would make its calls the caller's, billing nothing whatever their price. A request that
+  reaches such a member after a later edit, that a Variant, routing rule or canary split
+  sends to another upstream, or whose front door, after an edit on disk, reads either
+  header or publishes a bootstrap, is refused with 400 `passthrough_not_supported` rather
+  than sent the stored key. Saving does not check a Variant's upstream: a Catalogue member
+  that names a Variant on another upstream refuses every request, and an LLM Surface that
+  splits traffic to another upstream refuses that share. The reason is logged, not told to
+  the caller.
+- A request that carries neither header, or carries a front-door credential in it (with or
+  without its scheme, any key of an API-key front door's secret, any active managed key
+  issued for an API Key Provider front door's `agent_id`, or any unexpired JWT a JWT front
+  door's strategy and audiences accept), is refused with 401
+  `caller_credential_required` before any provider is called. On `/v1/messages` it is an
+  Anthropic `authentication_error`, whose envelope has no code; its message asks for the
+  credential in `x-api-key` or `Authorization`. A token count is refused the same way.
 - The call is labelled `client`
   ([key sources](PROVIDERS_AND_CREDENTIALS.md#key-sources)): its billed cost is zero, its
   catalog cost is still recorded against the Member and Teams, and Member and Team budgets
-  do not refuse it; token caps still apply. An operator secret in the member's
-  `upstream_headers` makes the call `platform` again.
+  do not refuse it; token caps and Surface usage limits, which count catalog cost, still
+  apply. The platform-key rules above do not apply either: `service_tier` and `speed` are
+  kept, and server tools and the 1M-token window are not refused, so the recorded catalog
+  cost leaves out what they add. An operator secret in the member's `upstream_headers`
+  makes the call `platform` again.
 - An upstream refusal of the credential gets the generic Anthropic error described above,
   never the provider's body, and is never failed over or counted against the circuit
-  breaker. The credential is never logged.
+  breaker; nor is a 429. The credential is never logged.
+- A member may call an Anthropic-compatible host of the operator's choosing, such as a
+  proxy, and that host receives every caller's credential. Saving an IDE Surface that
+  forwards to such a member (any provider type but `anthropic`) logs a warning naming the
+  host, and the dashboard warns while forwarding is on. Saving cannot tell whether that
+  host checks each caller's credential: one that serves on a key of its own whatever the
+  caller sends serves those callers outside Member and Team budgets. Anyone who can edit a
+  member LLM Surface can point it at a host of their own and receive the callers'
+  credentials, so give edit rights on the members of such an IDE Surface only to people
+  you would trust with them.
 
 ### Clients
 
@@ -326,12 +411,20 @@ the IDE Surface's own source auth (see [SOURCE_AUTH.md](SOURCE_AUTH.md)); an `x-
 header is read as `Authorization` on `/v1/messages` and `/v1/messages/count_tokens` (see
 [CLIENT_API_DIALECTS.md](CLIENT_API_DIALECTS.md#authentication-header-mapping)).
 
+With `forward_caller_credential`, the client keeps its own Anthropic credential and presents
+the IDE Surface's credential separately. For Claude Code, set `ANTHROPIC_BASE_URL` to the
+Access Point, then either sign in with a Claude subscription or set `ANTHROPIC_API_KEY`, and
+send the IDE Surface's key in the header its source auth reads, for example
+`ANTHROPIC_CUSTOM_HEADERS="X-Agent-Stream-Key: <key>"`, or use a client certificate for
+mTLS.
+
 ## Project attribution
 
 A caller's request counts against every Team the caller belongs to, so a Member on two
 projects charges both. With `project_attribution` on, a request names the project it is
 for in the `X-Agent-Stream-Project` header, and its usage, token caps and budgets count that
-one Team only ([`src/teams/project.rs`](../src/teams/project.rs)):
+one Team only ([`src/teams/project.rs`](../src/teams/project.rs)). A project is a Team:
+there is no separate project record.
 
 ```json
 "config": {
@@ -340,45 +433,99 @@ one Team only ([`src/teams/project.rs`](../src/teams/project.rs)):
 }
 ```
 
+To set it up:
+
+1. Create a Team for each project and add the developers who work on it as its Members
+   (see [USAGE_LIMITS_AND_ATTRIBUTION.md](USAGE_LIMITS_AND_ATTRIBUTION.md#teams)).
+2. On every Catalogue member LLM Surface, turn on **Surface use contributes to team
+   quotas** (`team_attribution`), with a caller identity source that reads the identity
+   callers sign in to the IDE Surface with, such as the `email` claim of its JWT, so the
+   member's team gate finds the same Member.
+3. On the IDE Surface, turn on **Project attribution**, and **Require every request to
+   name a project** if every request must name one.
+4. In each repository, have the client send the header with that project's Team id. An id
+   does not change when the Team is renamed.
+
+How a request is handled:
+
 - The header names one of the caller's own enabled Teams: by its id, else by a name that
-  matches exactly one of them, ignoring case. A project that is not one of them, or names
-  more than one, is refused with 403 `project_not_permitted`. The refusal never says
-  whether a Team the caller is not in exists.
+  matches exactly one of them, ignoring case. It is read as UTF-8 text, trimmed, and may be
+  at most 256 characters with no control characters, sent once; otherwise the request is
+  refused with 400 `project_invalid`. An empty header names no project.
+- A project that is not one of the caller's Teams or names more than one of them, a caller
+  the member does not recognise as a Member or who is in no Team, and a Team the member's
+  `allowed_teams` does not permit are all refused with 403 `project_not_permitted`. The
+  refusal never says whether a Team the caller is not in exists.
 - The member LLM Surface's team gate does the narrowing, so the member must attribute
-  usage to Teams (`team_attribution`). Saving the IDE Surface refuses a member, base or the
-  Variant it names, that does not. A request that names a project and still reaches such a
-  member is refused with 400 `project_attribution_unavailable`, rather than recorded
-  without its project.
-- The named Team must also pass the member's `allowed_teams`. The Member's own budget,
-  token cap and rate limits still apply; Team caps and budgets are checked against the
-  named Team alone.
+  usage to Teams (`team_attribution`). Saving the IDE Surface refuses a member that does
+  not. A request that names a project and still reaches such a member, for example after
+  its team attribution was turned off, is refused with 400
+  `project_attribution_unavailable` and recorded as a refusal, rather than served without
+  its project.
 - With `required`, a request that names no project is refused with 400
   `project_required`. Without it, such a request counts against every Team of the caller's,
   as on any Surface.
 - The header is read after the IDE front door has authenticated and admitted the caller,
   and is never sent upstream. It works for every client dialect, with or without Anthropic
-  pass-through.
+  pass-through. On `/v1/messages` the refusal comes in the Anthropic error envelope, which
+  has no code; its message names the problem.
+
+> **Other Teams do not cap a request that names a project.** Such a request is charged to
+> the named Team and checked against that Team's budget and caps only, so a developer in
+> several Teams can name whichever one still has budget left. The Member's own budget,
+> token cap and rate limits still apply to every request: set them to bound what each
+> developer spends in total.
 
 Usage then reads per project from the Team views: `GET /v1/teams/{id}/usage`, and the
 spend report with `scope=team` (see
-[USAGE_LIMITS_AND_ATTRIBUTION.md](USAGE_LIMITS_AND_ATTRIBUTION.md#spend-report)).
+[USAGE_LIMITS_AND_ATTRIBUTION.md](USAGE_LIMITS_AND_ATTRIBUTION.md#spend-report)). The
+Team totals are per project; the per-Member rows within a Team's usage show each Member's
+usage across all their Teams, not within that project alone.
 
 A client that sends custom headers can name the project per repository. For Claude Code,
-set it in the repository's `.claude/settings.json`:
+set it in the repository's `.claude/settings.json`, here for the Team with id `payments`:
 
 ```json
 { "env": { "ANTHROPIC_CUSTOM_HEADERS": "X-Agent-Stream-Project: payments" } }
 ```
 
+Claude Code reads a single `ANTHROPIC_CUSTOM_HEADERS` value, one header per line. When the
+IDE Surface's key also goes in a custom header, put both headers in that one value, and
+keep it in `.claude/settings.local.json` so the key is not committed:
+
+```json
+{
+  "env": {
+    "ANTHROPIC_CUSTOM_HEADERS": "X-Agent-Stream-Key: <key>\nX-Agent-Stream-Project: payments"
+  }
+}
+```
+
+Limits of project attribution:
+
+- The [VS Code extension](#vs-code-extension) sends no project header, so its requests
+  count against every Team of the caller's, and are refused with `required` on.
+- Model discovery (`GET /v1/models`) ignores the header: it lists the models the caller's
+  Teams may use, not those the named project may use.
+- When the member's team attribution reads the caller from a request header or body
+  field, whoever sets that value chooses the Member, and with it the Teams a project can
+  name. Use those identity sources only behind a proxy that sets them (see
+  [USAGE_LIMITS_AND_ATTRIBUTION.md](USAGE_LIMITS_AND_ATTRIBUTION.md#team-attribution-on-a-surface)).
+- The IDE Surface's own policies run before the header is checked, so they see it in
+  `input.http.headers` as the caller sent it.
+
 ## Personal keys
 
-With `personal_keys` on, a developer signs in once and the IDE Surface issues them a
-managed API key of their own ([`src/pipes/personal_keys.rs`](../src/pipes/personal_keys.rs)).
-The key authenticates as the identity their sign-in token named, so their Member, Teams and
-project attribution apply without an operator handing keys out. Together with
-[the caller's own credential](#the-callers-own-credential), a developer keeps their own
-Anthropic sign-in: Claude Code sends it in `Authorization`, which is sent upstream, and the
-personal key in its own header, which identifies them to Agent Stream.
+With `personal_keys` on, a developer signs in and the IDE Surface issues them a managed API
+key of their own ([`src/pipes/personal_keys.rs`](../src/pipes/personal_keys.rs)). The key
+authenticates as the identity their sign-in token named, so their Member, Teams and project
+attribution apply without an operator handing keys out. They sign in again for a new key
+before it expires.
+
+Personal keys cannot be combined with
+[forwarding the caller's own credential](#the-callers-own-credential): personal keys need
+`client_auth`, and forwarding refuses an IDE Surface that publishes a sign-in bootstrap, since
+a client that follows it sends its sign-in token in `Authorization`.
 
 ```json
 {
@@ -396,7 +543,7 @@ personal key in its own header, which identifies them to Agent Stream.
       "personal_keys": {
         "enabled": true,
         "sign_in": { "jwt_verification_strategy_id": "entra", "audiences": ["api://agent-stream"] },
-        "identity_claim": "email",
+        "identity_claim": "oid",
         "lifetime_days": 30
       }
     }
@@ -407,12 +554,15 @@ personal key in its own header, which identifies them to Agent Stream.
 | Field | Default | Notes |
 | --- | --- | --- |
 | `sign_in` | required | The check the sign-in token must pass: a JWT verification strategy and the accepted audiences, as for `jwt_bearer` source auth ([SOURCE_AUTH.md](SOURCE_AUTH.md)). |
-| `identity_claim` | `email` | The token claim that names the developer. Entra access tokens carry `email` only as an optional claim; `preferred_username` or `oid` work when Members are identified by them. |
+| `identity_claim` | `email` | The token claim that names the developer and that their Member is identified by. Pick one the identity provider verifies and the user cannot change, such as Entra's `oid`; Entra ID tokens carry `email` only as an optional claim and never mark it verified. With `email`, the token must also carry `email_verified` as `true`; a token that leaves it out, or sets it to anything else, is refused. A value shaped like a managed API key id (`askey_…`, `atgk_…`) is refused. |
 | `lifetime_days` | `30` | Days a key stays valid, 1 to 90. |
 
 Saving refuses personal keys without `client_auth`, which tells clients how to sign in, and
 unless the IDE Surface's source auth is `api_key_provider`, reading its key from a header,
-with `agent_id` set to the IDE Surface's own id, so a personal key opens no other Surface.
+with `agent_id` set to the IDE Surface's own id, so personal keys are kept apart from other
+Surfaces' keys. Another Surface whose `api_key_provider` names the IDE Surface's id as its
+`agent_id` shares those keys and accepts personal keys too, so do not point one at an IDE
+Surface that issues them.
 
 ### Issuing a key
 
@@ -423,8 +573,8 @@ Authorization: Bearer {sign-in token}
 
 ```json
 {
-  "key": "atgs_…",
-  "key_id": "atgk_…",
+  "key": "assec_…",
+  "key_id": "askey_…",
   "header": "X-Agent-Stream-Key",
   "identity": "dana@example.com",
   "expires_at": "2027-01-01T00:00:00Z",
@@ -441,35 +591,48 @@ Authorization: Bearer {sign-in token}
   refuses it with 400 and the dashboard offers no Rotate for it. The developer gets a new key
   by signing in again.
 - `header` names the header to send it in. `projects` lists the developer's Teams by name
-  when [project attribution](#project-attribution) is on.
-- Each new key removes the developer's older keys except the newest that is still valid, so
-  at most two are valid at once and a session still using the previous key keeps working
-  while a client renews.
+  when [project attribution](#project-attribution) is on; a request that names its project by
+  a Team name stops matching when the Team is renamed.
+- Each new key removes the developer's earlier keys except the newest that is still valid,
+  and every personal key on the Surface that has expired. So at most two of theirs are valid
+  at once, and the previous key keeps working while the developer switches to the new one.
+  Revoked keys stay listed until an operator deletes them.
 - The path takes no other credential: it does not run the IDE Surface's source auth, policies
   or rate limit. Who may sign in is decided by the identity provider and the JWT
   verification strategy.
 - Refusals: 404 `not_found` (the Surface issues no personal keys), 401 `sign_in_failed` (no
   sign-in token, or one that does not verify), 403 `sign_in_refused` (the token names no one
-  in `identity_claim`, or the developer's Member is disabled), 503
-  `personal_keys_unavailable`.
+  in `identity_claim`, names them by an email it does not mark as verified, or the
+  developer's Member is disabled), 503 `personal_keys_unavailable` (the Surface cannot take
+  keys, its personal key settings are not valid, the sign-in cannot be checked because its
+  JWT verification strategy is missing or its key set cannot be fetched, the API key store or
+  the Member store is unavailable, or the appliance's API key limit is reached; the reason is
+  logged).
 - Each key issued, and each refused sign-in, is logged to the `security_audit` target
-  (`personal_key_issued`, `personal_key_refused`); the key itself is never logged.
+  (`personal_key_issued`, with how many of the developer's own keys it superseded, and
+  `personal_key_refused`); the key itself is never logged. A sign-in that cannot be checked
+  is logged as an error, not as a refusal.
 
 ### Identity on requests
 
 A personal key authenticates as the identity it was issued to rather than its key id
-([SOURCE_AUTH.md](SOURCE_AUTH.md#api-key)). A member LLM Surface whose
-`team_attribution` reads `{ "type": "api_key" }` therefore resolves the Member whose
-identifier is that value, for example their email. A key an operator creates keeps
-authenticating as its key id.
+([SOURCE_AUTH.md](SOURCE_AUTH.md#api-key)). A Catalogue member whose `team_attribution`
+lists `{ "type": "api_key" }` among its `caller_identity_sources` therefore resolves the
+Member whose identifier is that value, for example their email. A key an operator creates
+authenticates as its key id.
 
 To stop a developer:
 
-- Disable their Member. No new key is issued to them, and member LLM Surfaces that
-  attribute usage to Teams refuse their requests at once with 403.
-- Revoke or delete their keys with the IDE Surface's API keys. While their sign-in still
-  works they can sign in for another key, so disable the Member or their account at the
-  identity provider as well.
+- Disable, do not delete, their Member. No new key is issued to them, and Catalogue members
+  that attribute usage to Teams refuse their requests at once with 403. A developer with no
+  Member, or a deleted one, is still issued a key.
+- Revoke their keys with the IDE Surface's API keys: Catalogue members that do not attribute
+  usage to Teams serve a valid key until it expires. While their sign-in still works they can
+  sign in for another key, so disable the Member or their account at the identity provider
+  as well.
+
+Turning personal keys off stops new keys; the keys already issued stay valid until they
+expire or are revoked.
 
 ### Connecting Claude Code
 
@@ -663,6 +826,12 @@ A client such as the [VS Code extension](#vs-code-extension):
 
 A client that ignores `upstreams` still works for every model without a slot.
 
+When the bootstrap carries `personal_key_path`, the IDE Surface authenticates callers with
+[personal keys](#personal-keys) instead. A client then sends the sign-in token only to
+`POST {endpoint}{personal_key_path}`, sends the returned `key` in the returned `header` on
+discovery and dispatch, and signs in again for a new key before `expires_at`; an expired key
+is refused with 401 `source_authentication_failed`.
+
 ## OAuth Identifiers
 
 An OAuth Identifier ([`src/oauth_identifiers/models.rs`](../src/oauth_identifiers/models.rs))
@@ -745,11 +914,14 @@ refreshed by VS Code's Microsoft account provider.
   with Entra only.
 - **Fixed paths.** `models_path` and `chat_path` are always `/v1/models` and
   `/v1/chat/completions`.
+- **The VS Code extension's chat does not use personal keys.** It sends its sign-in token on
+  discovery and dispatch, so it cannot use an IDE Surface with personal keys on.
 - **Model Policies apply at dispatch only.** Discovery may list a model a Model
   Policy then refuses.
 - **Anthropic pass-through runs no content stage.** Members that need Prompt Guard, a
-  Judge, a Jury, a Decider, an Expert Witness, the response cache or server tools cannot
-  serve pass-through traffic, and pass-through traffic is never failed over or retried.
+  Judge, a Jury, a Decider, an Expert Witness, the response cache, server tools or a
+  parameter override cannot serve pass-through traffic, so pass-through needs a Catalogue
+  of Anthropic members only, and pass-through traffic is never failed over or retried.
 
 ## Related
 

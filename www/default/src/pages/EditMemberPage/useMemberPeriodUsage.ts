@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { apiClient } from '../../api';
-import type { MemberPeriodUsage } from './memberHelpers';
+import type { MemberPeriodUsage } from '../../components/usage/usageReports';
 
 /** Fetch a saved member's usage for its current budget period. `null` until
  * loaded, for an unsaved member, or on error. */

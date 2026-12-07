@@ -1,3 +1,4 @@
+use super::event_stamp::stamped;
 use super::filesystem::FileSystemNotificationStore;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -24,7 +25,6 @@ pub async fn trigger_channel_created(
     runtime_values.insert("NEW_STATE".to_string(), serde_json::to_string(&channel).unwrap_or_default());
     runtime_values.insert("OLD_STATE".to_string(), String::new());
     runtime_values.insert("EVENT_TYPE".to_string(), "channel.created".to_string());
-    runtime_values.insert("TIMESTAMP".to_string(), chrono::Utc::now().to_rfc3339());
 
     // Add channel-specific variables
     runtime_values.insert("CHANNEL_ID".to_string(), channel.id.clone());
@@ -53,7 +53,6 @@ pub async fn trigger_channel_updated(
     runtime_values.insert("OLD_STATE".to_string(), serde_json::to_string(&old_channel).unwrap_or_default());
     runtime_values.insert("NEW_STATE".to_string(), serde_json::to_string(&new_channel).unwrap_or_default());
     runtime_values.insert("EVENT_TYPE".to_string(), "channel.updated".to_string());
-    runtime_values.insert("TIMESTAMP".to_string(), chrono::Utc::now().to_rfc3339());
 
     // Add channel-specific variables (using new channel state)
     runtime_values.insert("CHANNEL_ID".to_string(), new_channel.id.clone());
@@ -81,7 +80,6 @@ pub async fn trigger_channel_deleted(
     runtime_values.insert("OLD_STATE".to_string(), serde_json::to_string(&channel).unwrap_or_default());
     runtime_values.insert("NEW_STATE".to_string(), String::new());
     runtime_values.insert("EVENT_TYPE".to_string(), "channel.deleted".to_string());
-    runtime_values.insert("TIMESTAMP".to_string(), chrono::Utc::now().to_rfc3339());
 
     // Add channel-specific variables
     runtime_values.insert("CHANNEL_ID".to_string(), channel.id.clone());
@@ -109,7 +107,6 @@ pub async fn trigger_channel_accessed(
     runtime_values.insert("NEW_STATE".to_string(), serde_json::to_string(&channel).unwrap_or_default());
     runtime_values.insert("OLD_STATE".to_string(), String::new());
     runtime_values.insert("EVENT_TYPE".to_string(), "channel.accessed".to_string());
-    runtime_values.insert("TIMESTAMP".to_string(), chrono::Utc::now().to_rfc3339());
 
     // Add channel-specific variables
     runtime_values.insert("CHANNEL_ID".to_string(), channel.id.clone());
@@ -144,7 +141,6 @@ pub async fn trigger_channel_error(
     runtime_values.insert("OLD_STATE".to_string(), serde_json::to_string(&channel).unwrap_or_default());
     runtime_values.insert("NEW_STATE".to_string(), serde_json::to_string(&state_map).unwrap_or_default());
     runtime_values.insert("EVENT_TYPE".to_string(), "channel.error".to_string());
-    runtime_values.insert("TIMESTAMP".to_string(), chrono::Utc::now().to_rfc3339());
 
     // Add channel-specific variables
     runtime_values.insert("CHANNEL_ID".to_string(), channel.id.clone());
@@ -162,13 +158,17 @@ pub async fn trigger_channel_error(
     trigger_channel_integrations(integration_store, &runtime_values, "channel.error").await;
 }
 
-/// Internal helper to trigger integrations with the 'channel' category
+/// Internal helper to trigger integrations with the 'channel' category. Called
+/// once per event, which it stamps, so every integration gets the same
+/// `EVENT_ID` and `OCCURRED_AT`.
 async fn trigger_channel_integrations(
     _integration_store: &FileSystemNotificationStore,
     runtime_values: &HashMap<String, String>,
     event_type: &str,
 ) {
     use tracing::{error, info, warn};
+
+    let runtime_values = stamped(runtime_values.clone());
 
     // Get integration storage to list all integrations
     let storage = match crate::storage::get_integration_storage() {
@@ -221,7 +221,7 @@ async fn trigger_channel_integrations(
             &integration.id,
             &subject,
             &message,
-            runtime_values,
+            &runtime_values,
         )
         .await
         {

@@ -1,0 +1,46 @@
+branch: fix/connection-points-leak-messaging-sdk-atm-instances
+changes:
+  added:
+    - timestamp: '2026-12-03T00:00:00.000Z'
+      title: Add make install-python-deps and make shellcheck targets
+      description: >-
+        Checking changelog fragments locally needed PyYAML in the system python3, which
+        Homebrew's externally managed python3 refuses to install into, so the check failed on
+        a fresh macOS setup. make install-python-deps installs a pinned PyYAML into a
+        repository-local .venv, and make install-deps runs it. make shellcheck lints the
+        tracked shell scripts, and make lint runs it.
+  changed:
+    - timestamp: '2026-12-03T00:00:00.000Z'
+      title: Run make lint-changelog from the repo-local .venv
+      description: >-
+        make lint-changelog now uses the .venv's python3 when it has PyYAML, falling back to
+        the python3 on PATH. The workflows install the same pinned PyYAML.
+    - timestamp: '2026-12-03T00:00:00.000Z'
+      title: Make install-deps finish every step and explain why Git hooks were skipped
+      description: >-
+        make install-deps stopped at the first failing step and silenced brew, so a failed
+        formula or a refused hook install left no reason. It now runs every step, prints
+        brew's errors, and ends with a warning naming each step that did not finish and what
+        to run next. make install-git-hooks refuses while core.hooksPath is set, since
+        pre-commit would install hooks Git never runs, and prints the commands for the
+        configuration that holds it; SKIP_GIT_HOOKS=1 acknowledges that you manage the hooks
+        yourself.
+  fixed:
+    - timestamp: '2026-12-03T00:00:00.000Z'
+      title: Stop leaking a messaging client on every failed mediator connect
+      description: >-
+        A messaging client keeps running background tasks until it is shut down, so dropping
+        one leaked its memory. A connection point whose mediator was gone, unreachable or
+        refusing it leaked one client per failed connect, and memory grew until the host
+        stalled. Out-of-band approval and the mediator trust ping also left their clients
+        running even when they succeeded. Clients are now shut down when the WebSocket cannot
+        be enabled, when a connection point listener stops, is replaced or is never registered
+        during start-up or reconnect, on every exit from out-of-band invitation and acceptance,
+        after out-of-band approval and trust ping, including a trust ping cancelled mid-flight
+        or timed out (its clean-up is bounded by the same timeout),
+        and when a mediator compatibility probe times out or is cancelled. A shutdown keeps
+        running when the task that started it is cancelled. Reconnect behaviour and runtime
+        status reporting are unchanged.
+  removed: []
+  security: []
+  breaking: []

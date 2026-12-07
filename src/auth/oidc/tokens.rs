@@ -435,7 +435,7 @@ mod tests {
         let hs256 = jsonwebtoken::encode(
             &Header::new(Algorithm::HS256),
             &claims,
-            &EncodingKey::from_secret(b"the-client-secret"),
+            &EncodingKey::from_secret(b"the-client-secret").unwrap(),
         )
         .unwrap();
         assert!(

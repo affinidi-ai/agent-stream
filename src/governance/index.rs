@@ -284,10 +284,12 @@ mod tests {
         GovernanceRecord {
             record_id: id.to_string(),
             trace_id: None,
+            span: Default::default(),
             surface_id: "s".to_string(),
             surface_name: None,
             caller_identity_hash: None,
             caller_identity_kind: None,
+            caller_identity_verified: None,
             principal_key: None,
             attribution: Default::default(),
             timestamp: "2026-08-12T00:00:01.500Z".to_string(),

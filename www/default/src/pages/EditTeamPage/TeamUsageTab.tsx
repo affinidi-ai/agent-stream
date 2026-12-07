@@ -4,12 +4,13 @@ import RejectionBreakdown from '../../components/usage/RejectionBreakdown';
 import RejectionTimeline from '../../components/usage/RejectionTimeline';
 import TimeRangeScrubber from '../../components/usage/TimeRangeScrubber';
 import UsageCharts from '../../components/usage/UsageCharts';
+import UsageHistoryNotice from '../../components/usage/UsageHistoryNotice';
 import UsageSummary from '../../components/usage/UsageSummary';
 import { useUsageSeries } from '../../components/usage/useUsageSeries';
 import {
-  memberKey,
   rejectionTeamScope,
   teamKey,
+  teamMemberKey,
   type BreakdownItem,
 } from '../../components/usage/usageSeries';
 import { type TeamUsageReport } from './teamHelpers';
@@ -24,7 +25,8 @@ interface TeamUsageTabProps {
  * Usage tab: a single time-range slider drives both a window-scoped summary and
  * the spend/token charts, all from one telemetry source so the figures and the
  * graphs stay in sync. The `/teams/{id}/usage` report supplies only the member
- * roster + labels; every spend/token figure comes from the series.
+ * roster + labels; every spend/token figure comes from the series, and each
+ * member's figures are its usage within this team.
  */
 const TeamUsageTab: React.FC<TeamUsageTabProps> = ({ teamId, usage, usageLoading }) => {
   const breakdownItems = useMemo<BreakdownItem[]>(
@@ -32,9 +34,9 @@ const TeamUsageTab: React.FC<TeamUsageTabProps> = ({ teamId, usage, usageLoading
       (usage?.members ?? []).map(m => ({
         id: m.member_id,
         label: m.label,
-        key: memberKey(m.member_id),
+        key: teamMemberKey(teamId, m.member_id),
       })),
-    [usage]
+    [teamId, usage]
   );
   const keys = useMemo(
     () => (teamId ? [teamKey(teamId), ...breakdownItems.map(b => b.key)] : []),
@@ -71,6 +73,12 @@ const TeamUsageTab: React.FC<TeamUsageTabProps> = ({ teamId, usage, usageLoading
       <div className="card shadow mb-4">
         <div className="card-body">{renderScrubber()}</div>
       </div>
+      <UsageHistoryNotice
+        windowSecs={u.committed.windowSecs}
+        endOffset={u.committed.endOffset}
+        perMember
+        data-testid="team-usage-history-notice"
+      />
       <UsageSummary
         series={u.series}
         primaryKey={teamKey(teamId)}

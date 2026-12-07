@@ -49,8 +49,9 @@ changes:
 ```
 
 Append further entries to the same file for later changes on the branch. Check your fragments
-with `python3 .github/scripts/check_changelog_fragments.py` (needs PyYAML); CI runs the same
-validation and requires every pull request to add or change its branch fragment. See
+with `make lint-changelog`, which validates them as CI does and requires one for the current
+branch; it needs PyYAML, which `make install-python-deps` installs into a repository-local
+`.venv`. CI also requires every pull request to add or change its branch fragment. See
 [`docs/development/RELEASING.md`](docs/development/RELEASING.md) for how fragments become a
 release.
 
@@ -81,6 +82,7 @@ Run the check-only targets before you open a pull request:
 | `make license-check` | Check dependency licences against `deny.toml` |
 | `make audit` | Run the dependency security audit |
 | `make lint-bdd-gherkin` | Lint `.feature` files and step bindings, as CI does |
+| `make lint-changelog` | Validate the changelog fragments and require the current branch's, as CI does (needs PyYAML: run `make install-python-deps`) |
 
 If you changed the dashboard, also run `make npm-test`. `make lint` is intended for development
 and may apply Clippy and ESLint fixes; use the targets above for check-only runs. `make ci`
