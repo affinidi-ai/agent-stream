@@ -1754,6 +1754,7 @@ pub async fn handle_chat_completions(
                 .source_auth_middleware
                 .as_deref(),
             crate::api_keys::global_api_key_store(),
+            crate::members::store::global_member_store(),
             &headers,
         )
         .await;

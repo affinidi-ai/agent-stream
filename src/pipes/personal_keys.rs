@@ -20,6 +20,7 @@ use tracing::{error, info, warn};
 
 use crate::api_keys::traits::ApiKeyStore;
 use crate::api_keys::{ApiKeyCreated, ApiKeyError, ApiKeyMeta, ApiKeyResult, ApiKeyStatus};
+use crate::members::FileSystemMemberStore;
 use crate::members::types::normalize_identifier;
 use crate::pipes::catalog::{PERSONAL_KEY_PATH, PersonalKeysConfig};
 use crate::pipes::{PipeConfig, PipeType};
@@ -62,16 +63,17 @@ pub fn key_front_door(pipe: &PipeConfig) -> Result<KeyFrontDoor<'_>, &'static st
 
 /// The developer a verified sign-in token names in `claim`, normalised as
 /// Member identifiers are, or `None` when the claim is absent or blank, when
-/// it is `email` and the token says the address is not verified, or when it
-/// has the shape of a managed API key id, which operator keys authenticate as.
+/// it is `email` and the token does not say the address is verified, or when
+/// it has the shape of a managed API key id, which operator keys authenticate
+/// as.
 pub fn signed_in_identity(
     claims: &serde_json::Value,
     claim: &str,
 ) -> Option<String> {
     if claim == "email"
-        && claims
+        && !claims
             .get("email_verified")
-            .is_some_and(|verified| !matches!(verified, serde_json::Value::Bool(true)) && verified != "true")
+            .is_some_and(|verified| matches!(verified, serde_json::Value::Bool(true)) || verified == "true")
     {
         return None;
     }
@@ -175,7 +177,7 @@ pub async fn issue(
 }
 
 /// The answer to a developer who signed in: their key, shown once.
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 pub struct IssuedPersonalKey {
     pub key: String,
     pub key_id: String,
@@ -188,6 +190,22 @@ pub struct IssuedPersonalKey {
     /// project, when the surface attributes usage to projects.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub projects: Vec<String>,
+}
+
+impl std::fmt::Debug for IssuedPersonalKey {
+    fn fmt(
+        &self,
+        f: &mut std::fmt::Formatter<'_>,
+    ) -> std::fmt::Result {
+        f.debug_struct("IssuedPersonalKey")
+            .field("key", &"[REDACTED]")
+            .field("key_id", &self.key_id)
+            .field("header", &self.header)
+            .field("identity", &self.identity)
+            .field("expires_at", &self.expires_at)
+            .field("projects", &self.projects)
+            .finish()
+    }
 }
 
 /// Why a personal key was not issued.
@@ -254,9 +272,10 @@ pub async fn serve(
     pipe: Option<PipeConfig>,
     middleware: Option<&SourceAuthMiddleware>,
     store: Option<Arc<dyn ApiKeyStore>>,
+    members: Option<Arc<FileSystemMemberStore>>,
     headers: &HeaderMap,
 ) -> Response {
-    match issue_for(pipe, middleware, store, headers).await {
+    match issue_for(pipe, middleware, store, members, headers).await {
         Ok(issued) => {
             let mut response = (StatusCode::OK, Json(issued)).into_response();
             response
@@ -272,6 +291,7 @@ async fn issue_for(
     pipe: Option<PipeConfig>,
     middleware: Option<&SourceAuthMiddleware>,
     store: Option<Arc<dyn ApiKeyStore>>,
+    members: Option<Arc<FileSystemMemberStore>>,
     headers: &HeaderMap,
 ) -> Result<IssuedPersonalKey, Refusal> {
     let pipe = pipe.ok_or(Refusal::NotOffered)?;
@@ -286,8 +306,11 @@ async fn issue_for(
         error!(pipe_id = %pipe.id, reason, "IDE Surface turns personal keys on but cannot take them");
         Refusal::Unavailable
     })?;
-    let (Some(middleware), Some(store)) = (middleware, store) else {
-        error!(pipe_id = %pipe.id, "Personal keys requested but caller authentication or the API key store is unavailable");
+    let (Some(middleware), Some(store), Some(members)) = (middleware, store, members) else {
+        error!(
+            pipe_id = %pipe.id,
+            "Personal keys requested but caller authentication, the API key store or the Member store is unavailable"
+        );
         return Err(Refusal::Unavailable);
     };
 
@@ -318,14 +341,9 @@ async fn issue_for(
         return Err(Refusal::SignInRefused("The sign-in does not name you in the claim this surface reads"));
     };
 
-    let member = match crate::members::store::global_member_store() {
-        Some(members) => {
-            members
-                .find_for_gate(&identity)
-                .await
-        }
-        None => None,
-    };
+    let member = members
+        .find_for_gate(&identity)
+        .await;
     if member
         .as_ref()
         .is_some_and(|member| !member.status.is_enabled())
@@ -453,7 +471,8 @@ mod tests {
 
     #[test]
     fn the_identity_is_the_claim_normalised() {
-        let claims = serde_json::json!({ "email": "  Dana@Example.COM ", "oid": 7, "blank": " " });
+        let claims =
+            serde_json::json!({ "email": "  Dana@Example.COM ", "email_verified": true, "oid": 7, "blank": " " });
         assert_eq!(signed_in_identity(&claims, "email"), Some("dana@example.com".to_string()));
         assert_eq!(signed_in_identity(&claims, "oid"), None, "a claim that is not text names no one");
         assert_eq!(signed_in_identity(&claims, "blank"), None);
@@ -469,6 +488,8 @@ mod tests {
         for unverified in [serde_json::json!(false), serde_json::json!("false"), serde_json::Value::Null] {
             assert_eq!(signed_in_identity(&email(unverified.clone()), "email"), None, "{unverified}");
         }
+        let no_verified_claim = serde_json::json!({ "email": "dana@example.com" });
+        assert_eq!(signed_in_identity(&no_verified_claim, "email"), None, "an email the token does not vouch for");
         let unverified_but_other_claim = serde_json::json!({ "email_verified": false, "oid": "0b5c-dana" });
         assert_eq!(signed_in_identity(&unverified_but_other_claim, "oid"), Some("0b5c-dana".to_string()));
         for key_id in ["askey_0f1e2d", "ATGK_0f1e2d"] {
@@ -619,6 +640,18 @@ mod tests {
         let store = FsApiKeyStore::new(dir.path().to_str().unwrap())
             .await
             .unwrap();
+        (dir, Arc::new(store))
+    }
+
+    async fn member_store() -> (tempfile::TempDir, Arc<FileSystemMemberStore>) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileSystemMemberStore::new(
+            dir.path()
+                .to_string_lossy()
+                .to_string(),
+        )
+        .await
+        .unwrap();
         (dir, Arc::new(store))
     }
 
@@ -846,6 +879,7 @@ mod tests {
         });
         if let Some(email) = email {
             claims["email"] = serde_json::json!(email);
+            claims["email_verified"] = serde_json::json!(true);
         }
         claims
     }
@@ -862,10 +896,12 @@ mod tests {
     async fn a_developer_who_signs_in_receives_a_key_in_the_surfaces_header() {
         let (_strategies, middleware, strategy_id) = sign_in_middleware().await;
         let (_keys, store) = key_store().await;
+        let (_members, members) = member_store().await;
         let response = serve(
             Some(surface_issuing_keys(&strategy_id)),
             Some(&middleware),
             Some(store.clone()),
+            Some(members),
             &signed_in(sign_in_claims(Some("Dana@Example.com"))),
         )
         .await;
@@ -895,6 +931,7 @@ mod tests {
     async fn a_sign_in_that_does_not_verify_or_names_no_one_gets_no_key() {
         let (_strategies, middleware, strategy_id) = sign_in_middleware().await;
         let (_keys, store) = key_store().await;
+        let (_members, members) = member_store().await;
         let surface = surface_issuing_keys(&strategy_id);
 
         let mut wrong_audience = sign_in_claims(Some("dana@example.com"));
@@ -905,8 +942,11 @@ mod tests {
             (signed_in(sign_in_claims(None)), StatusCode::FORBIDDEN, "sign_in_refused"),
         ];
         for (headers, expected_status, expected_code) in cases {
-            let (status, body) =
-                body_of(serve(Some(surface.clone()), Some(&middleware), Some(store.clone()), &headers).await).await;
+            let (status, body) = body_of(
+                serve(Some(surface.clone()), Some(&middleware), Some(store.clone()), Some(members.clone()), &headers)
+                    .await,
+            )
+            .await;
             assert_eq!(status, expected_status);
             assert_eq!(body["error"]["code"], expected_code);
         }
@@ -921,9 +961,82 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_developer_whose_member_is_disabled_gets_no_key() {
+        use crate::entity_status::EntityStatus;
+        use crate::members::types::{Member, MemberIdentifier};
+
+        let (_strategies, middleware, strategy_id) = sign_in_middleware().await;
+        let (_keys, store) = key_store().await;
+        let (_members, members) = member_store().await;
+        let now = Utc::now();
+        members
+            .save(Member {
+                id: "m-dana".to_string(),
+                name: None,
+                description: None,
+                status: EntityStatus::Disabled,
+                system: false,
+                tenant_id: None,
+                test_fixture: false,
+                auto_provisioned: false,
+                identifiers: vec![MemberIdentifier::Email {
+                    email: "dana@example.com".to_string(),
+                }],
+                monthly_budget_usd: None,
+                monthly_token_cap: None,
+                budget_period_anchor: None,
+                requests_per_minute: None,
+                tokens_per_minute: None,
+                allowed_models: None,
+                created_at: now,
+                updated_at: now,
+            })
+            .await
+            .unwrap();
+
+        let (status, body) = body_of(
+            serve(
+                Some(surface_issuing_keys(&strategy_id)),
+                Some(&middleware),
+                Some(store.clone()),
+                Some(members),
+                &signed_in(sign_in_claims(Some("dana@example.com"))),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["error"]["code"], "sign_in_refused");
+        assert!(
+            store
+                .list("claude-code")
+                .await
+                .unwrap()
+                .is_empty(),
+            "no key was issued"
+        );
+    }
+
+    #[test]
+    fn an_issued_key_never_shows_in_debug_output() {
+        let issued = IssuedPersonalKey {
+            key: "askey_secret-value".to_string(),
+            key_id: "askey_0f1e2d".to_string(),
+            header: "X-Agent-Stream-Key".to_string(),
+            identity: "dana@example.com".to_string(),
+            expires_at: None,
+            projects: Vec::new(),
+        };
+        let shown = format!("{issued:?}");
+        assert!(!shown.contains("secret-value"), "{shown}");
+        assert!(shown.contains("[REDACTED]") && shown.contains("askey_0f1e2d"), "{shown}");
+    }
+
+    #[tokio::test]
     async fn a_surface_that_issues_no_keys_answers_not_found() {
         let (_strategies, middleware, strategy_id) = sign_in_middleware().await;
         let (_keys, store) = key_store().await;
+        let (_members, members) = member_store().await;
         let headers = signed_in(sign_in_claims(Some("dana@example.com")));
 
         let mut switched_off = surface_issuing_keys(&strategy_id);
@@ -938,7 +1051,9 @@ mod tests {
         disabled.status = crate::entity_status::EntityStatus::Disabled;
 
         for pipe in [None, Some(ide_pipe(None)), Some(switched_off), Some(disabled)] {
-            let (status, body) = body_of(serve(pipe, Some(&middleware), Some(store.clone()), &headers).await).await;
+            let (status, body) =
+                body_of(serve(pipe, Some(&middleware), Some(store.clone()), Some(members.clone()), &headers).await)
+                    .await;
             assert_eq!(status, StatusCode::NOT_FOUND);
             assert_eq!(body["error"]["code"], "not_found");
         }
@@ -948,16 +1063,31 @@ mod tests {
     async fn a_surface_that_cannot_keep_keys_is_unavailable() {
         let (_strategies, middleware, strategy_id) = sign_in_middleware().await;
         let (_keys, store) = key_store().await;
+        let (_members, members) = member_store().await;
         let headers = signed_in(sign_in_claims(Some("dana@example.com")));
 
         let mut elsewhere = surface_issuing_keys(&strategy_id);
         elsewhere.source_auth = managed_keys("another-surface", in_header("X-Agent-Stream-Key"));
-        let (status, _) = body_of(serve(Some(elsewhere), Some(&middleware), Some(store.clone()), &headers).await).await;
+        let (status, _) = body_of(
+            serve(Some(elsewhere), Some(&middleware), Some(store.clone()), Some(members.clone()), &headers).await,
+        )
+        .await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 
-        let (status, body) =
-            body_of(serve(Some(surface_issuing_keys(&strategy_id)), Some(&middleware), None, &headers).await).await;
+        let (status, body) = body_of(
+            serve(Some(surface_issuing_keys(&strategy_id)), Some(&middleware), None, Some(members.clone()), &headers)
+                .await,
+        )
+        .await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["error"]["code"], "personal_keys_unavailable");
+
+        let (status, body) = body_of(
+            serve(Some(surface_issuing_keys(&strategy_id)), Some(&middleware), Some(store.clone()), None, &headers)
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "a Member store that cannot be checked issues nothing");
         assert_eq!(body["error"]["code"], "personal_keys_unavailable");
 
         let mut no_lifetime = surface_issuing_keys(&strategy_id);
@@ -969,8 +1099,10 @@ mod tests {
                 .lifetime_days = 0;
         }
         for pipe in [no_lifetime, surface_issuing_keys("no-such-strategy")] {
-            let (status, body) =
-                body_of(serve(Some(pipe), Some(&middleware), Some(store.clone()), &headers).await).await;
+            let (status, body) = body_of(
+                serve(Some(pipe), Some(&middleware), Some(store.clone()), Some(members.clone()), &headers).await,
+            )
+            .await;
             assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
             assert_eq!(body["error"]["code"], "personal_keys_unavailable");
         }
