@@ -197,7 +197,9 @@ Users:
   in.
 - When a sign-in changes the user's role, their other sessions end, so other tabs and devices
   sign in again with the new role. When `required_claims` or `role_mapping` refuses an
-  existing user, all their sessions end; the user record is kept.
+  existing user, all their sessions end and their stored role is lowered to `user`, so the
+  [access tokens](ACCESS_TOKENS.md) bound to them, which their stored role caps, keep no
+  more; the user record is kept.
 - A user who is not approved (an administrator disabled them) is refused even with a valid ID
   token, and all their sessions end. When creating a user would pass the appliance user limit, the callback answers `403`
   with a readable page.

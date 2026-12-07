@@ -647,13 +647,37 @@ async fn an_account_whose_role_was_removed_upstream_is_refused_and_signed_out_ev
             .await,
         "the user's other sessions ended"
     );
+    let kept = flow.user().await.unwrap();
+    assert_eq!(kept.status, UserStatus::Approved, "the record is kept");
+    assert_eq!(kept.role, UserRole::User, "the role, which caps the user's access tokens, is lowered");
+}
+
+#[tokio::test]
+async fn an_account_that_left_the_tenant_is_refused_lowered_to_user_and_signed_out_everywhere() {
+    let flow = Flow::new().await;
+    flow.sign_in(|_| {}).await;
+    let user = flow.user().await.unwrap();
+    assert_eq!(user.role, UserRole::Administrator);
+    let elsewhere = flow
+        .other_session(&user)
+        .await;
+
+    let response = flow
+        .sign_in(|claims| claims["org_id"] = json!("org_999"))
+        .await;
+
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(
+        !flow
+            .session_is_live(&elsewhere)
+            .await
+    );
     assert_eq!(
         flow.user()
             .await
             .unwrap()
-            .status,
-        UserStatus::Approved,
-        "the record is kept"
+            .role,
+        UserRole::User
     );
 }
 

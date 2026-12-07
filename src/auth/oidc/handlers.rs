@@ -11,7 +11,7 @@ use axum::{
 use base64::Engine;
 use serde::Deserialize;
 use subtle::ConstantTimeEq;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 use url::Url;
 
 use super::config::{OidcConfig, TokenEndpointAuthMethod};
@@ -19,7 +19,7 @@ use super::discovery::{Discovery, ProviderMetadata};
 use super::pending::{PENDING_SIGN_IN_TTL, PendingSignIns};
 use super::roles::{mapped_role, unmet_required_claim};
 use super::tokens::{SeenLogoutTokens, TokenFailure, verify_id_token};
-use super::user_provisioning::{ProvisionRefusal, provision_user_from_oidc};
+use super::user_provisioning::{ProvisionRefusal, demote_refused_user, provision_user_from_oidc};
 use crate::auth::session::{OidcSessionBinding, SessionManager};
 use crate::auth::session_cookie::{
     OIDC_STATE_COOKIE_NAME, build_oidc_state_cookie, clear_oidc_state_cookie, request_cookie,
@@ -348,11 +348,11 @@ async fn complete_sign_in(
         .map(|user| user.user_id.as_str());
 
     if let Some(claim) = unmet_required_claim(&verified.claims, &oidc.config.required_claims) {
-        end_sessions(oidc, existing.as_ref()).await;
+        withdraw_access(oidc, &identity, existing.as_ref()).await;
         return Err(refused(Refusal::ClaimNotAllowed, existing_id, format!("required claim {claim} is not met")));
     }
     let Some(role) = mapped_role(&verified.claims, &oidc.config.role_mapping) else {
-        end_sessions(oidc, existing.as_ref()).await;
+        withdraw_access(oidc, &identity, existing.as_ref()).await;
         return Err(refused(Refusal::RoleUnmapped, existing_id, "no value of the role claim is mapped"));
     };
 
@@ -409,6 +409,23 @@ async fn complete_sign_in(
     response_headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response_headers.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     Ok((response_headers, Html(html)).into_response())
+}
+
+/// Withdraw the access of an existing user the provider no longer lets sign
+/// in: lower their stored role to `user`, which caps their access tokens, and
+/// end their sessions.
+async fn withdraw_access(
+    oidc: &OidcState,
+    identity: &OidcIdentity,
+    user: Option<&UserData>,
+) {
+    if user.is_none() {
+        return;
+    }
+    if let Err(e) = demote_refused_user(&oidc.storage, identity).await {
+        error!(error = %e, "Failed to lower the role of an OIDC user the provider no longer grants access");
+    }
+    end_sessions(oidc, user).await;
 }
 
 /// End every session of a user whose access a sign-in withdrew or changed, so
