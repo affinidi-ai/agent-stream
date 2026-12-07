@@ -78,7 +78,8 @@ code to enter at the Microsoft device login page instead. Either way it asks onl
 for the scopes the IDE Surface publishes.
 
 **Project.** An IDE Surface that attributes usage to projects lists your projects
-(your Teams, each with a name and an id) when it issues your key. The helper looks
+(your Teams, each with a name and an id) when it issues your key, and again each
+time the helper checks a cached key, so a Team you joined since shows. The helper looks
 for a project in this order: `--project`; the `X-Agent-Stream-Project` named in the
 committed `.claude/settings.json`; the project already in the folder's
 `.claude/settings.local.json`, so running the helper again keeps it without asking.
@@ -89,8 +90,8 @@ id.
 - A `--project` that names none of your projects stops the run and lists your
   projects as `name (id)`.
 - A committed or existing value that names none of your projects is not used: the
-  helper warns and carries on as if none was given. A repository can therefore only
-  choose among your own projects.
+  helper warns and tries the next one. A repository can therefore only choose among
+  your own projects.
 - With nothing usable named, your only project is used. With several, an interactive
   terminal lists them to choose from; outside one, the helper stops and asks you to
   pass `--project`.
@@ -163,9 +164,11 @@ folder itself.
 
 ## Renewal
 
-Each run checks the cached key with a request to the IDE Surface's models path. If
-Agent Stream no longer accepts it (for example because it was revoked), the helper
-signs you in and issues a new one. Otherwise the cached key is reused until it
+Each run checks the cached key with `GET {personal_key_path}`, which also returns your
+current projects. If Agent Stream no longer accepts it (for example because it was
+revoked), the helper signs you in and issues a new one; if your access is disabled, it
+stops with Agent Stream's message; if the check cannot be made, it warns and keeps the
+cached key. Otherwise the cached key is reused until it
 expires within 7 days, or within half its lifetime for keys that live less than two
 weeks: a one-day key is reused for 12 hours. `--renew` always issues a new key.
 

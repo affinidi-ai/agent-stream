@@ -1,0 +1,32 @@
+branch: fix/ide-review-follow-ups
+changes:
+  added:
+    - timestamp: '2026-12-07T12:20:31.000Z'
+      title: Check a personal key and read its current projects with GET personal-key
+      description: >-
+        An IDE Surface that issues personal keys now answers `GET {route}/v1/personal-key` with
+        the key in its key header. It says whom the key names and which projects they may name
+        now, without the key, so a client holding a cached key learns that the key is still
+        accepted and sees Teams the developer joined or left since it was issued. A missing,
+        unknown, revoked, expired or operator key is refused with 401 `key_not_accepted`, and a
+        disabled Member with 403.
+  changed:
+    - timestamp: '2026-12-07T12:20:31.000Z'
+      title: Refresh projects and check the key whenever Claude Code clients reuse it
+      description: >-
+        The VS Code extension and the claude-code-connect helper now check a cached personal key
+        with `GET {route}/v1/personal-key` instead of the models path, take the developer's
+        current projects from the answer, and stop with Agent Stream's message when the
+        developer's access is disabled. The extension's background refresh also checks the key
+        and silently reissues one the IDE Surface no longer accepts, instead of only renewing by
+        expiry.
+  fixed:
+    - timestamp: '2026-12-07T12:20:31.000Z'
+      title: Use the local project when the committed one is not the developer's
+      description: >-
+        When the committed `.claude/settings.json` named a project that is not one of the
+        developer's, both Claude Code clients ignored the project already in
+        `.claude/settings.local.json` and asked again. They now try the local one next.
+  removed: []
+  security: []
+  breaking: []

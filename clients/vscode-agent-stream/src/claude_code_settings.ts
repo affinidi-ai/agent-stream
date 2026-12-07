@@ -152,6 +152,17 @@ function parseKey(payload: unknown, issuedAt: unknown): PersonalKey {
   };
 }
 
+/** What Agent Stream says about a key it still accepts: the projects its developer may name now. */
+export type PersonalKeyStatus = Pick<PersonalKey, 'projects' | 'project_required'>;
+
+/** Validate Agent Stream's answer to a key check. */
+export function parseKeyStatus(payload: unknown): PersonalKeyStatus {
+  if (!isObject(payload)) {
+    throw new Error('The personal key check response is not a JSON object.');
+  }
+  return { projects: parseProjects(payload.projects), project_required: payload.project_required === true };
+}
+
 /** Validate Agent Stream's response, stamping it with the client's issue time. */
 export function parseIssuedKey(payload: unknown, issuedAt: Date = new Date()): PersonalKey {
   return parseKey(payload, issuedAt.toISOString());
@@ -286,44 +297,44 @@ export function resolveProject(candidate: string, projects: readonly PersonalKey
 }
 
 /**
- * Pick the project: the one a settings file names when it is one of the
+ * Pick the project: the first of `candidates`, in order, that is one of the
  * developer's projects, else the only project, else ask. A named project that
- * is not one of theirs is dropped with a warning, so a repository can only
+ * is not one of theirs is passed over with a warning, so a repository can only
  * pick among the developer's own projects. With no projects, none is sent,
  * unless the IDE Surface requires one.
  */
 export function chooseProject(
-  candidate: ProjectCandidate | undefined,
+  candidates: readonly ProjectCandidate[],
   projects: readonly PersonalKeyProject[] | null,
   required: boolean,
 ): { choice: ProjectChoice; warning?: string } {
   if (projects === null) {
     return { choice: { kind: 'none' } };
   }
-  let warned: { warning?: string } = {};
-  if (candidate !== undefined) {
+  const warnings: string[] = [];
+  const warned = (choice: ProjectChoice) => (warnings.length > 0 ? { choice, warning: warnings.join(' ') } : { choice });
+  for (const candidate of candidates) {
     const match = resolveProject(candidate.value, projects);
     if (match.kind === 'found') {
-      return { choice: { kind: 'chosen', project: match.project } };
+      return warned({ kind: 'chosen', project: match.project });
     }
     const named = displayable(candidate.value, MAX_NAME_LENGTH);
-    warned = {
-      warning:
-        match.kind === 'ambiguous'
-          ? `${candidate.source} names project ${named}, which names more than one of your projects; use its id.`
-          : `${candidate.source} names project ${named}, which is not one of your projects.`,
-    };
+    warnings.push(
+      match.kind === 'ambiguous'
+        ? `${candidate.source} names project ${named}, which names more than one of your projects; use its id.`
+        : `${candidate.source} names project ${named}, which is not one of your projects.`,
+    );
   }
   if (projects.length === 1) {
-    return { choice: { kind: 'chosen', project: projects[0] }, ...warned };
+    return warned({ kind: 'chosen', project: projects[0] });
   }
   if (projects.length > 1) {
-    return { choice: { kind: 'ask', options: [...projects] }, ...warned };
+    return warned({ kind: 'ask', options: [...projects] });
   }
   if (required) {
     throw new Error(NO_TEAM);
   }
-  return { choice: { kind: 'none' }, ...warned };
+  return warned({ kind: 'none' });
 }
 
 export function parseSettingsText(text: string, label: string): JsonObject {

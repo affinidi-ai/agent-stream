@@ -14,6 +14,7 @@ import {
   needsRenewal,
   parseCachedKey,
   parseIssuedKey,
+  parseKeyStatus,
   parseSettingsText,
   projectFromSettings,
   resolveProject,
@@ -196,51 +197,109 @@ test('resolveProject matches an exact id first, then a single name ignoring case
 });
 
 test('chooseProject writes no project when the IDE Surface does not attribute projects', () => {
-  assert.deepEqual(chooseProject({ value: PAYMENTS.id, source: '.claude/settings.json' }, null, false), {
+  assert.deepEqual(chooseProject([{ value: PAYMENTS.id, source: '.claude/settings.json' }], null, false), {
     choice: { kind: 'none' },
   });
-  assert.deepEqual(chooseProject(undefined, null, true), { choice: { kind: 'none' } });
+  assert.deepEqual(chooseProject([], null, true), { choice: { kind: 'none' } });
 });
 
 test('chooseProject uses a declared or current project that is one of the developer projects', () => {
-  assert.deepEqual(chooseProject({ value: 'payments', source: '.claude/settings.json' }, [PAYMENTS, SEARCH], true), {
+  assert.deepEqual(chooseProject([{ value: 'payments', source: '.claude/settings.json' }], [PAYMENTS, SEARCH], true), {
     choice: { kind: 'chosen', project: PAYMENTS },
   });
-  assert.deepEqual(chooseProject({ value: SEARCH.id, source: '.claude/settings.local.json' }, [PAYMENTS, SEARCH], false), {
+  assert.deepEqual(chooseProject([{ value: SEARCH.id, source: '.claude/settings.local.json' }], [PAYMENTS, SEARCH], false), {
     choice: { kind: 'chosen', project: SEARCH },
   });
 });
 
 test('chooseProject drops a project that is not the developer own, with a warning', () => {
-  assert.deepEqual(chooseProject({ value: 'Billing', source: '.claude/settings.json' }, [PAYMENTS], false), {
+  assert.deepEqual(chooseProject([{ value: 'Billing', source: '.claude/settings.json' }], [PAYMENTS], false), {
     choice: { kind: 'chosen', project: PAYMENTS },
     warning: '.claude/settings.json names project Billing, which is not one of your projects.',
   });
-  assert.deepEqual(chooseProject({ value: 'Billing', source: '.claude/settings.json' }, [PAYMENTS, SEARCH], false), {
+  assert.deepEqual(chooseProject([{ value: 'Billing', source: '.claude/settings.json' }], [PAYMENTS, SEARCH], false), {
     choice: { kind: 'ask', options: [PAYMENTS, SEARCH] },
     warning: '.claude/settings.json names project Billing, which is not one of your projects.',
   });
-  assert.deepEqual(chooseProject({ value: 'Payments', source: '.claude/settings.local.json' }, [PAYMENTS, PAYMENTS_EU], false), {
+  assert.deepEqual(chooseProject([{ value: 'Payments', source: '.claude/settings.local.json' }], [PAYMENTS, PAYMENTS_EU], false), {
     choice: { kind: 'ask', options: [PAYMENTS, PAYMENTS_EU] },
     warning: '.claude/settings.local.json names project Payments, which names more than one of your projects; use its id.',
   });
-  assert.deepEqual(chooseProject({ value: '[x](command:evil)\u0007', source: '.claude/settings.json' }, [], false), {
+  assert.deepEqual(chooseProject([{ value: '[x](command:evil)\u0007', source: '.claude/settings.json' }], [], false), {
     choice: { kind: 'none' },
     warning: '.claude/settings.json names project x(command:evil), which is not one of your projects.',
   });
 });
 
+test('chooseProject passes over a committed project that is not the developer own to the local one', () => {
+  assert.deepEqual(
+    chooseProject(
+      [
+        { value: 'Billing', source: '.claude/settings.json' },
+        { value: SEARCH.id, source: '.claude/settings.local.json' },
+      ],
+      [PAYMENTS, SEARCH],
+      false,
+    ),
+    {
+      choice: { kind: 'chosen', project: SEARCH },
+      warning: '.claude/settings.json names project Billing, which is not one of your projects.',
+    },
+  );
+  assert.deepEqual(
+    chooseProject(
+      [
+        { value: 'Billing', source: '.claude/settings.json' },
+        { value: 'Payments', source: '.claude/settings.local.json' },
+      ],
+      [PAYMENTS, PAYMENTS_EU, SEARCH],
+      false,
+    ),
+    {
+      choice: { kind: 'ask', options: [PAYMENTS, PAYMENTS_EU, SEARCH] },
+      warning:
+        '.claude/settings.json names project Billing, which is not one of your projects. ' +
+        '.claude/settings.local.json names project Payments, which names more than one of your projects; use its id.',
+    },
+  );
+  assert.deepEqual(
+    chooseProject(
+      [
+        { value: PAYMENTS.id, source: '.claude/settings.json' },
+        { value: SEARCH.id, source: '.claude/settings.local.json' },
+      ],
+      [PAYMENTS, SEARCH],
+      false,
+    ),
+    { choice: { kind: 'chosen', project: PAYMENTS } },
+    'the committed project wins when it is one of theirs',
+  );
+});
+
 test('chooseProject picks the only project, asks among several, and sends none with none', () => {
-  assert.deepEqual(chooseProject(undefined, [SEARCH], true), { choice: { kind: 'chosen', project: SEARCH } });
-  assert.deepEqual(chooseProject(undefined, [PAYMENTS, SEARCH], true), {
+  assert.deepEqual(chooseProject([], [SEARCH], true), { choice: { kind: 'chosen', project: SEARCH } });
+  assert.deepEqual(chooseProject([], [PAYMENTS, SEARCH], true), {
     choice: { kind: 'ask', options: [PAYMENTS, SEARCH] },
   });
-  assert.deepEqual(chooseProject(undefined, [], false), { choice: { kind: 'none' } });
+  assert.deepEqual(chooseProject([], [], false), { choice: { kind: 'none' } });
+});
+
+test('parseKeyStatus reads the current projects and whether one is required', () => {
+  assert.deepEqual(parseKeyStatus({ identity: 'dana@example.com', projects: [PAYMENTS], project_required: true }), {
+    projects: [PAYMENTS],
+    project_required: true,
+  });
+  assert.deepEqual(parseKeyStatus({ identity: 'dana@example.com' }), { projects: null, project_required: false });
+  assert.deepEqual(parseKeyStatus({ projects: [{ id: 'bad\nid', name: 'x' }, SEARCH] }), {
+    projects: [SEARCH],
+    project_required: false,
+  });
+  assert.throws(() => parseKeyStatus([]), /not a JSON object/);
 });
 
 test('chooseProject fails when the IDE Surface requires a project and the developer has none', () => {
   assert.throws(
-    () => chooseProject({ value: 'Payments', source: '.claude/settings.json' }, [], true),
+    () => chooseProject([{ value: 'Payments', source: '.claude/settings.json' }], [], true),
     (error: unknown) =>
       error instanceof Error &&
       error.message ===

@@ -1,4 +1,4 @@
-import { PersonalKey, displayable, parseIssuedKey } from './claude_code_settings';
+import { PersonalKey, PersonalKeyStatus, displayable, parseIssuedKey, parseKeyStatus } from './claude_code_settings';
 import { EndpointSecurityOptions, resolveEndpointUrl, secureFetch } from './security';
 
 const ISSUE_TIMEOUT_MS = 30000;
@@ -128,17 +128,21 @@ export async function issuePersonalKey(
 }
 
 /**
- * Whether Agent Stream still accepts a cached key: false only when a model
- * list request carrying it is answered 401. Throws when the request fails.
+ * Ask the IDE Surface whether it still accepts `key`, and which projects its
+ * developer may name now. Resolves to `undefined` when it answers 401, as it
+ * does for a key that was revoked, replaced or has expired. Throws a
+ * `PersonalKeyError` with Agent Stream's message when it answers 403, and an
+ * `Error` for any other answer or when it cannot be reached.
  */
-export async function keyAccepted(
+export async function checkPersonalKey(
   endpoint: URL,
-  modelsPath: string,
+  personalKeyPath: string,
   key: PersonalKey,
   securityOptions: EndpointSecurityOptions,
-): Promise<boolean> {
+): Promise<PersonalKeyStatus | undefined> {
   assertHttpsOrLoopback(endpoint);
-  const url = resolveEndpointUrl(endpoint, modelsPath, 'models_path');
+  const url = resolveEndpointUrl(endpoint, personalKeyPath, 'personal_key_path');
+  const deadline = Date.now() + CHECK_TIMEOUT_MS;
   const response = await secureFetch(
     url,
     { method: 'GET', headers: { Accept: 'application/json', [key.header]: key.key } },
@@ -146,6 +150,26 @@ export async function keyAccepted(
     undefined,
     securityOptions,
   );
-  await response.body?.cancel().catch(() => undefined);
-  return response.status !== 401;
+  if (response.status === 401) {
+    await response.body?.cancel().catch(() => undefined);
+    return undefined;
+  }
+  if (response.status === 403) {
+    const message = await errorMessage(response, deadline);
+    throw new PersonalKeyError(403, message || 'Agent Stream refused the personal key (HTTP 403).');
+  }
+  if (response.status !== 200) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error(`Agent Stream could not check the personal key (HTTP ${response.status}).`);
+  }
+  let payload: unknown;
+  try {
+    payload = JSON.parse(await readBodyText(response, deadline));
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      throw new Error('The personal key check response is not valid JSON.');
+    }
+    throw error;
+  }
+  return parseKeyStatus(payload);
 }
