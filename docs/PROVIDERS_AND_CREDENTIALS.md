@@ -350,17 +350,26 @@ local providers in `custom_llm.json`, which a refresh never touches.
   manual to automatic with a publication pending installs it at once, in the
   background, through the daily check's guarded install: the same retirement
   guard, `security_audit` event and notices. A publication the guard refuses
-  stays pending.
+  stays pending. The install takes only the pending publication: if the
+  source serves another one by then, nothing is installed and the next daily
+  check takes the new one up. A Standby installs nothing; the Active
+  instance's next check does.
 - `GET /api/v1/llm-providers/refresh/review` downloads the pending
-  publication with the checks an install applies, without installing it, and
-  answers `version`, `version_id`, `providers` (per provider, the models it
-  adds and whether the provider is `installed` and `switched_on`),
-  `new_model_count` (new models of switched-on providers only; an install
-  adds the others disabled), `removed_models` (installed models it newly
-  marks deprecated or retired) and `affected_pipes` (the Surfaces the caller
-  may list that use them). Each publication is downloaded once. It answers
-  `404` while nothing is pending, `400` without `refresh_url`, and `502`
-  when the source serves a catalog that fails the checks.
+  publication and runs the checks an install applies, without installing it,
+  and answers `version`, `version_id`, `providers` (per provider, the models
+  it adds, each with its `status` and any `deprecated_at`, `retires_at` and
+  `replacement`, and whether the provider is `installed` and `switched_on`),
+  `new_model_count` (active new models of switched-on providers only; an
+  install adds the others disabled), `removed_models` (installed models it
+  newly marks deprecated or retired) and `affected_pipes` (the Surfaces the
+  caller may list that use them). A new provider whose id matches a custom
+  provider is left out, as the install skips it. `affected_pipes` is empty
+  unless the caller's role holds `pipes.view` and the access token used, if
+  scoped, names it. A Surface reference that names no provider counts only
+  when no other provider lists the same model. Each publication is
+  downloaded once. It answers `404` while nothing is pending, `400` without
+  `refresh_url`, `502` when the source serves a catalog that fails the
+  checks, and `409` when the stored catalog stops the install.
 - The URL is validated at startup (`LlmCatalogConfig::validate` in
   [`src/config/network.rs`](../src/config/network.rs)): it must be absolute,
   carry no credentials, use https and point at a public host. A plain http or
@@ -505,7 +514,8 @@ local providers in `custom_llm.json`, which a refresh never touches.
   `agent_stream_llm_catalog_refresh_total` by `result` (`updated`,
   `unchanged`, `transport_failure`, `validation_failure`,
   `rollback_rejection`, `hash_mismatch`, `storage_failure`, `conflict`, and
-  for the automatic install `retirement_guard` and `manual_mode`);
+  for the automatic install `retirement_guard`, `manual_mode` and
+  `superseded`);
   `agent_stream_llm_catalog_publication_sequence` is the accepted sequence.
   A refusal caused by what the source served, or by what its host resolves
   to, answers `502` with the reason; `hash_mismatch` and `rollback_rejection`
@@ -604,7 +614,9 @@ check within five minutes.
   pending, without waiting for the next check. Before it writes anything,
   the install reads the mode again; if it was switched to manual, the
   install stops, is counted as `manual_mode`, and the publication is
-  announced as in manual mode.
+  announced as in manual mode. If the source now serves a publication other
+  than the pending one, the install stops, is counted as `superseded`, and
+  the next check takes the new publication up.
 - Before an automatic install writes anything, the retirement guard runs on the downloaded
   catalog ([`src/llm_catalog/guards.rs`](../src/llm_catalog/guards.rs)): the
   install is held back when a model an existing Surface uses becomes retired,

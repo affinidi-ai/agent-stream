@@ -13,14 +13,16 @@
 //! the next publication. A guard refusal or a failed install leaves `llm.json`
 //! unchanged and notifies the holders of `llm_catalog.edit`; the next daily
 //! check tries again. A switch to automatic mode installs a pending
-//! publication at once, through the same guarded path. Every install and guard
+//! publication at once, through the same guarded path. An install takes only
+//! the publication the check found: when the source has moved on, nothing is
+//! installed and the next check takes the new one up. Every install and guard
 //! refusal is a `security_audit` event.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
-use tracing::warn;
+use tracing::{info, warn};
 
 use super::guards::{self, GuardRefusal, HoldReason};
 use super::install::PostInstall;
@@ -113,22 +115,30 @@ fn update_mode(catalog: &LlmProviderCatalog) -> UpdateMode {
         })
 }
 
-/// The guard of an automatic install. It runs under the refresh lock before
-/// anything is written, so it reads the update mode again: a switch to manual
-/// during the check holds the install back. Then the retirement guard runs.
+/// The guard of an automatic install of `pending`. It runs under the refresh
+/// lock before anything is written, so it reads the update mode again: a
+/// switch to manual during the check holds the install back. A `candidate`
+/// other than `pending` is held back too, so the install never takes a
+/// publication nobody was told about. Then the retirement guard runs.
 fn install_guard(
     catalog: &LlmProviderCatalog,
+    pending: &CatalogManifest,
+    candidate: &CatalogManifest,
     stored: &[Value],
     published: &[Value],
     usage: &ModelUsageIndex,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<(), GuardRefusal> {
+    let refusal = |reason| GuardRefusal {
+        reason,
+        models: Vec::new(),
+        surfaces: Vec::new(),
+    };
     if update_mode(catalog) == UpdateMode::Manual {
-        return Err(GuardRefusal {
-            reason: HoldReason::ManualMode,
-            models: Vec::new(),
-            surfaces: Vec::new(),
-        });
+        return Err(refusal(HoldReason::ManualMode));
+    }
+    if candidate != pending {
+        return Err(refusal(HoldReason::Superseded));
     }
     guards::check(stored, published, usage, now)
 }
@@ -228,11 +238,12 @@ async fn announce(
     }
 }
 
-/// Install the newest publication behind [`install_guard`], then run the
-/// [`PostInstall`] steps. `pending` is the publication the last check found,
-/// named in the failure notice. A switch to manual before the install writes
-/// announces the publication instead. A guard refusal or a failed install
-/// leaves `llm.json` unchanged and notifies the holders of `llm_catalog.edit`.
+/// Install `pending`, the publication the last check found, behind
+/// [`install_guard`], then run the [`PostInstall`] steps. A switch to manual
+/// before the install writes announces the publication instead. When the
+/// source has moved on to another publication, nothing is installed and the
+/// next check takes it up. A guard refusal or a failed install leaves
+/// `llm.json` unchanged and notifies the holders of `llm_catalog.edit`.
 async fn install_guarded(
     refresher: &CatalogRefresher,
     post_install: &PostInstall,
@@ -240,8 +251,8 @@ async fn install_guarded(
 ) -> AutoInstall {
     let catalog = &post_install.catalog;
     let usage = post_install.usage().await;
-    let guard = |stored: &[Value], published: &[Value]| -> Result<(), GuardRefusal> {
-        install_guard(catalog, stored, published, &usage, chrono::Utc::now())
+    let guard = |candidate: &CatalogManifest, stored: &[Value], published: &[Value]| -> Result<(), GuardRefusal> {
+        install_guard(catalog, &pending, candidate, stored, published, &usage, chrono::Utc::now())
     };
     match refresher
         .refresh_guarded(catalog, &guard)
@@ -266,6 +277,16 @@ async fn install_guarded(
             Some(held_back) if held_back.refusal.reason == HoldReason::ManualMode => {
                 announce(post_install, held_back.manifest).await
             }
+            Some(held_back) if held_back.refusal.reason == HoldReason::Superseded => {
+                info!(
+                    pending_sequence = pending.publication_sequence,
+                    served_sequence = held_back
+                        .manifest
+                        .publication_sequence,
+                    "Built-in LLM catalog install skipped; the source serves another publication"
+                );
+                AutoInstall::Nothing
+            }
             Some(held_back) => {
                 audit("retirement_guard", &held_back.manifest);
                 post_install
@@ -285,11 +306,17 @@ async fn install_guarded(
 
 /// After a switch to automatic mode, install the publication a check recorded
 /// as pending, through the same guarded path as the daily check. Installs
-/// nothing when no publication is pending.
+/// nothing when no publication is pending, or on a Standby: only the Active
+/// instance writes shared state in the background, and its next check
+/// installs the publication.
 pub(crate) async fn install_pending(
     refresher: &CatalogRefresher,
     post_install: &PostInstall,
 ) -> AutoInstall {
+    if !crate::server::mode::is_ready_to_serve() {
+        info!("Built-in LLM catalog install skipped; this instance is not Active");
+        return AutoInstall::Nothing;
+    }
     match pending_publication(&post_install.catalog) {
         Some(pending) => install_guarded(refresher, post_install, pending).await,
         None => AutoInstall::Nothing,
@@ -770,19 +797,89 @@ pub(crate) mod tests {
         let catalog = catalog(&directory);
         let usage = ModelUsageIndex::default();
         let now = chrono::Utc::now();
+        let pending = crate::llm_catalog::notifications::tests::manifest(2);
 
         set_update_mode(&catalog, UpdateMode::Automatic).unwrap();
-        assert_eq!(install_guard(&catalog, &[], &[], &usage, now), Ok(()));
+        assert_eq!(install_guard(&catalog, &pending, &pending, &[], &[], &usage, now), Ok(()));
 
         set_update_mode(&catalog, UpdateMode::Manual).unwrap();
         assert_eq!(
-            install_guard(&catalog, &[], &[], &usage, now),
+            install_guard(&catalog, &pending, &pending, &[], &[], &usage, now),
             Err(GuardRefusal {
                 reason: HoldReason::ManualMode,
                 models: Vec::new(),
                 surfaces: Vec::new(),
             })
         );
+    }
+
+    #[test]
+    fn test_the_install_guard_holds_back_a_publication_other_than_the_pending_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = catalog(&directory);
+        set_update_mode(&catalog, UpdateMode::Automatic).unwrap();
+        let pending = crate::llm_catalog::notifications::tests::manifest(2);
+        let served = crate::llm_catalog::notifications::tests::manifest(3);
+
+        assert_eq!(
+            install_guard(&catalog, &pending, &served, &[], &[], &ModelUsageIndex::default(), chrono::Utc::now()),
+            Err(GuardRefusal {
+                reason: HoldReason::Superseded,
+                models: Vec::new(),
+                surfaces: Vec::new(),
+            })
+        );
+    }
+
+    #[test]
+    fn test_a_standby_installs_no_pending_publication() {
+        use crate::server::mode::{
+            MODE_TEST_LOCK, ServerMode, current_activation_generation, mark_activation_ready, set_server_mode,
+        };
+        let _mode = MODE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let well = Well::start().await;
+                let _allowed = well.allow();
+                well.publish(2, 0.001);
+                let directory = tempfile::tempdir().unwrap();
+                let (task, _users) = task(&well, &directory, UpdateMode::Manual).await;
+                task.check_once().await;
+                set_update_mode(&task.post_install.catalog, UpdateMode::Automatic).unwrap();
+
+                set_server_mode(ServerMode::Standby);
+                let on_standby = install_pending(&task.refresher, &task.post_install).await;
+                let price_on_standby = input_price(&task);
+                set_server_mode(ServerMode::Active);
+                assert!(mark_activation_ready(current_activation_generation()));
+                let on_active = install_pending(&task.refresher, &task.post_install).await;
+
+                assert_eq!(on_standby, AutoInstall::Nothing);
+                assert_eq!(price_on_standby, None);
+                assert_eq!(on_active, AutoInstall::Installed { publication_sequence: 2 });
+            });
+    }
+
+    #[tokio::test]
+    async fn test_installing_a_pending_publication_the_source_replaced_installs_nothing() {
+        let well = Well::start().await;
+        let _allowed = well.allow();
+        well.publish(2, 0.001);
+        let directory = tempfile::tempdir().unwrap();
+        let (task, _users) = task(&well, &directory, UpdateMode::Manual).await;
+        task.check_once().await;
+        set_update_mode(&task.post_install.catalog, UpdateMode::Automatic).unwrap();
+        well.publish(3, 0.002);
+
+        let installed = install_pending(&task.refresher, &task.post_install).await;
+
+        assert_eq!(installed, AutoInstall::Nothing);
+        assert_eq!(input_price(&task), None);
     }
 
     #[tokio::test]
@@ -794,10 +891,11 @@ pub(crate) mod tests {
         let (task, _users) = task(&well, &directory, UpdateMode::Automatic).await;
         let catalog = &task.post_install.catalog;
         let usage = ModelUsageIndex::default();
-        let switch_then_guard = |stored: &[Value], published: &[Value]| -> Result<(), GuardRefusal> {
-            set_update_mode(catalog, UpdateMode::Manual).unwrap();
-            install_guard(catalog, stored, published, &usage, chrono::Utc::now())
-        };
+        let switch_then_guard =
+            |candidate: &CatalogManifest, stored: &[Value], published: &[Value]| -> Result<(), GuardRefusal> {
+                set_update_mode(catalog, UpdateMode::Manual).unwrap();
+                install_guard(catalog, candidate, candidate, stored, published, &usage, chrono::Utc::now())
+            };
 
         let failure = task
             .refresher

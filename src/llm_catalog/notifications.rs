@@ -338,6 +338,7 @@ fn failure_text(kind: RefreshFailureKind) -> &'static str {
         RefreshFailureKind::Conflict => "the stored model list stops the install",
         RefreshFailureKind::RetirementGuard => "a guard held it back",
         RefreshFailureKind::ManualMode => "the update mode was switched to manual",
+        RefreshFailureKind::Superseded => "a newer list replaced it",
     }
 }
 

@@ -133,7 +133,10 @@ impl PostInstall {
             Some(pipe_store) => scan_after_catalog_publish(pipe_store, &manifest.version_id).await,
             None => ModelUsageIndex::default(),
         };
-        let affected = affected_pipes(&usage, &lifecycle_providers(&changes.removed)).pipes;
+        let catalog = self
+            .catalog
+            .cached_providers();
+        let affected = affected_pipes(&usage, &lifecycle_providers(&changes.removed, &[catalog.as_slice()])).pipes;
         let retiring = retiring_models(&affected);
         let covered = surface_models(&affected);
         let surfaces: Vec<String> = affected

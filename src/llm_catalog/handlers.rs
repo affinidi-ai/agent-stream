@@ -23,8 +23,9 @@ use super::review::{
 };
 use super::store::{CatalogError, LlmProviderCatalog};
 use super::update_check::install_pending;
-use crate::auth_manager::middleware::AuthGuardOk;
-use crate::auth_manager::pat::PatResourceScope;
+use crate::auth_manager::middleware::{AuthGuardOk, pat_scope_allows};
+use crate::auth_manager::pat::{PatContext, PatResourceScope};
+use crate::rbac::Feature;
 use crate::tenancy::PatTenantContext;
 
 #[derive(Clone)]
@@ -67,9 +68,10 @@ fn catalog_error_response(err: CatalogError) -> axum::response::Response {
 fn refresh_failure_response(failure: RefreshFailure) -> axum::response::Response {
     let (status, message) = match failure.kind {
         RefreshFailureKind::Storage => (StatusCode::INTERNAL_SERVER_ERROR, STORAGE_ERROR.to_string()),
-        RefreshFailureKind::Conflict | RefreshFailureKind::RetirementGuard | RefreshFailureKind::ManualMode => {
-            (StatusCode::CONFLICT, failure.message)
-        }
+        RefreshFailureKind::Conflict
+        | RefreshFailureKind::RetirementGuard
+        | RefreshFailureKind::ManualMode
+        | RefreshFailureKind::Superseded => (StatusCode::CONFLICT, failure.message),
         RefreshFailureKind::Transport
         | RefreshFailureKind::Validation
         | RefreshFailureKind::Rollback
@@ -255,15 +257,50 @@ async fn published_providers(
     {
         return Ok(providers.clone());
     }
-    let providers = Arc::new(fetch_published(pending, refresher.allows_insecure_source()).await?);
+    let providers = Arc::new(fetch_published(&state.catalog, pending, refresher.allows_insecure_source()).await?);
     *reviewed = Some((pending.clone(), providers.clone()));
     Ok(providers)
 }
 
+/// Whether the caller may view Surfaces: its role holds `pipes.view` and the
+/// access token it used, when scoped, names it. An unknown caller may not.
+async fn sees_surfaces(
+    state: &LlmCatalogState,
+    caller: Option<&AuthGuardOk>,
+    pat: Option<&PatContext>,
+) -> bool {
+    let Some(AuthGuardOk(user_id)) = caller else {
+        return false;
+    };
+    match state
+        .post_install
+        .users
+        .load_user_by_id(user_id)
+        .await
+    {
+        Ok(Some(user)) => {
+            state
+                .post_install
+                .rbac
+                .has_permission(&user.role, &Feature::PipesView)
+                && pat_scope_allows(pat, &Feature::PipesView)
+        }
+        Ok(None) => false,
+        Err(e) => {
+            tracing::warn!(error = %e, "The caller could not be read; the review names no Surfaces");
+            false
+        }
+    }
+}
+
 /// The Surfaces the caller may list that use one of the `removed` models.
+/// `catalogs` are the providers the install leaves in place, so a model value
+/// another provider also lists names no Surface that does not name its
+/// provider.
 async fn affected_by(
     state: &LlmCatalogState,
     removed: &[RemovedModel],
+    catalogs: &[&[Value]],
     context: Option<&PatTenantContext>,
     scope: Option<&PatResourceScope>,
 ) -> Vec<crate::pipes::model_lifecycle::AffectedPipe> {
@@ -279,20 +316,25 @@ async fn affected_by(
     }
     let pipes = crate::pipes::model_usage::visible_pipes(pipe_store.list().await, context, scope);
     let index = crate::pipes::model_usage::scan(&pipes);
-    crate::pipes::model_lifecycle::affected_pipes(&index, &lifecycle_providers(removed)).pipes
+    crate::pipes::model_lifecycle::affected_pipes(&index, &lifecycle_providers(removed, catalogs)).pipes
 }
 
 /// GET /api/v1/llm-providers/refresh/review
 ///
-/// Download the pending publication without installing it and list, per
-/// provider, the models it adds and whether the provider is switched on.
-/// `new_model_count` counts only switched-on providers: an install adds the
-/// models of the others disabled. `removed_models` lists the installed models
-/// the publication newly marks deprecated or retired, and `affected_pipes`
-/// the Surfaces the caller may list that use them. Answers `404` while no
+/// Download the pending publication, run the checks an install applies
+/// without installing it, and list, per provider, the models it adds, each
+/// with its lifecycle, and whether the provider is switched on. A new
+/// provider a custom provider shadows is left out, as the install skips it.
+/// `new_model_count` counts only active models of switched-on providers: an
+/// install adds the models of the others disabled. `removed_models` lists the
+/// installed models the publication newly marks deprecated or retired, and
+/// `affected_pipes` the Surfaces the caller may list that use them; it is
+/// empty for a caller without `pipes.view`. Answers `404` while no
 /// publication is pending.
 pub async fn review_update(
     State(state): State<LlmCatalogState>,
+    caller: Option<Extension<AuthGuardOk>>,
+    pat: Option<Extension<PatContext>>,
     context: Option<Extension<PatTenantContext>>,
     scope: Option<Extension<PatResourceScope>>,
 ) -> impl IntoResponse {
@@ -311,19 +353,43 @@ pub async fn review_update(
         Ok(stored) => stored,
         Err(e) => return catalog_error_response(e),
     };
-    let providers = new_models(&stored, &published);
+    let custom = match state
+        .catalog
+        .custom_enum_values()
+    {
+        Ok(custom) => custom,
+        Err(e) => return catalog_error_response(e),
+    };
+    let providers = new_models(&stored, &published, &custom);
     let removed = removed_models(&stored, &published);
-    let affected = affected_by(
+    let affected = if sees_surfaces(
         &state,
-        &removed,
-        context
+        caller
             .as_ref()
-            .map(|Extension(context)| context),
-        scope
-            .as_ref()
-            .map(|Extension(scope)| scope),
+            .map(|Extension(caller)| caller),
+        pat.as_ref()
+            .map(|Extension(pat)| pat),
     )
-    .await;
+    .await
+    {
+        let runtime = state
+            .catalog
+            .cached_providers();
+        affected_by(
+            &state,
+            &removed,
+            &[published.as_slice(), runtime.as_slice()],
+            context
+                .as_ref()
+                .map(|Extension(context)| context),
+            scope
+                .as_ref()
+                .map(|Extension(scope)| scope),
+        )
+        .await
+    } else {
+        Vec::new()
+    };
     (
         StatusCode::OK,
         Json(serde_json::json!({
@@ -604,16 +670,22 @@ mod tests {
                 .into_owned()
         };
         let catalog = Arc::new(catalog(directory));
+        let users = PasskeyStorage::new(path("users"), path("avatars"))
+            .await
+            .unwrap();
+        crate::llm_catalog::notifications::tests::add_user(
+            &users,
+            ADMIN,
+            crate::auth::types::UserRole::Administrator,
+            crate::auth::types::UserStatus::Approved,
+        )
+        .await;
         LlmCatalogState {
             refresher: refresh_url.map(|url| Arc::new(CatalogRefresher::new(url.to_string(), true, &catalog))),
             post_install: Arc::new(PostInstall {
                 catalog: catalog.clone(),
                 notifications: None,
-                users: Arc::new(
-                    PasskeyStorage::new(path("users"), path("avatars"))
-                        .await
-                        .unwrap(),
-                ),
+                users: Arc::new(users),
                 rbac: Arc::new(RbacConfig::default()),
                 pipe_store,
             }),
@@ -622,13 +694,31 @@ mod tests {
         }
     }
 
+    /// An approved Administrator.
+    const ADMIN: &str = "admin";
+
     async fn review(
         state: &LlmCatalogState,
         context: Option<PatTenantContext>,
     ) -> (StatusCode, Value) {
-        let response = review_update(State(state.clone()), context.map(Extension), None)
-            .await
-            .into_response();
+        review_as(state, Some(ADMIN), None, context).await
+    }
+
+    async fn review_as(
+        state: &LlmCatalogState,
+        caller: Option<&str>,
+        pat: Option<PatContext>,
+        context: Option<PatTenantContext>,
+    ) -> (StatusCode, Value) {
+        let response = review_update(
+            State(state.clone()),
+            caller.map(|caller| Extension(AuthGuardOk(caller.to_string()))),
+            pat.map(Extension),
+            context.map(Extension),
+            None,
+        )
+        .await
+        .into_response();
         (response.status(), body(response).await)
     }
 
@@ -679,7 +769,7 @@ mod tests {
                 "name": "OPENAI",
                 "installed": true,
                 "switched_on": true,
-                "models": [{ "value": "gpt-5", "name": "gpt-5" }],
+                "models": [{ "value": "gpt-5", "name": "gpt-5", "status": "active" }],
             }])
         );
         assert_eq!(
@@ -703,6 +793,137 @@ mod tests {
             1
         );
         assert_eq!(status_of(&state).await["installed_version"], Value::Null, "the review installs nothing");
+    }
+
+    #[tokio::test]
+    async fn test_the_review_names_no_surfaces_to_a_caller_without_pipes_view() {
+        use crate::llm_catalog::update_check::tests::{Well, gpt_4o_retiring_soon, pipes_using_gpt_4o};
+        let well = Well::start().await;
+        let _allowed = well.allow();
+        well.publish_models(2, gpt_4o_retiring_soon());
+        let directory = tempfile::tempdir().unwrap();
+        let pipes = tempfile::tempdir().unwrap();
+        let state =
+            state_with_pipes(&directory, Some(&well.manifest_url()), Some(pipes_using_gpt_4o(&pipes).await)).await;
+        check(&state).await;
+        let catalog_only = PatContext(Some(vec![
+            Feature::LlmCatalogEdit
+                .as_str()
+                .to_string(),
+        ]));
+        let with_pipes = PatContext(Some(vec![
+            Feature::LlmCatalogEdit
+                .as_str()
+                .to_string(),
+            Feature::PipesView
+                .as_str()
+                .to_string(),
+        ]));
+
+        let (status, scoped) = review_as(&state, Some(ADMIN), Some(catalog_only), None).await;
+        let (_, unknown) = review_as(&state, Some("nobody"), None, None).await;
+        let (_, anonymous) = review_as(&state, None, None, None).await;
+        let (_, allowed) = review_as(&state, Some(ADMIN), Some(with_pipes), None).await;
+
+        assert_eq!(status, StatusCode::OK, "{scoped}");
+        assert_eq!(scoped["removed_models"][0]["value"], "gpt-4o");
+        assert_eq!(scoped["affected_pipes"], json!([]));
+        assert_eq!(unknown["affected_pipes"], json!([]));
+        assert_eq!(anonymous["affected_pipes"], json!([]));
+        assert_eq!(allowed["affected_pipes"][0]["pipe_id"], "alpha");
+    }
+
+    /// Review a publication deprecating OpenAI `gpt-4o`, with a Surface whose
+    /// semantic cache embedder names `gpt-4o` without a provider. With
+    /// `also_azure`, an Azure provider lists `gpt-4o` too.
+    async fn review_of_a_provider_less_reference(also_azure: bool) -> Value {
+        use crate::llm_catalog::review::tests::provider;
+        use crate::llm_catalog::update_check::tests::Well;
+        let well = Well::start().await;
+        let _allowed = well.allow();
+        let mut openai = provider("openai", &["gpt-4o", "gpt-5"], json!({}));
+        openai["models"][0]["status"] = json!("deprecated");
+        openai["models"][0]["retires_at"] = json!(chrono::Utc::now() + chrono::Duration::days(3));
+        let mut stored = vec![provider("openai", &["gpt-4o", "gpt-5"], json!({}))];
+        let mut published = vec![openai];
+        if also_azure {
+            stored.push(provider("azure", &["gpt-4o"], json!({})));
+            published.push(provider("azure", &["gpt-4o"], json!({})));
+        }
+        well.publish_document(2, &json!({ "providers": published }));
+        let directory = tempfile::tempdir().unwrap();
+        let pipes_directory = tempfile::tempdir().unwrap();
+        let pipe_store = crate::pipes::FileSystemPipeStore::new(
+            pipes_directory
+                .path()
+                .to_string_lossy()
+                .into_owned(),
+        )
+        .await
+        .unwrap();
+        let mut surface = crate::llm_catalog::guards::tests::surface_using("alpha", "gpt-5");
+        surface.cache = Some(
+            serde_json::from_value(json!({
+                "enabled": true,
+                "mode": "semantic",
+                "embedder": { "endpoint_url": "https://api.openai.com/v1/embeddings", "model": "gpt-4o" },
+            }))
+            .unwrap(),
+        );
+        pipe_store
+            .save(surface)
+            .await
+            .unwrap();
+        let state = state_with_pipes(&directory, Some(&well.manifest_url()), Some(Arc::new(pipe_store))).await;
+        std::fs::write(
+            directory
+                .path()
+                .join("llm.json"),
+            json!({ "providers": stored }).to_string(),
+        )
+        .unwrap();
+        check(&state).await;
+
+        let (status, answer) = review(&state, None).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["removed_models"][0]["value"], "gpt-4o");
+        answer
+    }
+
+    #[tokio::test]
+    async fn test_a_reference_without_a_provider_matches_a_model_only_one_provider_lists() {
+        let answer = review_of_a_provider_less_reference(false).await;
+
+        assert_eq!(answer["affected_pipes"][0]["pipe_id"], "alpha");
+    }
+
+    #[tokio::test]
+    async fn test_a_reference_without_a_provider_matches_no_model_another_provider_also_lists() {
+        let answer = review_of_a_provider_less_reference(true).await;
+
+        assert_eq!(answer["affected_pipes"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn test_a_review_the_install_would_refuse_is_a_bad_gateway() {
+        use crate::llm_catalog::update_check::tests::Well;
+        let well = Well::start().await;
+        let _allowed = well.allow();
+        well.publish_document(
+            2,
+            &json!({ "providers": [{
+                "enum_value": "openai",
+                "name": "OpenAI",
+                "default_base_url": "https://api.openai.com/v1",
+            }] }),
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(&directory, Some(&well.manifest_url())).await;
+        check(&state).await;
+
+        let (status, answer) = review(&state, None).await;
+
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{answer}");
     }
 
     #[tokio::test]

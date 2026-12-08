@@ -196,7 +196,7 @@ impl LlmProviderCatalog {
     /// Lowercased `enum_value` of every entry in `custom_llm.json`, valid or
     /// not, so a refresh never adds a provider that shadows one. An absent
     /// file has none; one that cannot be read or parsed is a conflict.
-    fn custom_enum_values(&self) -> Result<HashSet<String>, CatalogError> {
+    pub(crate) fn custom_enum_values(&self) -> Result<HashSet<String>, CatalogError> {
         let unreadable = |reason: String| {
             CatalogError::Conflict(format!(
                 "custom_llm.json {reason}; a refresh cannot add providers until it is fixed"
@@ -528,11 +528,8 @@ impl LlmProviderCatalog {
         &self,
         doc: Value,
     ) -> Result<BuiltinRefresh, CatalogError> {
-        validate_catalog_document(&doc)?;
-        validate_models_present(&doc)?;
-        validate_endpoint_paths(&doc)?;
         let checked = self
-            .check_added_providers(&doc)
+            .check_refresh(&doc)
             .await?;
 
         let _guard = self.write_lock.lock().await;
@@ -623,6 +620,21 @@ impl LlmProviderCatalog {
             skipped,
             sha256: sha256_hex(&serialized),
         })
+    }
+
+    /// The checks [`Self::refresh_builtin`] runs on a download before it takes
+    /// the write lock: schema, models on every provider, relative endpoint
+    /// paths, and [`Self::check_added_providers`], whose result it returns.
+    /// Writes nothing.
+    pub(crate) async fn check_refresh(
+        &self,
+        doc: &Value,
+    ) -> Result<HashMap<String, Value>, CatalogError> {
+        validate_catalog_document(doc)?;
+        validate_models_present(doc)?;
+        validate_endpoint_paths(doc)?;
+        self.check_added_providers(doc)
+            .await
     }
 
     /// Check every provider the download adds (not stored, not matching any
