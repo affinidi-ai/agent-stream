@@ -102,7 +102,9 @@ example `X-API-Key` or `Authorization`), `mcp_meta` (the MCP `_meta` object) or
 
 A header may carry the key bare or as a `Bearer` token, so `Authorization: <key>` and
 `Authorization: Bearer <key>` both authenticate. OpenAI SDK clients send the second form from
-their `api_key` setting, and the realtime route sends it for a key given as a subprotocol (see
+their `api_key` setting. The Anthropic Messages route sends it for a key given in `x-api-key`
+(see [Authentication header mapping](CLIENT_API_DIALECTS.md#authentication-header-mapping)),
+and the realtime route for a key given as a subprotocol (see
 [Realtime voice](#realtime-voice)). The token after the scheme is tried first, then the value
 as sent, so a stored key that itself starts with `Bearer ` still matches. Any other scheme,
 such as `Basic`, is compared as sent.

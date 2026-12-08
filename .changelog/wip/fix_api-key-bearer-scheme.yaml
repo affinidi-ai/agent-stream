@@ -8,10 +8,12 @@ changes:
       description: >-
         Caller Context with an API key, or with managed API keys, compared the configured header's
         value exactly as sent. When that header is `Authorization`, the dashboard default,
-        `Authorization: Bearer <key>` was refused, so OpenAI SDK clients needed a custom header
-        holding the bare key, and realtime voice calls that pass the key as a WebSocket
-        subprotocol were refused. A header value may now carry the key bare or as a `Bearer`
-        token. Bare keys keep working, and so does a stored key that itself starts with `Bearer `.
+        `Authorization: Bearer <key>` was refused. OpenAI SDK clients needed a custom header
+        holding the bare key, and Anthropic SDK clients sending `x-api-key` on Messages and
+        realtime voice calls passing the key as a WebSocket subprotocol were refused, because
+        the gateway turns both into a `Bearer` token. A header value may now carry the key bare
+        or as a `Bearer` token. Bare keys keep working, and so does a stored key that itself
+        starts with `Bearer `.
   removed: []
   security: []
   breaking: []
