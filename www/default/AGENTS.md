@@ -369,7 +369,8 @@ saved without the Router gets the base canvas's Router node on load
 (`snapshotFromWireVariant`), including a canvas with no `nodes` array. The enable flag is
 shared: switching Variants or saving copies the active canvas's Router flag to every
 snapshot, base included (`withRouterEnabledFrom`), since save reads it from the base
-canvas. Per-Variant modality and realtime settings round-trip through
+canvas. On load a Variant canvas's own Router flag is set to the base's, so a stale stored
+flag cannot reach the base and change routing on save. Per-Variant modality and realtime settings round-trip through
 the Variant canvas snapshot and `buildPipeVariantOverrides`
 (`src/components/builder/pipe-variants/pipeVariantMapping.ts`).
 
@@ -474,9 +475,11 @@ Retirement notices come from `GET /v1/pipes-model-lifecycle` through
   until the page reloads) and **Open LLM** (`node-attention-popover-open-button`), which
   selects the node and opens its panel. The popover is hidden while the node is selected.
   When the reference removed earliest is a failover or load-balancing target
-  (`NodeLifecycleModel.backup`), it reads "This LLM falls back to **{model}**, which will be
-  removed on {date}. After that, requests sent to it fail. Open the LLM to replace it in
-  failover or load balancing."
+  (`NodeLifecycleModel.backup`), it reads "This LLM uses **{model}**, a failover or
+  load-balancing target, which will be removed on {date}. From then on, every request to this
+  Surface fails. Open the LLM to replace it in failover or load balancing." (past: "Every
+  request to this Surface fails."), since a retired target refuses every request to the
+  Surface.
 - The LLM panel (`PipeUpstreamPanel`) shows `pipe-upstream-model-removal` from
   `modelLifecycleModels` / `removalPanelText`: "{model} will be removed on {date}" and
   "Choose another model in Model below, then save.", "**{model}** selected. Save the Surface
@@ -495,8 +498,9 @@ Retirement notices come from `GET /v1/pipes-model-lifecycle` through
   seeded: `modelRefTarget` maps the pointer to a Variant index and a node id
   (`pipe-upstream`, `pipe-router`, `pipe-judge`, `pipe-jury`, `pipe-juror-<i>`,
   `pipe-decider`, `pipe-candidate-<i>`, `pipe-prompt-guard-request`, or `__surface__` for
-  the cache embedder). The page switches to that Variant first, then opens the node's
-  full-page editor. The dashboard
+  the cache embedder). `modelRefDestination` turns the Variant index into the saved
+  Variant's id and opens nothing for a Variant deleted before saving. The page switches to
+  that Variant first, then opens the node's full-page editor. The dashboard
 has no rollback button.
 
 ## Monitoring pages

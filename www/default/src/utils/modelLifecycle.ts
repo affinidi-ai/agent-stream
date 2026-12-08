@@ -252,6 +252,25 @@ export interface SavedVariant {
   overrides?: VariantOverrides;
 }
 
+/**
+ * The Variant (`null` = base) and builder node a `model_ref` path opens. A
+ * Variant path is matched by saved position to that Variant's id. `null` when
+ * the path names no node, or a Variant that is not saved or was deleted in the
+ * editor (`editorVariantIds`) since the last save.
+ */
+export function modelRefDestination(
+  path: string,
+  savedVariants: SavedVariant[],
+  editorVariantIds: string[]
+): { variantId: string | null; nodeId: string } | null {
+  const target = modelRefTarget(path);
+  if (!target) return null;
+  if (target.variantIndex === null) return { variantId: null, nodeId: target.nodeId };
+  const variantId = savedVariants[target.variantIndex]?.id;
+  if (!variantId || !editorVariantIds.includes(variantId)) return null;
+  return { variantId, nodeId: target.nodeId };
+}
+
 /** How the dashboard saves every Variant: a complete snapshot with its own upstream. */
 const UNSAVED_VARIANT_OVERRIDES: VariantOverrides = { complete: true, pipe_type: {} };
 
@@ -360,10 +379,14 @@ export function removalAttentionText(
   if (model.backup) {
     return {
       title: past ? 'Model removed' : 'Model being removed',
-      lead: `This ${nodeLabel} falls back to `,
+      lead: `This ${nodeLabel} uses `,
       emphasis: model.model,
-      detail: `, which ${removalPhrase(model, now)}. ${
-        past ? 'Requests sent to it fail.' : 'After that, requests sent to it fail.'
+      // A retired failover or load-balancing target refuses every request to
+      // the Surface, not only those routed to it.
+      detail: `, a failover or load-balancing target, which ${removalPhrase(model, now)}. ${
+        past
+          ? 'Every request to this Surface fails.'
+          : 'From then on, every request to this Surface fails.'
       } Open the ${nodeLabel} to replace it in failover or load balancing.`,
     };
   }

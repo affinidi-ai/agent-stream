@@ -66,7 +66,14 @@ changes:
         removal date, or counting several models with the earliest date, and marks each affected row
         Needs attention. In the Surface editor, a node whose saved model is being removed gets a dashed
         amber ring, the LLM node shows a popover with Open LLM, and the LLM panel says what to do for
-        the model picked. The dashboard never suggests or switches to a replacement, and the warnings
+        the model picked. When that model is a failover or load-balancing target, the popover and panel
+        name it as one, warn that from its retirement date every request to the Surface fails, and ask
+        to replace that target. With a Variant selected, the editor also flags the models the Variant
+        takes from the base configuration: the base upstream when the Variant sets none, the base
+        Prompt Guard, Judge and Jury of a Variant saved without them that is not a complete snapshot,
+        and failover, load-balancing, Router and Decider models, which Variants never override. A
+        Variant not saved yet is treated as it will be saved, with its own LLM, and saved Variants are
+        matched by id. The dashboard never suggests or switches to a replacement, and the warnings
         clear once a save leaves the Surface off the model.
     - timestamp: '2026-12-01T17:00:00.000Z'
       title: ⭐ Notify Surface owners and integrations before a model retires
@@ -76,7 +83,11 @@ changes:
         naming the Surface, model and retirement date and linking to the configuration, without
         suggesting another model. Stages are deprecated, 30 days before, 7 days before and retirement
         day; each is sent once per Surface and model, recorded in model_lifecycle_notices.json. A
-        deprecation that an install already reported sends no separate deprecated-stage notification.
+        deprecation that an install notice named sends no separate deprecated-stage notification, but
+        only when every recipient got that notice: if it could not be given, or users already held a
+        notice for the same model list from an earlier install, each model gets its own. A Surface
+        owner whose role may not view Surfaces, and so was not told which models affect them, still
+        gets it.
         Surfaces can map the same stages, as model.deprecated, model.retiring and model.retired, to
         their integrations, with SURFACE_ID, SURFACE_NAME, MODEL, MODEL_LIFECYCLE_STAGE,
         MODEL_RETIRES_AT, MODEL_REPLACEMENT, MODEL_CONFIG_URL and TENANT_ID; an appliance with its own
@@ -160,8 +171,7 @@ changes:
       description: >-
         When more than 5 Surfaces are affected, the installed notice names only the first 3 retiring
         models, earliest retirement first. The other models now still get their own deprecated-stage
-        notice and model.deprecated event instead of being treated as announced, whatever their names'
-        alphabetical order.
+        notice instead of being treated as announced.
     - timestamp: '2026-12-03T14:10:00.000Z'
       title: Apply the 30-day notice rule to the first catalog publication
       description: >-

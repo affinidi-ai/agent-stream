@@ -166,7 +166,13 @@ function snapshotFromWireVariant(
   next.prompt_guard = ov.prompt_guard !== undefined ? (ov.prompt_guard as any) : base.prompt_guard;
   next.judge = ov.judge !== undefined ? (ov.judge as any) : base.judge;
   next.jury = ov.jury !== undefined ? (ov.jury as any) : base.jury;
-  next.canvas = ov.canvas !== undefined ? withInheritedNodes(ov.canvas, base.canvas) : base.canvas;
+  // The Router flag is shared and saved from the base, so a stale Variant flag
+  // takes the base's; otherwise switching away from the Variant would copy it
+  // to the base and flip routing on save.
+  next.canvas =
+    ov.canvas !== undefined
+      ? withRouterEnabledFrom(withInheritedNodes(ov.canvas, base.canvas), base.canvas)
+      : base.canvas;
   return next;
 }
 

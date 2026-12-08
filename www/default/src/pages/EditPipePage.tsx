@@ -35,7 +35,7 @@ import {
 import { useModelLifecycle } from './EditPipePage/hooks/useModelLifecycle';
 import {
   lifecycleVariant,
-  modelRefTarget,
+  modelRefDestination,
   nodeLifecycleBadges,
   nodeLifecycleModels,
   removalAttentionText,
@@ -660,14 +660,13 @@ const EditPipePage: React.FC = () => {
 
   const openModelRef = React.useCallback(
     (path: string, onCanvas: boolean) => {
-      const target = modelRefTarget(path);
+      const target = modelRefDestination(
+        path,
+        savedVariants,
+        snapshots.variants.map(v => v.id)
+      );
       if (!target) return;
-      const variantId =
-        target.variantIndex === null ? BASE_VARIANT_ID : savedVariants[target.variantIndex]?.id;
-      if (!variantId) return;
-      if (variantId !== BASE_VARIANT_ID && !snapshots.variants.some(v => v.id === variantId)) {
-        return;
-      }
+      const variantId = target.variantId ?? BASE_VARIANT_ID;
       if (variantId !== (snapshots.activeVariantId ?? BASE_VARIANT_ID)) {
         handleSwitchVariant(variantId);
       } else if (onCanvas) {

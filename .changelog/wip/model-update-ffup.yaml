@@ -1,35 +1,11 @@
 branch: model-update-ffup
 changes:
-  added:
-  changed:
-  removed:
-  security:
-  breaking:
+  added: []
+  changed: []
+  removed: []
+  security: []
+  breaking: []
   fixed:
-    - timestamp: '2026-12-03T15:00:00.000Z'
-      title: Flag models a Variant inherits from the base in the Surface editor
-      description: >-
-        With a Variant selected, the Surface editor now also rings the nodes and shows the LLM popover
-        for deprecated or retired models the Variant takes from the base configuration: the base
-        upstream when the Variant sets none, the base Prompt Guard, Judge and Jury of a Variant saved
-        without them that is not a complete snapshot, and failover, load-balancing, Router and Decider
-        models, which Variants never override. Before, only models the Variant set itself were flagged.
-        A Variant not saved yet is treated as it will be saved, with its own LLM, and saved Variants
-        are matched by id, so deleting a Variant before saving no longer shows another Variant's
-        warnings.
-    - timestamp: '2026-12-03T16:00:00.000Z'
-      title: Send deprecation notices when the install notice could not be given
-      description: >-
-        A model named in a model catalog installed notice skipped its own deprecated-stage notice
-        even when the installed notice could not be written. Those models now get their own
-        deprecated-stage notice and model.deprecated event in that case.
-    - timestamp: '2026-12-04T10:00:00.000Z'
-      title: Send deprecation notices when users already had the install notice
-      description: >-
-        Reinstalling a model list that users already had a notice for left them with the first notice,
-        which may not name a model that newly affects their Surfaces, yet that model's deprecated-stage
-        notice was skipped. Models are now treated as announced only when every recipient got the new
-        notice.
     - timestamp: '2026-12-04T10:00:00.000Z'
       title: Show the base Router on a Variant canvas saved without it
       description: >-
@@ -41,10 +17,6 @@ changes:
       description: >-
         Turning Enforce routing on or off with a Variant selected was lost on save, because the
         routing switch is saved from the base configuration. The Router switch is now shared by the
-        base and every Variant, so the change is saved.
-    - timestamp: '2026-12-04T10:00:00.000Z'
-      title: Name failover and load-balancing models as backups in the Surface editor
-      description: >-
-        When the model being removed is a failover or load-balancing target, the LLM popover and
-        panel now say the LLM falls back to it and ask to replace that target, instead of telling
-        the operator to change the main model, which would not remove it.
+        base and every Variant, so the change is saved. A Variant whose stored Router switch differs
+        from the base takes the base's when the Surface opens, so opening and saving it no longer
+        changes whether routing is enforced.

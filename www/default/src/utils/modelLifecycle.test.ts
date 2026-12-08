@@ -6,6 +6,7 @@ import {
   lifecycleNoticeLink,
   lifecycleSummary,
   lifecycleVariant,
+  modelRefDestination,
   modelRefTarget,
   nodeLifecycleBadges,
   nodeLifecycleModels,
@@ -174,6 +175,35 @@ describe('modelLifecycle', () => {
       expect(variantKeepsBase('/failover/targets/0/llm/model', frozen)).toBe(true);
       expect(variantKeepsBase('/routing_rules/0/target/llm/model', frozen)).toBe(true);
       expect(variantKeepsBase('/decider/llm/model', frozen)).toBe(true);
+    });
+  });
+
+  describe('modelRefDestination', () => {
+    const saved = [{ id: 'v-a' }, { id: 'v-b' }];
+
+    it('opens the base for a base path', () => {
+      expect(modelRefDestination('/judge/llm/model', saved, [])).toEqual({
+        variantId: null,
+        nodeId: 'pipe-judge',
+      });
+    });
+
+    it('finds a saved Variant by its saved position', () => {
+      expect(
+        modelRefDestination('/variants/1/overrides/pipe_type/provider/model', saved, ['v-b', 'v-a'])
+      ).toEqual({ variantId: 'v-b', nodeId: 'pipe-upstream' });
+    });
+
+    it('opens nothing for a Variant deleted before saving or never saved', () => {
+      const path = '/variants/1/overrides/pipe_type/provider/model';
+      expect(modelRefDestination(path, saved, ['v-a'])).toBeNull();
+      expect(
+        modelRefDestination('/variants/5/overrides/judge/llm/model', saved, ['v-a'])
+      ).toBeNull();
+    });
+
+    it('opens nothing for a path with no builder node', () => {
+      expect(modelRefDestination('/unknown/model', saved, ['v-a', 'v-b'])).toBeNull();
     });
   });
 
@@ -397,15 +427,28 @@ describe('modelLifecycle', () => {
       const backup = { ...saved, backup: true };
       expect(removalAttentionText(backup, 'LLM', NOW)).toEqual({
         title: 'Model being removed',
-        lead: 'This LLM falls back to ',
+        lead: 'This LLM uses ',
         emphasis: 'o4-mini',
         detail:
-          ', which will be removed on 15 Jan 2027. After that, requests sent to it fail. Open the LLM to replace it in failover or load balancing.',
+          ', a failover or load-balancing target, which will be removed on 15 Jan 2027. From then on, every request to this Surface fails. Open the LLM to replace it in failover or load balancing.',
       });
       expect(removalPanelText(backup, 'o3', { status: 'active' }, NOW)).toEqual({
         title: 'o4-mini will be removed on 15 Jan 2027',
         detail: 'Replace it in failover or load balancing, then save.',
       });
+    });
+
+    it('words the popover for a retired backup target', () => {
+      const retired = removalAttentionText(
+        { ...saved, status: 'retired', retires_at: '2026-06-01T00:00:00Z', backup: true },
+        'LLM',
+        NOW
+      );
+      expect(retired.title).toBe('Model removed');
+      expect(retired.lead).toBe('This LLM uses ');
+      expect(retired.detail).toContain('a failover or load-balancing target, which ');
+      expect(retired.detail).toContain('. Every request to this Surface fails. ');
+      expect(retired.detail).not.toContain('From then on');
     });
 
     it('words the popover for a future and a past removal', () => {

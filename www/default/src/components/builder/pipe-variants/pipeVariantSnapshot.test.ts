@@ -379,6 +379,32 @@ describe('wire variant mapping round-trip', () => {
 
     expect(snap.canvas).toEqual({ view: { k: 1 }, nodes: [router] });
   });
+
+  it("aligns a Variant's own Router flag with the base flag on load", () => {
+    const llm = { id: 'pipe-upstream', type: 'pipe-upstream' };
+    const router = (enabled: boolean) => ({
+      id: 'pipe-router',
+      type: 'pipe-router',
+      config: { enabled },
+    });
+    const parse = (baseEnabled: boolean, variantEnabled: boolean) => {
+      const form = baseForm({ canvas: { nodes: [llm, router(baseEnabled)] } });
+      const variantCanvas = { nodes: [llm, router(variantEnabled)] };
+      return parsePipeVariants(
+        {
+          ...form,
+          pipe_type: { provider: {} },
+          variants: [{ id: 'v-1', overrides: { complete: true, canvas: variantCanvas } }],
+        } as unknown as PipeConfig,
+        form,
+        [PROVIDER]
+      ).variantForms[0].snapshot.canvas;
+    };
+
+    expect(parse(true, false)).toEqual({ nodes: [llm, router(true)] });
+    expect(parse(false, true)).toEqual({ nodes: [llm, router(false)] });
+    expect(parse(true, true)).toEqual({ nodes: [llm, router(true)] });
+  });
 });
 
 describe('withRouterEnabledFrom', () => {
