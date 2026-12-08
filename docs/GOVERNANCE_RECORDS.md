@@ -110,7 +110,8 @@ An ordered list of stage entries. Each names its stage, for example `inbound`,
   `team_gate` block (`team_quota_exceeded`). One refused because its spend is not
   metered while a budget is enforced is a `metering` block (`batch_not_metered`,
   `endpoint_not_metered`, `model_not_metered`, `tool_not_metered`,
-  `modality_not_metered`, `context_not_metered`, `stored_context_not_metered`), so a
+  `modality_not_metered`, `context_not_metered`, `stored_context_not_metered`,
+  `option_not_metered`), so a
   readout tells the two apart.
 - For `llm_call`: `provider`, `model`, `retry_index`, and digests of the request and
   response bodies. Retry attempts appear as repeated `llm_call` entries.

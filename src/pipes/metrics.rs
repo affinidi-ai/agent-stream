@@ -73,29 +73,27 @@ fn spawn_failure_metric(
     provider: String,
     model: String,
 ) {
-    tokio::spawn(async move {
-        metrics_store.record_pipe_execution_reaching(
-            reach,
-            pipe_id,
-            Some(pipe_name),
-            provider,
-            model,
-            ConnectionStatus::Failed,
-            0,
-            None,
-            None,
-            0,
-            0,
-            0.0,
-            None,
-            None,
-            None,
-            0,
-            0,
-            0,
-            None,
-        );
-    });
+    metrics_store.record_pipe_execution_reaching(
+        reach,
+        pipe_id,
+        Some(pipe_name),
+        provider,
+        model,
+        ConnectionStatus::Failed,
+        0,
+        None,
+        None,
+        0,
+        0,
+        0.0,
+        None,
+        None,
+        None,
+        0,
+        0,
+        0,
+        None,
+    );
 }
 
 /// Pipe-specific metrics

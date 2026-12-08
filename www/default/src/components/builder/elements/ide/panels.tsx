@@ -264,6 +264,27 @@ const IdePersonalKeysSection: React.FC<Pick<ConfigPanelProps, 'config' | 'update
               tokens do not, so use oid there and identify each Member by it.
             </small>
           </div>
+          <div className="mb-2">
+            <label className="form-label small mb-1" htmlFor="ide-source-personal-keys-scope">
+              Scope the sign-in must grant
+            </label>
+            <input
+              id="ide-source-personal-keys-scope"
+              type="text"
+              className="form-control form-control-sm"
+              data-testid="ide-source-personal-keys-scope"
+              value={text('personal_keys_required_scope')}
+              onChange={e => updateField('personal_keys_required_scope', e.target.value)}
+              placeholder="Optional, e.g. personal_key.issue"
+            />
+            <small
+              className="form-text text-muted"
+              data-testid="ide-source-personal-keys-scope-hint"
+            >
+              Issue keys only to a sign-in whose token lists this scope in scp or scope. Entra lists
+              it without the api:// prefix. Publish the full scope in the OAuth metadata too.
+            </small>
+          </div>
           <div className="mb-0">
             <label className="form-label small mb-1" htmlFor="ide-source-personal-keys-lifetime">
               Days a key stays valid

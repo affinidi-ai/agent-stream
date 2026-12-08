@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { parseIssuedKey } from './claude_code_settings';
-import { PersonalKeyError, assertHttpsOrLoopback, issuePersonalKey, keyAccepted, readBodyText } from './personal_key';
+import { PersonalKeyError, assertHttpsOrLoopback, checkPersonalKey, issuePersonalKey, readBodyText } from './personal_key';
 
 const securityOptions = { lookup: async () => [{ address: '203.0.113.10' }] };
 const endpoint = new URL('https://agent-stream.example.com/ide');
@@ -181,11 +181,15 @@ test('readBodyText refuses more than 1 MiB and cancels the body stream', async (
   assert.equal(cancelled, true);
 });
 
-test('keyAccepted sends the key in its header to the models path and reads 401 as refused', async () => {
+test('checkPersonalKey sends the key in its header to the personal key path and returns the current projects', async () => {
   const key = parseIssuedKey(body);
-  await withFetch(new Response('{"error":{}}', { status: 401 }), async (captured) => {
-    assert.equal(await keyAccepted(endpoint, '/v1/models', key, securityOptions), false);
-    assert.equal(captured.url, 'https://agent-stream.example.com/ide/v1/models');
+  const status = { identity: 'dana@example.com', projects: [{ id: 'b3f1c2d4', name: 'Search' }], project_required: false };
+  await withFetch(json(200, status), async (captured) => {
+    assert.deepEqual(await checkPersonalKey(endpoint, '/v1/personal-key', key, securityOptions), {
+      projects: [{ id: 'b3f1c2d4', name: 'Search' }],
+      project_required: false,
+    });
+    assert.equal(captured.url, 'https://agent-stream.example.com/ide/v1/personal-key');
     assert.equal(captured.init?.method, 'GET');
     assert.equal(captured.init?.redirect, 'manual');
     const headers = captured.init?.headers as Record<string, string>;
@@ -194,27 +198,50 @@ test('keyAccepted sends the key in its header to the models path and reads 401 a
   });
 });
 
-test('keyAccepted keeps the key for any status other than 401', async () => {
+test('checkPersonalKey reads 401 as a key that is no longer accepted', async () => {
   const key = parseIssuedKey(body);
-  for (const status of [200, 403, 404, 429, 500, 503]) {
-    await withFetch(new Response('{}', { status }), async () => {
-      assert.equal(await keyAccepted(endpoint, '/v1/models', key, securityOptions), true, `HTTP ${status}`);
-    });
-  }
-  await withFetch(new Response('', { status: 302, headers: { Location: 'https://evil.example.com' } }), async () => {
-    assert.equal(await keyAccepted(endpoint, '/v1/models', key, securityOptions), true);
+  await withFetch(json(401, { error: { code: 'key_not_accepted' } }), async () => {
+    assert.equal(await checkPersonalKey(endpoint, '/v1/personal-key', key, securityOptions), undefined);
   });
 });
 
-test('keyAccepted throws on a network error and refuses to leave the endpoint', async () => {
+test('checkPersonalKey passes on a 403 with its message and fails on any other answer', async () => {
+  const key = parseIssuedKey(body);
+  await withFetch(json(403, { error: { message: 'Your access is disabled [here](command:x)' } }), async () => {
+    await assert.rejects(
+      checkPersonalKey(endpoint, '/v1/personal-key', key, securityOptions),
+      (error: unknown) =>
+        error instanceof PersonalKeyError && error.status === 403 && error.message === 'Your access is disabled here(command:x)',
+    );
+  });
+  for (const status of [404, 429, 500, 503]) {
+    await withFetch(json(status, {}), async () => {
+      await assert.rejects(
+        checkPersonalKey(endpoint, '/v1/personal-key', key, securityOptions),
+        (error: unknown) => !(error instanceof PersonalKeyError) && error instanceof Error && error.message.includes(`HTTP ${status}`),
+      );
+    });
+  }
+  await withFetch(new Response('', { status: 302, headers: { Location: 'https://evil.example.com' } }), async () => {
+    await assert.rejects(checkPersonalKey(endpoint, '/v1/personal-key', key, securityOptions), /HTTP 302/);
+  });
+  await withFetch(new Response('not json', { status: 200 }), async () => {
+    await assert.rejects(checkPersonalKey(endpoint, '/v1/personal-key', key, securityOptions), /not valid JSON/);
+  });
+});
+
+test('checkPersonalKey throws on a network error and refuses to leave the endpoint', async () => {
   const key = parseIssuedKey(body);
   await withFetch(() => Promise.reject(new TypeError('fetch failed')), async () => {
-    await assert.rejects(keyAccepted(endpoint, '/v1/models', key, securityOptions), /fetch failed/);
+    await assert.rejects(checkPersonalKey(endpoint, '/v1/personal-key', key, securityOptions), /fetch failed/);
   });
   await withFetch(json(200, {}), async (captured) => {
-    await assert.rejects(keyAccepted(endpoint, 'https://evil.example.com/v1/models', key, securityOptions), /absolute URL/);
     await assert.rejects(
-      keyAccepted(new URL('http://agent-stream.example.com/ide'), '/v1/models', key, securityOptions),
+      checkPersonalKey(endpoint, 'https://evil.example.com/v1/personal-key', key, securityOptions),
+      /absolute URL/,
+    );
+    await assert.rejects(
+      checkPersonalKey(new URL('http://agent-stream.example.com/ide'), '/v1/personal-key', key, securityOptions),
       /HTTPS/,
     );
     assert.equal(captured.url, undefined);

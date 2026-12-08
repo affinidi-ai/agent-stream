@@ -1,0 +1,121 @@
+branch: fix/ide-review-follow-ups
+changes:
+  added:
+    - timestamp: '2026-12-07T12:20:31.000Z'
+      title: Check a personal key and read its current projects with GET personal-key
+      description: >-
+        An IDE Surface that issues personal keys now answers `GET {route}/v1/personal-key` with
+        the key in its key header. It says whom the key names and which projects they may name
+        now, without the key, so a client holding a cached key learns that the key is still
+        accepted and sees Teams the developer joined or left since it was issued. A missing,
+        unknown, revoked, expired or operator key is refused with 401 `key_not_accepted`, and a
+        disabled Member with 403.
+  changed:
+    - timestamp: '2026-12-07T12:20:31.000Z'
+      title: Refresh projects and check the key whenever Claude Code clients reuse it
+      description: >-
+        The VS Code extension and the claude-code-connect helper now check a cached personal key
+        with `GET {route}/v1/personal-key` instead of the models path, take the developer's
+        current projects from the answer, and stop with Agent Stream's message when the
+        developer's access is disabled. The extension's background refresh also checks the key
+        and silently reissues one the IDE Surface no longer accepts, instead of only renewing by
+        expiry.
+  fixed:
+    - timestamp: '2026-12-07T12:35:00.000Z'
+      title: Send the high thinking budget when a request asks for xhigh or max effort
+      description: >-
+        An `xhigh` or `max` reasoning effort sent to a model that takes a thinking-token budget
+        (Claude 4.5 and earlier, Gemini) went out with the medium budget of 4096 tokens, less
+        than `high` gets. Both now take the `high` budget of 16384 tokens, which is also what
+        policy already saw.
+    - timestamp: '2026-12-07T12:20:31.000Z'
+      title: Use the local project when the committed one is not the developer's
+      description: >-
+        When the committed `.claude/settings.json` named a project that is not one of the
+        developer's, both Claude Code clients ignored the project already in
+        `.claude/settings.local.json` and asked again. They now try the local one next.
+    - timestamp: '2026-12-07T12:45:00.000Z'
+      title: Count tokens through an IDE Surface when the operator's key budget is spent
+      description: >-
+        A token count through an IDE Surface's Anthropic pass-through on the operator's key was
+        refused once the platform-key budget in scope was spent, and one naming an
+        `inference_geo` was refused as unmetered, although the provider bills nothing for it. A
+        token count is now sent whatever the platform-key budget, and none of the pass-through
+        metering checks apply to it. Surface usage limits and the team gate still apply, as to
+        any request.
+    - timestamp: '2026-12-07T12:45:00.000Z'
+      title: Start without waiting for the OpenID provider to answer
+      description: >-
+        With dashboard OpenID Connect sign-in configured, startup waited for the provider's
+        discovery document before serving. The provider is now checked in the background, so a
+        slow or unreachable provider no longer delays the appliance.
+    - timestamp: '2026-12-07T12:45:00.000Z'
+      title: Answer 503 when an OpenID token response is cut off
+      description: >-
+        A token endpoint answer that cannot be read in full is now treated as the provider not
+        being reached: the sign-in callback answers 503 and discovery is refreshed, instead of
+        a 500. An answer over 256 KiB is still a 500.
+    - timestamp: '2026-12-08T09:30:00.000Z'
+      title: Round Retry-After up when refusing too many sign-in requests
+      description: >-
+        A throttled sign-in request's `Retry-After` dropped the part second left, so a client
+        that waited exactly that long could be refused again. It is now rounded up to the next
+        whole second.
+  removed: []
+  security:
+    - timestamp: '2026-12-07T12:35:00.000Z'
+      title: Throttle personal key requests and hide other tenants' Members from them
+      description: >-
+        `POST {route}/v1/personal-key` now allows each client address 30 requests a minute,
+        answering 429 with `Retry-After` past that, so unauthenticated callers cannot flood the
+        audit log or hold up other developers' keys. On an IDE Surface owned by a tenant, a
+        Member or Team another tenant owns is treated as absent, so the answer no longer lists
+        another tenant's Team names and ids or reveals that their Member is disabled. Affects no
+        released version.
+    - timestamp: '2026-12-07T12:35:00.000Z'
+      title: Refuse unmetered Anthropic pass-through options on the operator's key
+      description: >-
+        On a platform key while a budget is in scope, an IDE Surface's Anthropic pass-through
+        now refuses a request with an `inference_geo` other than `global` or with server-side
+        `fallbacks` with 403 `option_not_metered`. Both bill above the catalog price that
+        budgets meter. They are refused rather than dropped, so a caller's data-residency
+        request is never ignored. Affects no released version.
+    - timestamp: '2026-12-07T12:45:00.000Z'
+      title: Lower the role of an OpenID user whose sign-in is refused
+      description: >-
+        Affects 1.0.1 and 1.0.2, fixed in the next release. When `required_claims` or `role_mapping` refuses an OpenID Connect sign-in, an existing
+        dashboard user's stored role is now lowered to `user`, as SAML sign-in already does, so
+        access tokens bound to them lose the old role's rights.
+    - timestamp: '2026-12-07T12:45:00.000Z'
+      title: Limit how often missing or expired signing keys are fetched
+      description: >-
+        Affects 1.0.2 and earlier, fixed in the next release. Remote JWKS are now kept at least a minute whatever `max-age` says, keys not yet
+        fetched or expired are fetched by one request at a time for each strategy, and after a
+        failed fetch requests are refused for 10 seconds, so unauthenticated requests cannot
+        multiply load on a failing key server.
+    - timestamp: '2026-12-07T12:45:00.000Z'
+      title: Keep dashboard sign-out local for another provider's session
+      description: >-
+        Affects 1.0.1 and 1.0.2, fixed in the next release. Signing out of the dashboard now sends the browser to the OpenID provider's end-session
+        address, with the session's ID token as `id_token_hint`, only for a session from the
+        configured issuer, and no longer adds a `state` that was never checked.
+    - timestamp: '2026-12-08T11:30:00.000Z'
+      title: Count only the Surface tenant's Members and Teams in the team gate
+      description: >-
+        Affects 1.0.2 and earlier, fixed in the next release. On a Surface owned by a tenant,
+        the team gate counted every Team of the caller's Member, including Teams another tenant
+        owns, for access, token caps, budgets and recorded usage, and could match the caller to
+        another tenant's Member. It now counts only Members and Teams owned by the Surface's
+        tenant or by no tenant: another tenant's Member is an unrecognised caller, and another
+        tenant's Team is neither checked, charged nor allowed as the request's project. A
+        request a tenant's IDE Surface dispatches, and its model list, count by the IDE
+        Surface's tenant, also on a shared member Surface.
+    - timestamp: '2026-12-08T12:30:00.000Z'
+      title: Let an IDE Surface issue personal keys only to sign-ins with a set scope
+      description: >-
+        Affects no released version. `personal_keys.required_scope` names a scope the sign-in
+        token must grant, in its `scp` or `scope` claim, before a personal key is issued; a
+        token without it is refused with 403 `sign_in_refused`. Without the setting any token
+        that passes the sign-in check gets a key, including one another tool obtained for the
+        same API. The dashboard's Access Point panel sets it.
+  breaking: []

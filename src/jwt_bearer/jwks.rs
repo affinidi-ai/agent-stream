@@ -5,12 +5,17 @@
 //! is not in the current cache.
 //!
 //! # Cache TTL
-//! The TTL is taken from the `Cache-Control: max-age=N` response header.
-//! When the header is absent, a default of **86 400 seconds (24 h)** is used.
+//! The TTL is taken from the `Cache-Control: max-age=N` response header, but
+//! is never shorter than [`MIN_TTL`]. When the header is absent, a default of
+//! **86 400 seconds (24 h)** is used.
 //!
 //! A `kid` missing from fresh keys causes at most one re-fetch per
 //! [`UNKNOWN_KID_REFETCH_COOLDOWN`] for each cache entry, so tokens naming
 //! made-up `kid` values cannot make every request fetch from the key server.
+//! Keys that are missing or expired are fetched by one request at a time for
+//! each strategy, and not again within [`FAILED_FETCH_COOLDOWN`] of a failed
+//! fetch, so requests cannot multiply the load on a key server that is slow
+//! or failing.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -35,6 +40,20 @@ const DEFAULT_TTL_SECS: u64 = 86_400;
 /// The shortest time between two re-fetches caused by a `kid` that fresh keys
 /// lack, so a rotated key is picked up within this long of its first use.
 pub const UNKNOWN_KID_REFETCH_COOLDOWN: Duration = Duration::from_secs(60);
+
+/// The shortest time fetched keys are kept, whatever `max-age` says, so a key
+/// server sending `max-age=0` or a few seconds cannot make requests fetch
+/// constantly. A key the server withdraws is accepted until the cached keys
+/// expire: after `max-age`, never sooner than this, or after a day when the
+/// server sends none. A key it adds is fetched on its first use, at most once
+/// per [`UNKNOWN_KID_REFETCH_COOLDOWN`].
+pub const MIN_TTL: Duration = Duration::from_secs(60);
+
+/// How long after a failed fetch of missing or expired keys requests are
+/// refused without fetching again: long enough that a failing key server is
+/// asked a few times a minute, short enough that a passing failure clears
+/// quickly.
+pub const FAILED_FETCH_COOLDOWN: Duration = Duration::from_secs(10);
 
 // ── JSON Web Key types ────────────────────────────────────────────────────────
 
@@ -101,12 +120,18 @@ impl CacheEntry {
 
 // ── JwksClient ────────────────────────────────────────────────────────────────
 
+/// The right to fetch one strategy's missing or expired keys, holding when
+/// the last such fetch failed.
+type FetchSlot = Arc<tokio::sync::Mutex<Option<Instant>>>;
+
 /// Thread-safe JWKS client with per-strategy caching.
 #[derive(Clone)]
 pub struct JwksClient {
     http: reqwest::Client,
     /// strategy_id → cache entry
     cache: Arc<RwLock<HashMap<String, CacheEntry>>>,
+    /// strategy_id → fetch slot
+    fetch_slots: Arc<std::sync::Mutex<HashMap<String, FetchSlot>>>,
 }
 
 impl JwksClient {
@@ -115,7 +140,20 @@ impl JwksClient {
         Self {
             http,
             cache: Arc::new(RwLock::new(HashMap::new())),
+            fetch_slots: Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
+    }
+
+    fn fetch_slot(
+        &self,
+        strategy_id: &str,
+    ) -> FetchSlot {
+        self.fetch_slots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(strategy_id.to_string())
+            .or_default()
+            .clone()
     }
 
     /// Fetch JWKS from `jwks_uri` without caching.
@@ -157,6 +195,10 @@ impl JwksClient {
         strategy_id: &str,
     ) {
         let mut cache = self.cache.write().await;
+        self.fetch_slots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(strategy_id);
         if cache
             .remove(strategy_id)
             .is_some()
@@ -171,6 +213,9 @@ impl JwksClient {
     /// 2. If missing or expired, or if `kid` is not found, re-fetch once. A `kid`
     ///    that fresh keys lack re-fetches only when the entry was not itself
     ///    re-fetched for an unknown `kid` within [`UNKNOWN_KID_REFETCH_COOLDOWN`].
+    ///    Missing or expired keys are fetched by one request at a time, whose
+    ///    result the others waiting use, and not within [`FAILED_FETCH_COOLDOWN`]
+    ///    of a failed fetch, when [`JwtBearerError::JwksFetchFailed`] is returned.
     /// 3. If `kid` is still absent after a re-fetch, return [`JwtBearerError::KeyNotFound`];
     ///    when the cooldown prevents the re-fetch, return
     ///    [`JwtBearerError::KeyNotFoundDuringCooldown`].
@@ -224,11 +269,49 @@ impl JwksClient {
             }
         }
 
+        // Missing or expired keys: take this strategy's fetch slot, then use
+        // keys another request fetched while this one waited, or refuse while
+        // a failed fetch is recent.
+        let mut last_failure = match unknown_kid_refetch_at {
+            Some(_) => None,
+            None => {
+                let last_failure = self
+                    .fetch_slot(strategy_id)
+                    .lock_owned()
+                    .await;
+                if let Some(entry) = self
+                    .cache
+                    .read()
+                    .await
+                    .get(strategy_id)
+                    .filter(|entry| !entry.is_expired())
+                {
+                    return entry
+                        .keys
+                        .get(kid)
+                        .cloned()
+                        .ok_or_else(|| JwtBearerError::KeyNotFound(kid.to_string()));
+                }
+                if last_failure.is_some_and(|at| at.elapsed() < FAILED_FETCH_COOLDOWN) {
+                    return Err(JwtBearerError::JwksFetchFailed(
+                        "the last fetch failed moments ago; the keys are fetched again shortly".to_string(),
+                    ));
+                }
+                Some(last_failure)
+            }
+        };
+
         // Slow path — re-fetch and write
         info!("Fetching JWKS for strategy {} from {}", strategy_id, jwks_uri);
-        let mut entry = self
+        let fetched = self
             .fetch_and_build_entry(jwks_uri)
-            .await?;
+            .await;
+        if let Some(last_failure) = last_failure.as_mut() {
+            **last_failure = fetched
+                .is_err()
+                .then(Instant::now);
+        }
+        let mut entry = fetched?;
         entry.unknown_kid_refetch_at = unknown_kid_refetch_at;
 
         let jwk = entry.keys.get(kid).cloned();
@@ -258,7 +341,7 @@ impl JwksClient {
 
         // Parse Cache-Control: max-age=N
         let ttl = parse_max_age(response.headers()).unwrap_or(DEFAULT_TTL_SECS);
-        let ttl = Duration::from_secs(ttl);
+        let ttl = Duration::from_secs(ttl).max(MIN_TTL);
 
         if !response.status().is_success() {
             return Err(JwtBearerError::JwksFetchFailed(format!("JWKS endpoint returned HTTP {}", response.status())));
@@ -567,6 +650,98 @@ mod tests {
             .get_key("provider-f", &jwks_uri, "key-1")
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_short_max_age_keeps_the_keys_for_the_minimum_time() {
+        let (base, _server) = start_jwks_server(rsa_jwks_body("key-1", DUMMY_N, DUMMY_E), Some(0)).await;
+        let client = JwksClient::new(reqwest::Client::new());
+
+        client
+            .get_key("provider-min", &format!("{base}/.well-known/jwks.json"), "key-1")
+            .await
+            .unwrap();
+
+        let cache = client.cache.read().await;
+        let entry = cache
+            .get("provider-min")
+            .unwrap();
+        assert_eq!(entry.ttl, MIN_TTL);
+        assert!(!entry.is_expired());
+    }
+
+    #[tokio::test]
+    async fn a_failed_fetch_of_missing_keys_is_not_repeated_within_the_cooldown() {
+        let body = std::sync::Arc::new(std::sync::Mutex::new("not a key set".to_string()));
+        let (jwks_uri, fetches, _server) = counting_jwks_server(body.clone()).await;
+        let client = JwksClient::new(reqwest::Client::new());
+
+        for attempt in 0..3 {
+            assert!(
+                matches!(
+                    client
+                        .get_key("provider-down", &jwks_uri, "key-1")
+                        .await,
+                    Err(JwtBearerError::JwksFetchFailed(_))
+                ),
+                "attempt {attempt}"
+            );
+        }
+        assert_eq!(fetches.load(std::sync::atomic::Ordering::SeqCst), 1, "one fetch within the cooldown");
+
+        *body.lock().unwrap() = rsa_jwks_body("key-1", DUMMY_N, DUMMY_E);
+        *client
+            .fetch_slot("provider-down")
+            .lock()
+            .await = Some(Instant::now() - FAILED_FETCH_COOLDOWN);
+        client
+            .get_key("provider-down", &jwks_uri, "key-1")
+            .await
+            .unwrap();
+        assert_eq!(fetches.load(std::sync::atomic::Ordering::SeqCst), 2, "after the cooldown the keys are fetched");
+        assert!(
+            client
+                .fetch_slot("provider-down")
+                .lock()
+                .await
+                .is_none(),
+            "a fetch that works clears the failure"
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_requests_for_missing_or_expired_keys_make_one_fetch() {
+        let body = std::sync::Arc::new(std::sync::Mutex::new(rsa_jwks_body("key-1", DUMMY_N, DUMMY_E)));
+        let (jwks_uri, fetches, _server) = counting_jwks_server(body).await;
+        let client = JwksClient::new(reqwest::Client::new());
+        let lookups = |client: &JwksClient| {
+            futures::future::join_all((0..20).map(|_| {
+                let client = client.clone();
+                let jwks_uri = jwks_uri.clone();
+                tokio::spawn(async move {
+                    client
+                        .get_key("provider-x", &jwks_uri, "key-1")
+                        .await
+                })
+            }))
+        };
+
+        for lookup in lookups(&client).await {
+            assert!(lookup.unwrap().is_ok());
+        }
+        assert_eq!(fetches.load(std::sync::atomic::Ordering::SeqCst), 1, "missing keys");
+
+        client
+            .cache
+            .write()
+            .await
+            .get_mut("provider-x")
+            .unwrap()
+            .fetched_at = Instant::now() - Duration::from_secs(DEFAULT_TTL_SECS + 1);
+        for lookup in lookups(&client).await {
+            assert!(lookup.unwrap().is_ok());
+        }
+        assert_eq!(fetches.load(std::sync::atomic::Ordering::SeqCst), 2, "expired keys");
     }
 
     #[tokio::test]

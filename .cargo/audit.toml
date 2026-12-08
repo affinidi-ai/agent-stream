@@ -53,23 +53,5 @@ ignore = [
     # https://rustsec.org/advisories/RUSTSEC-2026-0620
     "RUSTSEC-2026-0620",
 
-    # serde_json <1.0.157 — Deserializing RawValue from Map skips JSON validation.
-    # Fixed only in >=1.0.157, which no zen-engine/zen-expression release builds with:
-    # every zen-types release, up to 2.1.8, calls Number::from_string_unchecked, which
-    # 1.0.157 made private. Not reachable here: this crate never deserializes RawValue
-    # from a serde_json Map.
-    # Remove once a zen release builds with serde_json >=1.0.157, and bump serde_json.
-    # https://rustsec.org/advisories/RUSTSEC-2026-0649
-    "RUSTSEC-2026-0649",
-
-    # serde_json <1.0.157 — A Value parsed from untrusted input can overflow the stack
-    # through the RawValue marker, bypassing the nesting limit. Reachable: axum enables
-    # serde_json's raw_value feature and request bodies are parsed as Value, so a crafted
-    # body can crash the appliance. Accepted only until the fix can be taken; blocked on
-    # zen-types as for RUSTSEC-2026-0649.
-    # Remove once a zen release builds with serde_json >=1.0.157, and bump serde_json.
-    # https://rustsec.org/advisories/RUSTSEC-2026-0650
-    "RUSTSEC-2026-0650",
-
 ]
 informational_warnings = ["unmaintained", "unsound", "notice"]

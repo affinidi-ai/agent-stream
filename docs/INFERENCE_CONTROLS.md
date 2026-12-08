@@ -54,9 +54,9 @@ gets `reasoning.max_tokens` set to the cap and its effort lowered to match; `0` 
 the cap. The cap's effort is the highest effort whose budget fits the cap (a cap of 8192
 gives `medium`). It is applied to `reasoning.effort`, the `reasoning_effort` scalar,
 `output_config.effort` and the effort a budget alone implies (a 12000 budget under a 12000 cap runs as `medium`), and lowering an effort never raises the budget it implied.
-An effort above `high` (`xhigh`, `max`) has no budget of its own: a cap at or below the
-`high` budget (16384) lowers it to the cap's effort, keeping any smaller explicit budget,
-and a larger cap lets it through. Parameter override policy can also set or force
+An effort above `high` (`xhigh`, `max`) has no budget of its own and takes the `high`
+budget: a cap at or below the `high` budget (16384) lowers it to the cap's effort with the
+cap as its budget, keeping any smaller explicit budget, and a larger cap lets it through. Parameter override policy can also set or force
 `reasoning_effort`
 (`reasoning_effort` and `reasoning_effort_value` on `ParameterOverrideConfig`).
 
@@ -68,8 +68,9 @@ and a larger cap lets it through. Parameter override policy can also set or forc
 | Anthropic, and Claude on Bedrock | `thinking` in the shape the model takes (`shape_anthropic_body`, see below): the request's model on Anthropic, the Surface's configured model on Bedrock, where the model id is in the URL | `temperature` and `top_p` are removed while thinking is on. |
 | Gemini | `thinkingConfig: { thinkingBudget, includeThoughts }` (`gemini_thinking_config`) | `includeThoughts` is `false` when `exclude` is set; a disabled request sends `thinkingBudget: 0`. |
 
-Effort maps to a budget as `minimal` 512, `low` 1024, `medium` 4096, `high` 16384
-(`effort_to_budget`); a budget maps back to the nearest effort (`budget_to_effort`).
+Effort maps to a budget as `minimal` 512, `low` 1024, `medium` 4096, and `high`, `xhigh`
+and `max` 16384 (`effort_to_budget`), so a higher effort never sends a smaller budget; a
+budget maps back to the nearest effort (`budget_to_effort`).
 
 Claude models take thinking in one of three shapes, read from the model id by
 `AnthropicThinking::for_model`. Direct, Bedrock (`us.anthropic.claude-…`) and Vertex

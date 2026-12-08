@@ -233,6 +233,26 @@ pub fn can_reference(
     }
 }
 
+/// Whether a Surface owned by `surface_tenant_id` may count a Member or Team
+/// owned by `owner_tenant_id` when it serves a request: one of its own
+/// tenant's, or one owned by no tenant. A Surface owned by no tenant counts any.
+pub fn visible_on_surface(
+    surface_tenant_id: Option<&str>,
+    owner_tenant_id: Option<&str>,
+) -> bool {
+    surface_tenant_id.is_none_or(|surface| owner_tenant_id.is_none_or(|owner| owner == surface))
+}
+
+/// The tenant a member Surface's team gate counts Members and Teams for when
+/// an IDE Surface owned by `ide_tenant_id` dispatches to it: the IDE Surface's
+/// own tenant, which also binds a shared member, else the member's.
+pub fn dispatched_surface_tenant<'a>(
+    ide_tenant_id: Option<&'a str>,
+    member_tenant_id: Option<&'a str>,
+) -> Option<&'a str> {
+    ide_tenant_id.or(member_tenant_id)
+}
+
 pub fn scope_allows_resource(
     scope: Option<&PatResourceScope>,
     context: Option<&PatTenantContext>,
@@ -277,6 +297,23 @@ pub fn tenant_for_create(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tenants_surface_counts_only_its_own_and_untenanted_members_and_teams() {
+        assert!(visible_on_surface(None, None));
+        assert!(visible_on_surface(None, Some("tenant-b")));
+        assert!(visible_on_surface(Some("tenant-a"), None));
+        assert!(visible_on_surface(Some("tenant-a"), Some("tenant-a")));
+        assert!(!visible_on_surface(Some("tenant-a"), Some("tenant-b")));
+    }
+
+    #[test]
+    fn a_tenants_ide_surface_binds_its_shared_members_to_its_tenant() {
+        assert_eq!(dispatched_surface_tenant(Some("tenant-a"), None), Some("tenant-a"));
+        assert_eq!(dispatched_surface_tenant(Some("tenant-a"), Some("tenant-a")), Some("tenant-a"));
+        assert_eq!(dispatched_surface_tenant(None, Some("tenant-b")), Some("tenant-b"));
+        assert_eq!(dispatched_surface_tenant(None, None), None);
+    }
 
     /// Seeing the appliance-wide rules that bind you is not permission to
     /// rewrite them.

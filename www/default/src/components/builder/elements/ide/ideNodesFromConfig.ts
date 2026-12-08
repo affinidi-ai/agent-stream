@@ -124,6 +124,7 @@ export interface IdeConfigLike {
         };
         identity_claim?: string;
         lifetime_days?: number;
+        required_scope?: string;
       } | null;
     };
     [k: string]: unknown;
@@ -190,6 +191,7 @@ export function nodesFromIde(
       personal_keys_identity_claim: personalKeys?.identity_claim ?? DEFAULT_PERSONAL_KEY_CLAIM,
       personal_keys_lifetime_days:
         personalKeys?.lifetime_days ?? DEFAULT_PERSONAL_KEY_LIFETIME_DAYS,
+      personal_keys_required_scope: personalKeys?.required_scope ?? '',
       personal_keys_sign_in: personalKeys?.sign_in ?? {},
     },
   };
@@ -663,6 +665,8 @@ export interface IdePersonalKeysChange {
   };
   identity_claim: string;
   lifetime_days: number;
+  /** A scope the sign-in token must grant; left out when none is required. */
+  required_scope?: string;
 }
 
 export function readIdePersonalKeys(nodes: CanvasNode[]): IdePersonalKeysChange | null {
@@ -682,6 +686,7 @@ export function readIdePersonalKeys(nodes: CanvasNode[]): IdePersonalKeysChange 
     },
     identity_claim: str(c.personal_keys_identity_claim).trim() || DEFAULT_PERSONAL_KEY_CLAIM,
     lifetime_days: Number.isInteger(lifetime) ? lifetime : DEFAULT_PERSONAL_KEY_LIFETIME_DAYS,
+    required_scope: str(c.personal_keys_required_scope).trim() || undefined,
   };
 }
 

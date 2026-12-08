@@ -14,6 +14,7 @@ import {
   MAX_NAME_LENGTH,
   PersonalKey,
   PersonalKeyProject,
+  ProjectCandidate,
   baseUrlFromSettings,
   chooseProject,
   customHeaderValue,
@@ -27,7 +28,7 @@ import {
   sameBaseUrl,
 } from './claude_code_settings';
 import { log, logError, showLog } from './log';
-import { PersonalKeyError, assertHttpsOrLoopback, issuePersonalKey, keyAccepted } from './personal_key';
+import { PersonalKeyError, assertHttpsOrLoopback, checkPersonalKey, issuePersonalKey } from './personal_key';
 import { bootstrapAuth } from './provider';
 import { EndpointSecurityOptions, validateEndpointBase } from './security';
 
@@ -128,26 +129,37 @@ async function issueKey(gateway: Gateway, interactive: boolean): Promise<IssuedK
 }
 
 /**
- * Whether Agent Stream still accepts the cached key. A key it answers 401 for
- * was revoked or replaced, so it is dropped from the cache; any other answer,
- * or no answer, keeps it.
+ * The cached key with the projects its developer may name now, or `undefined`
+ * when Agent Stream no longer accepts it (revoked, replaced or expired), in
+ * which case it is dropped from the cache. A 403, such as for a developer whose
+ * access is disabled, is thrown; when the key cannot be checked, it is kept as
+ * cached.
  */
-async function stillAccepted(context: vscode.ExtensionContext, gateway: Gateway, key: PersonalKey): Promise<boolean> {
-  const modelsPath = typeof gateway.bootstrap.models_path === 'string' ? gateway.bootstrap.models_path.trim() : '';
-  if (!modelsPath) {
-    return true;
-  }
+async function stillAccepted(
+  context: vscode.ExtensionContext,
+  gateway: Gateway,
+  key: PersonalKey,
+): Promise<PersonalKey | undefined> {
+  let status;
   try {
-    if (await keyAccepted(gateway.url, modelsPath, key, gateway.securityOptions)) {
-      return true;
-    }
+    status = await checkPersonalKey(gateway.url, gateway.personalKeyPath, key, gateway.securityOptions);
   } catch (error) {
+    if (error instanceof PersonalKeyError) {
+      throw error;
+    }
     logError('Could not check the cached personal key; keeping it', error);
-    return true;
+    return key;
   }
-  log('The cached personal key is no longer accepted; issuing a new one.');
-  await context.secrets.delete(secretName(gateway.endpoint));
-  return false;
+  if (!status) {
+    log('The cached personal key is no longer accepted; issuing a new one.');
+    await context.secrets.delete(secretName(gateway.endpoint));
+    return undefined;
+  }
+  const current = { ...key, ...status };
+  if (JSON.stringify(current) !== JSON.stringify(key)) {
+    await storeKey(context, gateway.endpoint, current);
+  }
+  return current;
 }
 
 function rememberedFolders(context: vscode.ExtensionContext): ConnectedFolder[] {
@@ -272,13 +284,23 @@ function promptReconnect(reason?: string): void {
   });
 }
 
+/**
+ * The key connected folders should carry: the cached one while Agent Stream
+ * still accepts it and it is outside its renewal window, else a new one from a
+ * silent sign-in. Falls back to the cached key when neither works.
+ */
 async function renewSilently(context: vscode.ExtensionContext, endpoint: string): Promise<PersonalKey | undefined> {
-  const current = await cachedKey(context, endpoint);
-  if (current && !needsRenewal(current)) {
-    return current;
-  }
+  let current = await cachedKey(context, endpoint);
   try {
-    const fresh = await issueKey(await trustedGateway(endpoint), false);
+    const gateway = await trustedGateway(endpoint);
+    if (current && !needsRenewal(current)) {
+      const accepted = await stillAccepted(context, gateway, current);
+      if (accepted) {
+        return accepted;
+      }
+      current = undefined;
+    }
+    const fresh = await issueKey(gateway, false);
     if (!fresh) {
       log('Renewing the personal key needs an interactive sign-in.');
       promptReconnect();
@@ -349,15 +371,11 @@ async function pickProject(
   local: Record<string, unknown> | undefined,
   key: PersonalKey,
 ): Promise<{ project?: PersonalKeyProject } | undefined> {
-  const declared = projectFromSettings(committed);
-  const current = projectFromSettings(local);
-  const candidate =
-    declared !== undefined
-      ? { value: declared, source: COMMITTED_SETTINGS_PATH }
-      : current !== undefined
-        ? { value: current, source: LOCAL_SETTINGS_PATH }
-        : undefined;
-  const { choice, warning } = chooseProject(candidate, key.projects, key.project_required);
+  const candidates = [
+    { value: projectFromSettings(committed), source: COMMITTED_SETTINGS_PATH },
+    { value: projectFromSettings(local), source: LOCAL_SETTINGS_PATH },
+  ].filter((candidate): candidate is ProjectCandidate => candidate.value !== undefined);
+  const { choice, warning } = chooseProject(candidates, key.projects, key.project_required);
   if (warning) {
     void vscode.window.showWarningMessage(`Agent Stream: ${warning}`);
   }
@@ -383,15 +401,19 @@ async function pickProject(
   return picked === undefined ? undefined : { project: picked.project };
 }
 
-/** The key to write, reusing the cached one while it is outside its renewal window and still accepted. */
+/**
+ * The key to write, reusing the cached one, with the projects its developer
+ * may name now, while it is outside its renewal window and still accepted.
+ */
 async function obtainKey(
   context: vscode.ExtensionContext,
   gateway: Gateway,
 ): Promise<{ key: PersonalKey; issued: boolean; who: string }> {
   return serialized(async () => {
     const cached = await cachedKey(context, gateway.endpoint);
-    if (cached && !needsRenewal(cached) && (await stillAccepted(context, gateway, cached))) {
-      return { key: cached, issued: false, who: cached.identity };
+    const current = cached && !needsRenewal(cached) ? await stillAccepted(context, gateway, cached) : undefined;
+    if (current) {
+      return { key: current, issued: false, who: current.identity };
     }
     const fresh = await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Notification, title: 'Agent Stream: signing in for a personal key…' },

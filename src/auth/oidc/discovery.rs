@@ -438,12 +438,13 @@ mod tests {
     #[test]
     fn every_endpoint_must_be_https() {
         let config = config_for("https://idp.example.com");
-        for field in ["authorization_endpoint", "token_endpoint", "jwks_uri"] {
+        for field in ["authorization_endpoint", "token_endpoint", "jwks_uri", "end_session_endpoint"] {
             let mut metadata = metadata_for("https://idp.example.com");
             let plain = "http://idp.example.com/endpoint".to_string();
             match field {
                 "authorization_endpoint" => metadata.authorization_endpoint = plain,
                 "token_endpoint" => metadata.token_endpoint = plain,
+                "end_session_endpoint" => metadata.end_session_endpoint = Some(plain),
                 _ => metadata.jwks_uri = plain,
             }
             let refused = check(&metadata, &config).unwrap_err();

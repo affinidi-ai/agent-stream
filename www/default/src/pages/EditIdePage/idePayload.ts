@@ -114,6 +114,7 @@ export function composeIdePayload(args: ComposeIdePayloadArgs): Record<string, u
               sign_in: personalKeys.sign_in,
               identity_claim: personalKeys.identity_claim,
               lifetime_days: personalKeys.lifetime_days,
+              required_scope: personalKeys.required_scope,
             }
           : undefined,
       },
