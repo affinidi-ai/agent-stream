@@ -256,6 +256,71 @@ pub fn shape_openai_body(
     }
 }
 
+/// The family and version of a Claude model id: `("opus", 4, 6)` for
+/// `claude-opus-4-6`, and `("fable", 0, 0)` for the families that carry no
+/// version. A dated snapshot suffix is not a minor version.
+fn claude_model(model: &str) -> Option<(&'static str, u32, u32)> {
+    let model = model.to_ascii_lowercase();
+    let start = model.rfind("claude-")?;
+    let mut parts = model[start + "claude-".len()..]
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty());
+    let family = match parts.next()? {
+        "fable" => return Some(("fable", 0, 0)),
+        "mythos" => return Some(("mythos", 0, 0)),
+        "opus" => "opus",
+        "sonnet" => "sonnet",
+        "haiku" => "haiku",
+        _ => return None,
+    };
+    let version = |part: Option<&str>| {
+        part.filter(|part| part.len() <= 2)
+            .and_then(|part| part.parse::<u32>().ok())
+    };
+    let major = version(parts.next())?;
+    let minor = version(parts.next()).unwrap_or(0);
+    Some((family, major, minor))
+}
+
+/// How a Claude model that thinks when `thinking` is omitted is told to stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ThinkingOff {
+    /// `thinking: { type: "disabled" }`, accepted at effort `high` or below.
+    Disabled,
+    /// `thinking: { type: "between_tools" }`, accepted at effort `high` or below.
+    BetweenTools,
+    /// Thinking cannot be turned off; `low` effort is the lightest setting.
+    LowEffort,
+}
+
+/// A Claude model that thinks when `thinking` is omitted: how to turn that
+/// off, and the effort it runs at by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ThinkingByDefault {
+    off: ThinkingOff,
+    effort: &'static str,
+}
+
+/// The default-thinking behaviour of `model`, or `None` when the model only
+/// thinks when asked (Opus and Sonnet 4.x, Haiku 4.x, unrecognised ids).
+/// Models newer than any known one are treated as unable to turn thinking off.
+fn thinking_by_default(model: &str) -> Option<ThinkingByDefault> {
+    let (family, major, minor) = claude_model(model)?;
+    let (off, effort) = match (family, major, minor) {
+        ("fable" | "mythos", ..) => (ThinkingOff::LowEffort, "high"),
+        ("opus", major, _) if major >= 6 => (ThinkingOff::LowEffort, "high"),
+        ("opus", 5, minor) if minor >= 5 => (ThinkingOff::LowEffort, "medium"),
+        ("opus", 5, _) => (ThinkingOff::Disabled, "high"),
+        ("sonnet", major, _) if major >= 6 => (ThinkingOff::LowEffort, "high"),
+        ("sonnet", 5, minor) if minor >= 5 => (ThinkingOff::BetweenTools, "high"),
+        ("sonnet", 5, _) => (ThinkingOff::Disabled, "high"),
+        ("haiku", major, _) if major >= 6 => (ThinkingOff::LowEffort, "medium"),
+        ("haiku", 5, minor) if minor >= 5 => (ThinkingOff::Disabled, "medium"),
+        _ => return None,
+    };
+    Some(ThinkingByDefault { off, effort })
+}
+
 /// How a Claude model takes extended thinking on the Anthropic Messages wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnthropicThinking {
@@ -279,31 +344,11 @@ impl AnthropicThinking {
     /// router (`anthropic/claude-4.5`) forms; a dated snapshot suffix is not a
     /// minor version.
     pub fn for_model(model: &str) -> Self {
-        let model = model.to_ascii_lowercase();
-        let Some(start) = model.rfind("claude-") else {
+        let Some((family, major, minor)) = claude_model(model) else {
             return Self::Budget;
         };
-        let mut parts = model[start + "claude-".len()..]
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .filter(|part| !part.is_empty());
-        let family = parts
-            .next()
-            .unwrap_or_default();
-        if matches!(family, "fable" | "mythos") {
-            return Self::AdaptiveWithDisplay;
-        }
-        if !matches!(family, "opus" | "sonnet" | "haiku") {
-            return Self::Budget;
-        }
-        let version = |part: Option<&str>| {
-            part.filter(|part| part.len() <= 2)
-                .and_then(|part| part.parse::<u32>().ok())
-        };
-        let Some(major) = version(parts.next()) else {
-            return Self::Budget;
-        };
-        let minor = version(parts.next()).unwrap_or(0);
         match (family, major, minor) {
+            ("fable" | "mythos", ..) => Self::AdaptiveWithDisplay,
             ("opus", 4, 6) | ("sonnet", 4, 6) => Self::Adaptive,
             ("opus", 4, minor) if minor >= 7 => Self::AdaptiveWithDisplay,
             ("opus" | "sonnet", major, _) if major >= 5 => Self::AdaptiveWithDisplay,
@@ -342,10 +387,12 @@ impl AnthropicThinking {
 /// reasoning fields. No-op when reasoning is absent or explicitly disabled.
 pub fn shape_anthropic_body(body: &mut Value) {
     let resolved = resolve(body);
-    let thinking = body
+    let model = body
         .get("model")
         .and_then(Value::as_str)
-        .map_or(AnthropicThinking::Budget, AnthropicThinking::for_model);
+        .unwrap_or_default()
+        .to_string();
+    let thinking = AnthropicThinking::for_model(&model);
     let Some(obj) = body.as_object_mut() else {
         return;
     };
@@ -362,6 +409,9 @@ pub fn shape_anthropic_body(body: &mut Value) {
         return;
     };
     if !resolved.enabled {
+        if let Some(by_default) = thinking_by_default(&model) {
+            switch_thinking_off(obj, by_default);
+        }
         return;
     }
 
@@ -389,14 +439,93 @@ pub fn shape_anthropic_body(body: &mut Value) {
 
     if resolved.effort.is_some() || resolved.max_tokens.is_some() {
         let effort = thinking.effort(&resolved.effort_or_default());
-        let output_config = obj
-            .entry("output_config".to_string())
-            .or_insert_with(|| Value::Object(Map::new()));
-        if !output_config.is_object() {
-            *output_config = Value::Object(Map::new());
-        }
-        output_config["effort"] = Value::String(effort.to_string());
+        set_output_effort(obj, effort);
     }
+}
+
+fn set_output_effort(
+    obj: &mut Map<String, Value>,
+    effort: &str,
+) {
+    let output_config = obj
+        .entry("output_config".to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    if !output_config.is_object() {
+        *output_config = Value::Object(Map::new());
+    }
+    output_config["effort"] = Value::String(effort.to_string());
+}
+
+/// Tell a model that thinks by default to stop, for a request that disabled
+/// reasoning. A shape accepted only at effort `high` or below also lowers a
+/// caller's `xhigh` or `max` effort to `high`.
+fn switch_thinking_off(
+    obj: &mut Map<String, Value>,
+    by_default: ThinkingByDefault,
+) {
+    let kind = match by_default.off {
+        ThinkingOff::Disabled => "disabled",
+        ThinkingOff::BetweenTools => "between_tools",
+        ThinkingOff::LowEffort => {
+            obj.remove("temperature");
+            obj.remove("top_p");
+            set_output_effort(obj, "low");
+            return;
+        }
+    };
+    obj.insert("thinking".to_string(), serde_json::json!({ "type": kind }));
+    let above_high = obj
+        .get("output_config")
+        .and_then(|config| config.get("effort"))
+        .and_then(Value::as_str)
+        .is_some_and(|effort| effort_rank(effort) > effort_rank("high"));
+    if above_high {
+        set_output_effort(obj, "high");
+    }
+}
+
+/// Bound the depth of a Claude model that thinks by default, for a request
+/// that asked for no reasoning, to the Surface's reasoning cap.
+///
+/// A request with no effort of its own gets the cap's effort when that is
+/// below the model's default, with the reasoning text left out as it was; a
+/// native `output_config.effort` above the cap's effort is lowered to it.
+/// `model` is the model the upstream runs, else the body's own. No-op without
+/// a cap, for a model that only thinks when asked, or when the request asks
+/// for reasoning (the cap governor has bounded it).
+pub fn bound_default_thinking(
+    body: &mut Value,
+    model: Option<&str>,
+    cap: Option<u64>,
+) {
+    let Some(cap) = cap.filter(|cap| *cap > 0) else {
+        return;
+    };
+    let model = model
+        .or_else(|| {
+            body.get("model")
+                .and_then(Value::as_str)
+        })
+        .unwrap_or_default();
+    let Some(by_default) = thinking_by_default(model) else {
+        return;
+    };
+    let cap_effort = effort_within_budget(cap);
+    if let Some(effort) = body
+        .pointer("/output_config/effort")
+        .and_then(Value::as_str)
+    {
+        if effort_rank(effort) > effort_rank(cap_effort)
+            && let Some(obj) = body.as_object_mut()
+        {
+            set_output_effort(obj, cap_effort);
+        }
+        return;
+    }
+    if resolve(body).is_some() || effort_rank(cap_effort) >= effort_rank(by_default.effort) {
+        return;
+    }
+    body["reasoning"] = serde_json::json!({ "enabled": true, "effort": cap_effort, "exclude": true });
 }
 
 /// Insert `thinking: { type: "enabled", budget_tokens }`, raising `max_tokens`
@@ -1254,13 +1383,168 @@ mod tests {
     }
 
     #[test]
-    fn shape_anthropic_adaptive_noop_when_disabled() {
-        let mut body = json!({ "model": "claude-opus-5-5", "reasoning": { "enabled": false }, "messages": [] });
+    fn shape_anthropic_disabled_leaves_a_model_that_does_not_think_by_default_alone() {
+        for model in [
+            "claude-opus-4-8",
+            "claude-opus-4-6",
+            "claude-sonnet-4-6",
+            "claude-haiku-4-5",
+            "claude-sonnet-4-7",
+            "gpt-5",
+        ] {
+            let mut body = json!({ "model": model, "reasoning": { "enabled": false }, "messages": [] });
+            shape_anthropic_body(&mut body);
+            assert!(body.get("thinking").is_none(), "{model}");
+            assert!(
+                body.get("output_config")
+                    .is_none(),
+                "{model}"
+            );
+        }
+    }
+
+    #[test]
+    fn shape_anthropic_disabled_sends_the_off_switch_the_model_accepts() {
+        for (model, expected) in [
+            ("claude-opus-5", "disabled"),
+            ("claude-opus-5-20261001", "disabled"),
+            ("claude-sonnet-5", "disabled"),
+            ("claude-haiku-5-5", "disabled"),
+            ("us.anthropic.claude-haiku-5-5-v1:0", "disabled"),
+            ("claude-sonnet-5-5", "between_tools"),
+        ] {
+            let mut body = json!({ "model": model, "reasoning": { "enabled": false }, "messages": [] });
+            shape_anthropic_body(&mut body);
+            assert_eq!(body["thinking"], json!({ "type": expected }), "{model}");
+            assert!(
+                body.get("output_config")
+                    .is_none(),
+                "{model}"
+            );
+        }
+    }
+
+    #[test]
+    fn shape_anthropic_disabled_runs_a_model_that_cannot_stop_thinking_at_low_effort() {
+        for model in ["claude-opus-5-5", "claude-fable-5-2", "claude-mythos-5-2", "claude-opus-6"] {
+            let mut body =
+                json!({ "model": model, "reasoning": { "enabled": false }, "temperature": 0.2, "messages": [] });
+            shape_anthropic_body(&mut body);
+            assert!(body.get("thinking").is_none(), "{model}");
+            assert_eq!(body["output_config"]["effort"], "low", "{model}");
+            assert!(
+                body.get("temperature")
+                    .is_none(),
+                "{model}"
+            );
+        }
+    }
+
+    #[test]
+    fn shape_anthropic_disabled_lowers_an_effort_the_off_switch_rejects() {
+        let mut body = json!({ "model": "claude-sonnet-5-5", "reasoning": { "enabled": false }, "output_config": { "effort": "max" } });
+        shape_anthropic_body(&mut body);
+        assert_eq!(body["thinking"], json!({ "type": "between_tools" }));
+        assert_eq!(body["output_config"]["effort"], "high");
+
+        let mut body = json!({ "model": "claude-opus-5", "reasoning": { "enabled": false }, "output_config": { "effort": "low" } });
+        shape_anthropic_body(&mut body);
+        assert_eq!(body["output_config"]["effort"], "low");
+    }
+
+    #[test]
+    fn shape_anthropic_without_reasoning_sends_no_thinking_control() {
+        let mut body = json!({ "model": "claude-opus-5-5", "messages": [] });
         shape_anthropic_body(&mut body);
         assert!(body.get("thinking").is_none());
         assert!(
             body.get("output_config")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn thinking_by_default_follows_the_claude_model() {
+        use ThinkingOff::{BetweenTools, Disabled, LowEffort};
+        let cases = [
+            ("claude-opus-4-8", None),
+            ("claude-sonnet-4-6", None),
+            ("claude-haiku-5-4", None),
+            ("claude-opus-5", Some((Disabled, "high"))),
+            ("claude-opus-5-5", Some((LowEffort, "medium"))),
+            ("claude-sonnet-5", Some((Disabled, "high"))),
+            ("claude-sonnet-5-5", Some((BetweenTools, "high"))),
+            ("claude-haiku-5-5", Some((Disabled, "medium"))),
+            ("claude-fable-5-2", Some((LowEffort, "high"))),
+            ("anthropic/claude-mythos-5-2", Some((LowEffort, "high"))),
+            ("claude-sonnet-6", Some((LowEffort, "high"))),
+            ("gpt-5", None),
+        ];
+        for (model, expected) in cases {
+            let got = thinking_by_default(model).map(|by_default| (by_default.off, by_default.effort));
+            assert_eq!(got, expected, "{model}");
+        }
+    }
+
+    #[test]
+    fn bound_default_thinking_applies_the_cap_effort_to_a_request_without_reasoning() {
+        let mut body = json!({ "model": "claude-opus-5", "messages": [] });
+        bound_default_thinking(&mut body, None, Some(4096));
+        assert_eq!(body["reasoning"], json!({ "enabled": true, "effort": "medium", "exclude": true }));
+        shape_anthropic_body(&mut body);
+        assert_eq!(body["thinking"], json!({ "type": "adaptive", "display": "omitted" }));
+        assert_eq!(body["output_config"]["effort"], "medium");
+    }
+
+    #[test]
+    fn bound_default_thinking_uses_the_upstream_model_over_the_body_model() {
+        let mut body = json!({ "model": "gpt-4o", "messages": [] });
+        bound_default_thinking(&mut body, Some("us.anthropic.claude-opus-5-v1:0"), Some(1024));
+        assert_eq!(body["reasoning"]["effort"], "low");
+    }
+
+    #[test]
+    fn bound_default_thinking_never_raises_the_models_default_depth() {
+        let mut body = json!({ "model": "claude-opus-5-5", "messages": [] });
+        bound_default_thinking(&mut body, None, Some(1024));
+        assert_eq!(body["reasoning"]["effort"], "low");
+
+        for cap in [4096, 16384] {
+            let mut body = json!({ "model": "claude-opus-5-5", "messages": [] });
+            bound_default_thinking(&mut body, None, Some(cap));
+            assert!(
+                body.get("reasoning")
+                    .is_none(),
+                "cap {cap}"
+            );
+        }
+    }
+
+    #[test]
+    fn bound_default_thinking_lowers_a_native_output_config_effort() {
+        let mut body = json!({ "model": "claude-opus-5", "output_config": { "effort": "max" }, "messages": [] });
+        bound_default_thinking(&mut body, None, Some(4096));
+        assert_eq!(body["output_config"]["effort"], "medium");
+        assert!(
+            body.get("reasoning")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn bound_default_thinking_leaves_other_requests_alone() {
+        let cases = [
+            (json!({ "model": "claude-opus-5", "messages": [] }), None),
+            (json!({ "model": "claude-opus-5", "messages": [] }), Some(0)),
+            (json!({ "model": "claude-opus-4-8", "messages": [] }), Some(1024)),
+            (json!({ "model": "gpt-5", "messages": [] }), Some(1024)),
+            (json!({ "model": "claude-opus-5", "reasoning": { "enabled": false }, "messages": [] }), Some(1024)),
+            (json!({ "model": "claude-opus-5", "reasoning_effort": "low", "messages": [] }), Some(1024)),
+        ];
+        for (body, cap) in cases {
+            let mut shaped = body.clone();
+            bound_default_thinking(&mut shaped, None, cap);
+            assert_eq!(shaped, body, "{body} with cap {cap:?}");
+        }
     }
 }

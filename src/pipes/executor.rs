@@ -2475,6 +2475,12 @@ impl PipeExecutor {
                 // Wire-transform to the Anthropic Messages shape, then force
                 // streaming on. Anthropic reports usage inside its own SSE events,
                 // so `stream_options` (an OpenAI-only field) is not injected.
+                crate::pipes::reasoning::bound_default_thinking(
+                    &mut request_body,
+                    None,
+                    self.config
+                        .max_reasoning_tokens,
+                );
                 request_body = crate::pipes::request_shaping::transform_to_anthropic_format(request_body);
                 request_body["stream"] = serde_json::json!(true);
             } else {
@@ -4965,12 +4971,26 @@ impl PipeExecutor {
                 if let Some(reason) = crate::pipes::request_shaping::claude_unreadable_file(&modified_request) {
                     return Err(PipeError::UnsupportedContent(reason));
                 }
+                let mut modified_request = modified_request;
+                crate::pipes::reasoning::bound_default_thinking(
+                    &mut modified_request,
+                    None,
+                    self.config
+                        .max_reasoning_tokens,
+                );
                 crate::pipes::request_shaping::transform_to_anthropic_format(modified_request)
             }
             "bedrock-anthropic" => {
                 if let Some(reason) = crate::pipes::request_shaping::claude_unreadable_file(&modified_request) {
                     return Err(PipeError::UnsupportedContent(reason));
                 }
+                let mut modified_request = modified_request;
+                crate::pipes::reasoning::bound_default_thinking(
+                    &mut modified_request,
+                    Some(&model),
+                    self.config
+                        .max_reasoning_tokens,
+                );
                 let body =
                     crate::pipes::request_shaping::transform_to_bedrock_anthropic_format(modified_request, &model);
                 if let Some(reason) = crate::pipes::request_shaping::bedrock_unsupported_source(&body) {
@@ -6932,12 +6952,24 @@ impl PipeExecutor {
                     if let Some(reason) = crate::pipes::request_shaping::claude_unreadable_file(&modified) {
                         return Err(PipeError::UnsupportedContent(reason));
                     }
+                    crate::pipes::reasoning::bound_default_thinking(
+                        &mut modified,
+                        None,
+                        self.config
+                            .max_reasoning_tokens,
+                    );
                     crate::pipes::request_shaping::transform_to_anthropic_format(modified)
                 }
                 "bedrock-anthropic" => {
                     if let Some(reason) = crate::pipes::request_shaping::claude_unreadable_file(&modified) {
                         return Err(PipeError::UnsupportedContent(reason));
                     }
+                    crate::pipes::reasoning::bound_default_thinking(
+                        &mut modified,
+                        Some(provider.get_model()),
+                        self.config
+                            .max_reasoning_tokens,
+                    );
                     let body = crate::pipes::request_shaping::transform_to_bedrock_anthropic_format(
                         modified,
                         provider.get_model(),

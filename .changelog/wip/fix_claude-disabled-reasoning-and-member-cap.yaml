@@ -12,6 +12,17 @@ changes:
         is now applied once the request is dispatched, and the stricter of the two caps wins.
         An Anthropic pass-through request to a member that sets max_reasoning_tokens is now
         refused, since a cap cannot bound a body that goes upstream unchanged.
+    - timestamp: '2026-12-08T12:30:00.000Z'
+      title: Stop newer Claude models thinking when reasoning is off or capped
+      description: >-
+        Opus 5 and later, Sonnet 5 and later, Haiku 5.5 and later, Fable and Mythos think
+        when thinking is omitted, so a request that disabled reasoning was still billed for
+        it and a request with no reasoning ignored a Surface's max_reasoning_tokens. A
+        disabled request now sends thinking disabled (Opus 5, Sonnet 5, Haiku 5.5),
+        between_tools (Sonnet 5.5) or low effort (models that cannot turn thinking off). On
+        a Surface with a cap, a request with no reasoning runs at the cap's effort when it
+        is below the model's default, with the reasoning text left out, and a native
+        output_config.effort above the cap is lowered to it.
   removed: []
   security: []
   breaking: []

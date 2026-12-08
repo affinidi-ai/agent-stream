@@ -48,7 +48,7 @@ defaults to `true` and `exclude` to `false`.
 
 ### Surface cap
 
-`max_reasoning_tokens` on `PipeConfig` caps the requested budget. It bounds only reasoning the request asks for: a Claude model that thinks by default when `thinking` is omitted, or a request that disables reasoning on such a model, is not shaped by it. The handler applies it
+`max_reasoning_tokens` on `PipeConfig` caps the requested budget. A request that asks for no reasoning on a Claude model that thinks by default is bounded too: when the cap's effort is below the model's default, the request runs at the cap's effort with the reasoning text left out (`bound_default_thinking`), and a native `output_config.effort` above the cap's effort is lowered to it. A request that disables reasoning is not capped, since it turns thinking off. The handler applies it
 (`apply_cap`) right after dialect normalisation, before any gate. A request to an IDE
 Surface is bounded again by the member Surface's own cap (after its Variant is resolved)
 once it is dispatched, so the stricter of the two caps applies. A request over the cap
@@ -87,6 +87,21 @@ An adaptive shape sends `output_config.effort` when the request set an effort or
 budget, and otherwise leaves the depth to the model's default. `minimal` runs as `low`, a
 budget runs at its nearest effort, and `xhigh` runs as `high` on Opus and Sonnet 4.6. Any
 other `output_config` field in the body is kept.
+
+Some Claude models think when `thinking` is omitted: Opus 5 and later, Sonnet 5 and later,
+Haiku 5.5 and later, Fable and Mythos. A request that disables reasoning on one of them
+is told to stop in the way the model accepts, since an omitted `thinking` would still be
+billed (`thinking_by_default`):
+
+| Models | Sent for a disabled request |
+| --- | --- |
+| Opus 5, Sonnet 5, Haiku 5.5 | `thinking: { type: "disabled" }`. |
+| Sonnet 5.5 | `thinking: { type: "between_tools" }`. |
+| Opus 5.5 and later, Fable, Mythos, and any later Claude model | `output_config.effort: "low"`; these cannot turn thinking off. |
+
+`disabled` and `between_tools` are refused above effort `high`, so a caller's `xhigh` or
+`max` `output_config.effort` is lowered to `high` beside them. Opus and Sonnet 4.x and
+Haiku 4.x do not think by default and are sent nothing for a disabled request.
 
 ### Response
 
