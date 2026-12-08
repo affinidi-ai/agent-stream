@@ -21,9 +21,16 @@ ignore = [
     # https://rustsec.org/advisories/RUSTSEC-2026-0195
     "RUSTSEC-2026-0195",
 
+    # rkyv 0.7.46 — Archive validation can cause out-of-bounds reads.
+    # Present only as rust_decimal's optional rkyv dependency in Cargo.lock; the
+    # active dependency graph does not enable rust_decimal's rkyv feature.
+    # cargo-audit scans lockfile entries regardless of feature activation.
+    # https://rustsec.org/advisories/RUSTSEC-2026-0235
+    "RUSTSEC-2026-0235",
+
     # crypto-bigint 0.3.2 / 0.5.5 — Timing variability in operations intended to
     # be constant-time. Fixed only in ≥0.7.6; there is no fix in the 0.3 or 0.5
-    # lines. The 0.7 instance is on 0.7.12.
+    # lines. The 0.7 instance is on 0.7.11.
     # 0.5.5 transitive via: elliptic-curve 0.13 → affinidi-crypto (affinidi-tdk-common,
     # didwebvh-rs, affinidi-did-common)
     # 0.3.2 transitive via: der 0.5 → rsa 0.6.1 → ssi-jwk → ssi
@@ -41,5 +48,23 @@ ignore = [
     # Remove once those crates move to curve25519-dalek >=5.1.0.
     # https://rustsec.org/advisories/RUSTSEC-2026-0620
     "RUSTSEC-2026-0620",
+
+    # serde_json <1.0.157 — Deserializing RawValue from Map skips JSON validation.
+    # Fixed only in >=1.0.157, which no zen-engine/zen-expression release builds with:
+    # every zen-types release, up to 2.1.8, calls Number::from_string_unchecked, which
+    # 1.0.157 made private. Not reachable here: this crate never deserializes RawValue
+    # from a serde_json Map.
+    # Remove once a zen release builds with serde_json >=1.0.157, and bump serde_json.
+    # https://rustsec.org/advisories/RUSTSEC-2026-0649
+    "RUSTSEC-2026-0649",
+
+    # serde_json <1.0.157 — A Value parsed from untrusted input can overflow the stack
+    # through the RawValue marker, bypassing the nesting limit. Reachable: axum enables
+    # serde_json's raw_value feature and request bodies are parsed as Value, so a crafted
+    # body can crash the appliance. Accepted only until the fix can be taken; blocked on
+    # zen-types as for RUSTSEC-2026-0649.
+    # Remove once a zen release builds with serde_json >=1.0.157, and bump serde_json.
+    # https://rustsec.org/advisories/RUSTSEC-2026-0650
+    "RUSTSEC-2026-0650",
 ]
 informational_warnings = ["unmaintained", "unsound", "notice"]
