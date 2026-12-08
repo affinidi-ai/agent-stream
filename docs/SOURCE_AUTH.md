@@ -105,9 +105,11 @@ A header may carry the key bare or as a `Bearer` token, so `Authorization: <key>
 their `api_key` setting. The Anthropic Messages route sends it for a key given in `x-api-key`
 (see [Authentication header mapping](CLIENT_API_DIALECTS.md#authentication-header-mapping)),
 and the realtime route for a key given as a subprotocol (see
-[Realtime voice](#realtime-voice)). The token after the scheme is tried first, then the value
-as sent, so a stored key that itself starts with `Bearer ` still matches. Any other scheme,
-such as `Basic`, is compared as sent.
+[Realtime voice](#realtime-voice)). A managed key is looked up once, by the token after the
+scheme: managed keys are generated without spaces, so the value with its scheme is never one.
+The keys in an `api_key` secret are compared with the token and with the value as sent, so a
+stored key that itself starts with `Bearer ` still matches. Any other scheme, such as `Basic`,
+is compared as sent.
 
 Managed API keys are created with `POST /api/v1/api-keys/{agent_id}`
 ([`src/api_keys/handlers.rs`](../src/api_keys/handlers.rs)). The `agent_id` names the
