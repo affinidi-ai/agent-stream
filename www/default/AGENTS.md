@@ -443,12 +443,19 @@ answers `available: true`:
   `MODE_DESCRIPTION`) and inline **Manual** / **Automatic** radios (`form-check-inline`, as on
   the Edit User page; `llm-update-mode-manual`, `llm-update-mode-automatic`) that send
   `PUT /llm-providers/refresh/mode` with `update_mode` and show the status it answers. An
-  error shows in the card body (`llm-update-mode-error`) and keeps the mode;
+  error shows in the card body (`llm-update-mode-error`) and keeps the mode. A switch from
+  manual to automatic with a `pending` publication shows `llm-auto-install-msg` ("Installing
+  model list {version}…") and polls the status (`AUTO_INSTALL_POLLS` × `AUTO_INSTALL_POLL_MS`)
+  until that publication is no longer pending, then reloads the providers; if it is still
+  pending after the last poll, `llm-auto-install-held` says it is not installed yet;
 - in its header, in manual mode with a `pending` publication only (`showUpdateButton`), a
   primary **Update available · {version}** button (`llm-update-available-button`, download
   icon). It opens the review drawer (`llm-update-drawer`,
   `ModelListReviewDrawer.tsx`, a react-bootstrap `Offcanvas` from the right,
-  `min(720px, 100vw)` wide) built from `GET /llm-providers/refresh/review`:
+  `min(720px, 100vw)` wide) built from `GET /llm-providers/refresh/review`. The review is
+  cleared whenever `pending.version_id` changes; a review whose `version_id` is not the
+  pending one is dropped, shows `STALE_REVIEW_TEXT` and reloads the status, so Install stays
+  disabled until the matching review arrives:
   - Four summary tiles: new models for your providers (`llm-update-count`), new providers
     (`llm-update-new-provider-count`), models being removed (`llm-update-removed-count`) and
     Surfaces affected (`llm-update-affected-count`).

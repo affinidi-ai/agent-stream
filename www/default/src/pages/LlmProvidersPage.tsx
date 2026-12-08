@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Tab, Tabs } from 'react-bootstrap';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { apiClient } from '../api';
@@ -17,8 +17,12 @@ import {
   type RefreshResponse,
 } from './LlmProvidersPage/refreshMessage';
 import {
+  AUTO_INSTALL_POLLS,
+  AUTO_INSTALL_POLL_MS,
+  STALE_REVIEW_TEXT,
   catalogVersionText,
   showUpdateButton,
+  type PendingPublication,
   type RefreshStatus,
   type UpdateMode,
   type UpdateReview,
@@ -58,6 +62,8 @@ const LlmProvidersPage: React.FC = () => {
   const [installedReview, setInstalledReview] = useState<UpdateReview | null>(null);
   const [previousVersion, setPreviousVersion] = useState<string | null>(null);
   const [refreshMsg, setRefreshMsg] = useState<string | null>(null);
+  const [autoInstall, setAutoInstall] = useState<PendingPublication | null>(null);
+  const [autoInstallHeld, setAutoInstallHeld] = useState<string | null>(null);
   const updateShown = canUpdate && showUpdateButton(status);
   const showChanges = !updateShown && installedReview !== null;
   const loadProviders = useCallback(async () => {
@@ -92,18 +98,32 @@ const LlmProvidersPage: React.FC = () => {
     }
   }, []);
 
-  const loadReview = useCallback(async () => {
-    setReviewError(null);
-    try {
-      const res = await apiClient.get<UpdateReview>('/llm-providers/refresh/review');
-      setReview(res.data);
-    } catch (e) {
-      setReview(null);
-      setReviewError(
-        e instanceof Error ? apiErrorText(e.message) : 'Failed to review the model list'
-      );
-    }
-  }, []);
+  /** The pending publication the page last saw; a review for any other one is dropped. */
+  const pendingRef = useRef<string | null>(null);
+
+  const loadReview = useCallback(
+    async (versionId: string) => {
+      setReviewError(null);
+      try {
+        const res = await apiClient.get<UpdateReview>('/llm-providers/refresh/review');
+        if (pendingRef.current !== versionId) return;
+        if (res.data.version_id !== versionId) {
+          setReview(null);
+          setReviewError(STALE_REVIEW_TEXT);
+          loadRefreshStatus();
+          return;
+        }
+        setReview(res.data);
+      } catch (e) {
+        if (pendingRef.current !== versionId) return;
+        setReview(null);
+        setReviewError(
+          e instanceof Error ? apiErrorText(e.message) : 'Failed to review the model list'
+        );
+      }
+    },
+    [loadRefreshStatus]
+  );
 
   useEffect(() => {
     loadProviders();
@@ -113,10 +133,37 @@ const LlmProvidersPage: React.FC = () => {
 
   const pendingVersionId = status?.pending?.version_id ?? null;
   useEffect(() => {
+    pendingRef.current = pendingVersionId;
+    setReview(null);
     if (updateShown && pendingVersionId) {
-      loadReview();
+      loadReview(pendingVersionId);
     }
   }, [updateShown, pendingVersionId, loadReview]);
+
+  // After a switch to automatic, the backend installs the pending list in the background:
+  // follow it until the list is installed or held back, then reload the providers.
+  useEffect(() => {
+    if (!autoInstall) return;
+    let polls = 0;
+    const timer = window.setInterval(async () => {
+      polls += 1;
+      let next: RefreshStatus | null = null;
+      try {
+        next = (await apiClient.get<RefreshStatus>('/llm-providers/refresh')).data;
+        setStatus(next);
+      } catch {
+        // A failed poll is retried until the last one.
+      }
+      const done = next !== null && next.pending?.version_id !== autoInstall.version_id;
+      if (done || polls >= AUTO_INSTALL_POLLS) {
+        window.clearInterval(timer);
+        setAutoInstall(null);
+        setAutoInstallHeld(done ? null : autoInstall.version);
+        loadProviders();
+      }
+    }, AUTO_INSTALL_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [autoInstall, loadProviders]);
 
   const handleTab = (key: string | null) => {
     if (!key || !VALID_TABS.includes(key as TabKey)) return;
@@ -147,10 +194,15 @@ const LlmProvidersPage: React.FC = () => {
     setModeSaving(true);
     setModeError(null);
     try {
+      const previous = status?.update_mode;
       const res = await apiClient.put<RefreshStatus>('/llm-providers/refresh/mode', {
         update_mode: mode,
       });
       setStatus(res.data);
+      setAutoInstallHeld(null);
+      if (previous === 'manual' && mode === 'automatic' && res.data.pending) {
+        setAutoInstall(res.data.pending);
+      }
     } catch (e) {
       setModeError(
         e instanceof Error ? apiErrorText(e.message) : 'Failed to change the update mode'
@@ -173,7 +225,7 @@ const LlmProvidersPage: React.FC = () => {
       const res = await apiClient.post<RefreshResponse>('/llm-providers/refresh');
       setRefreshMsg(refreshMessage(res.data));
       setPreviousVersion(status?.installed_version ?? null);
-      setInstalledReview(review);
+      setInstalledReview(review?.version === res.data.version ? review : null);
       setStatus(prev => prev && { ...prev, pending: null, installed_version: res.data.version });
       setReview(null);
       setDrawerOpen(false);
@@ -266,6 +318,28 @@ const LlmProvidersPage: React.FC = () => {
                 <div className="alert alert-danger" data-testid="llm-update-mode-error">
                   <i className="fas fa-exclamation-triangle me-2"></i>
                   {modeError}
+                </div>
+              )}
+
+              {autoInstall && (
+                <div
+                  className="alert alert-info d-flex align-items-center"
+                  data-testid="llm-auto-install-msg"
+                >
+                  <span
+                    className="spinner-border spinner-border-sm me-2"
+                    role="status"
+                    aria-hidden="true"
+                  ></span>
+                  Installing model list {autoInstall.version}…
+                </div>
+              )}
+
+              {autoInstallHeld && (
+                <div className="alert alert-warning" data-testid="llm-auto-install-held">
+                  <i className="fas fa-exclamation-triangle me-2"></i>
+                  Model list {autoInstallHeld} is not installed yet. Catalog editors get a
+                  notification when a list is held back.
                 </div>
               )}
 

@@ -1,8 +1,13 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
 import LlmProvidersPage from '../LlmProvidersPage';
+import {
+  AUTO_INSTALL_POLLS,
+  AUTO_INSTALL_POLL_MS,
+  STALE_REVIEW_TEXT,
+} from '../LlmProvidersPage/updateReview';
 import { apiClient } from '../../api';
 
 jest.mock('../../api', () => ({
@@ -244,6 +249,80 @@ describe('LlmProvidersPage', () => {
       await waitFor(() => expect(screen.getByTestId(MANUAL)).toBeChecked());
     });
 
+    describe('switch to automatic with a list pending', () => {
+      beforeEach(() => jest.useFakeTimers());
+      afterEach(() => jest.useRealTimers());
+
+      const poll = async (times = 1) => {
+        for (let i = 0; i < times; i += 1) {
+          await act(async () => {
+            jest.advanceTimersByTime(AUTO_INSTALL_POLL_MS);
+          });
+        }
+      };
+
+      it('follows the background install, then shows the installed list', async () => {
+        let installed = false;
+        mockGet.mockImplementation((url: string) =>
+          serveResponse(
+            url,
+            installed ? { mode: 'automatic', installedVersion: '1.0.4', pending: null } : {}
+          )
+        );
+        mockPut.mockResolvedValue({ data: statusBody({ mode: 'automatic' }) });
+        renderPage();
+
+        fireEvent.click(await screen.findByTestId(AUTOMATIC));
+
+        expect(await screen.findByTestId('llm-auto-install-msg')).toHaveTextContent(
+          'Installing model list 1.0.4…'
+        );
+        const providerCalls = mockGet.mock.calls.filter(([url]) => url === '/llm-providers').length;
+        installed = true;
+        await poll();
+
+        await waitFor(() =>
+          expect(screen.queryByTestId('llm-auto-install-msg')).not.toBeInTheDocument()
+        );
+        expect(screen.getByTestId('llm-catalog-version')).toHaveTextContent('Model list 1.0.4');
+        expect(screen.queryByTestId('llm-auto-install-held')).not.toBeInTheDocument();
+        expect(mockGet.mock.calls.filter(([url]) => url === '/llm-providers').length).toBe(
+          providerCalls + 1
+        );
+      });
+
+      it('says the list is not installed when it stays pending', async () => {
+        mockGet.mockImplementation((url: string) =>
+          serveResponse(
+            url,
+            url === STATUS_PATH && mockPut.mock.calls.length ? { mode: 'automatic' } : {}
+          )
+        );
+        mockPut.mockResolvedValue({ data: statusBody({ mode: 'automatic' }) });
+        renderPage();
+
+        fireEvent.click(await screen.findByTestId(AUTOMATIC));
+        await screen.findByTestId('llm-auto-install-msg');
+        await poll(AUTO_INSTALL_POLLS);
+
+        expect(await screen.findByTestId('llm-auto-install-held')).toHaveTextContent(
+          'Model list 1.0.4 is not installed yet.'
+        );
+        expect(screen.queryByTestId('llm-auto-install-msg')).not.toBeInTheDocument();
+      });
+
+      it('does not follow an install when nothing is pending', async () => {
+        serve({ pending: null });
+        mockPut.mockResolvedValue({ data: statusBody({ mode: 'automatic', pending: null }) });
+        renderPage();
+
+        fireEvent.click(await screen.findByTestId(AUTOMATIC));
+        await waitFor(() => expect(screen.getByTestId(AUTOMATIC)).toBeChecked());
+
+        expect(screen.queryByTestId('llm-auto-install-msg')).not.toBeInTheDocument();
+      });
+    });
+
     it('keeps the mode and shows the error when the change fails', async () => {
       serve({ pending: null });
       mockPut.mockRejectedValue(new Error('Request failed 403 - {"error":"Forbidden."}'));
@@ -400,6 +479,22 @@ describe('LlmProvidersPage', () => {
 
       expect(screen.queryByTestId('llm-update-removed')).not.toBeInTheDocument();
       expect(screen.queryByTestId('llm-update-affected')).not.toBeInTheDocument();
+    });
+
+    it('drops a review of another list and reloads the status', async () => {
+      serveReview({ ...REVIEW, version: '1.0.5', version_id: 'agent-stream:5' });
+      renderPage();
+
+      fireEvent.click(await screen.findByTestId(UPDATE_BUTTON));
+
+      expect(await screen.findByTestId('llm-update-review-error')).toHaveTextContent(
+        STALE_REVIEW_TEXT
+      );
+      expect(screen.getByTestId(INSTALL)).toBeDisabled();
+      expect(screen.queryByTestId('llm-update-count')).not.toBeInTheDocument();
+      await waitFor(() =>
+        expect(mockGet.mock.calls.filter(([url]) => url === STATUS_PATH).length).toBe(2)
+      );
     });
 
     it('closes with Not now without installing', async () => {

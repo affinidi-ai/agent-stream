@@ -43,6 +43,13 @@ export interface UpdateReview {
   affected_pipes?: AffectedPipe[];
 }
 
+/** Status polls after a switch to automatic, and the gap between them. */
+export const AUTO_INSTALL_POLLS = 10;
+export const AUTO_INSTALL_POLL_MS = 3000;
+
+export const STALE_REVIEW_TEXT =
+  'The waiting model list changed while you were reviewing it. Its review reloads shortly.';
+
 /** A publication waits for a catalog editor only in manual mode. */
 export const showUpdateButton = (status: RefreshStatus | null): boolean =>
   status !== null && status.available && status.update_mode === 'manual' && status.pending !== null;
