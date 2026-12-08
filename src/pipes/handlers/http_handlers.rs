@@ -595,6 +595,16 @@ fn offers_tools(payload: &Value) -> bool {
         })
 }
 
+/// Bound the requested reasoning to the member Surface's own cap, when it sets one.
+fn apply_member_reasoning_cap(
+    payload: &mut Value,
+    member: &PipeConfig,
+) {
+    if let Some(cap) = member.max_reasoning_tokens {
+        crate::pipes::reasoning::apply_cap(payload, cap);
+    }
+}
+
 fn provider_failure_status(e: &crate::pipes::executor::PipeError) -> (StatusCode, &'static str, &'static str) {
     match e {
         crate::pipes::executor::PipeError::RequestTimeout(_) => {
@@ -2769,6 +2779,12 @@ async fn handle_chat_completions_inner(
                 .into_response();
         }
     };
+
+    // The member Surface's own cap bounds what its upstream receives, as the
+    // IDE Surface's cap did at the front door; the stricter of the two wins.
+    if front_door_attribution.is_some() && passthrough_body.is_none() {
+        apply_member_reasoning_cap(&mut payload, &resolved_pipe);
+    }
 
     // The caller's own key or token goes only to the surface's default
     // upstream. A routing rule's inline target, and a variant (a canary split,
@@ -8429,5 +8445,59 @@ mod forwarded_credential_tests {
             None,
             "no credential of the caller's own"
         );
+    }
+}
+
+#[cfg(test)]
+mod member_reasoning_cap_tests {
+    use super::*;
+    use crate::pipes::PipeType;
+    use crate::pipes::types::llm::LLMProvider;
+
+    fn capped_member(cap: u64) -> PipeConfig {
+        let provider = LLMProvider::OpenAI {
+            provider_type: "openai".to_string(),
+            model: "gpt-5".to_string(),
+            api_key_secret: None,
+            organization_id: None,
+            base_url: None,
+            temperature: None,
+            max_tokens: None,
+            top_p: None,
+            frequency_penalty: None,
+            presence_penalty: None,
+        };
+        let mut member = PipeConfig::new(
+            "member".to_string(),
+            "Member".to_string(),
+            PipeType::LLM {
+                provider: Box::new(provider),
+                endpoint_path: None,
+            },
+        );
+        member.max_reasoning_tokens = Some(cap);
+        member
+    }
+
+    #[test]
+    fn a_member_cap_lowers_an_effort_the_front_door_let_through() {
+        let mut member = capped_member(4096);
+        let mut payload = serde_json::json!({ "reasoning_effort": "xhigh" });
+        apply_member_reasoning_cap(&mut payload, &member);
+        assert_eq!(payload["reasoning_effort"], "medium");
+
+        member.max_reasoning_tokens = None;
+        let mut payload = serde_json::json!({ "reasoning_effort": "xhigh" });
+        apply_member_reasoning_cap(&mut payload, &member);
+        assert_eq!(payload["reasoning_effort"], "xhigh");
+    }
+
+    #[test]
+    fn a_member_cap_never_raises_what_the_front_door_already_bounded() {
+        let member = capped_member(16384);
+        let mut payload = serde_json::json!({ "reasoning": { "enabled": true, "effort": "low", "max_tokens": 1024 } });
+        apply_member_reasoning_cap(&mut payload, &member);
+        assert_eq!(payload["reasoning"]["max_tokens"], 1024);
+        assert_eq!(payload["reasoning"]["effort"], "low");
     }
 }

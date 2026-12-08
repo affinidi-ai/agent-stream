@@ -307,11 +307,11 @@ Expert Witness, the response cache or server tools, when its override policy wou
 request parameter (a `temperature`, `max_tokens`, `top_p`, `frequency_penalty` or
 `presence_penalty` its provider sets, or a reasoning effort, under
 `gateway_wins` or `inject_if_missing`), or when it forwards the caller's token
-(`forward_caller_token`). Saving the IDE Surface refuses such a member (base or the Variant
+(`forward_caller_token`), or when it sets `max_reasoning_tokens`. Saving the IDE Surface refuses such a member (base or the Variant
 it names). A request that still reaches one, after a later edit or through a Variant or
 routing rule, is refused with 400 `passthrough_not_supported` once every gate above has
-run, as is any pass-through request to an IDE Surface that sets `max_reasoning_tokens`,
-which cannot bound a body that goes upstream unchanged. The reason is logged, not told to
+run, as is any pass-through request to an IDE Surface that sets `max_reasoning_tokens`;
+a cap cannot bound a body that goes upstream unchanged. The reason is logged, not told to
 the caller. On `/v1/messages` the refusal is an Anthropic `invalid_request_error`, whose
 envelope has no code; its message says the model cannot be served as an Anthropic
 pass-through.

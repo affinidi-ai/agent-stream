@@ -1,0 +1,17 @@
+branch: fix/claude-disabled-reasoning-and-member-cap
+changes:
+  added: []
+  changed: []
+  fixed:
+    - timestamp: '2026-12-08T10:55:00.000Z'
+      title: Apply a member Surface's reasoning cap to requests an IDE Surface dispatches
+      description: >-
+        The reasoning cap was applied once, with the IDE Surface's own max_reasoning_tokens,
+        so an IDE Surface without a cap could send an xhigh request to a capped Claude member
+        and it reached the model unbounded. The member's cap, after its Variant is resolved,
+        is now applied once the request is dispatched, and the stricter of the two caps wins.
+        An Anthropic pass-through request to a member that sets max_reasoning_tokens is now
+        refused, since a cap cannot bound a body that goes upstream unchanged.
+  removed: []
+  security: []
+  breaking: []

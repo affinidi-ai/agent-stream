@@ -376,6 +376,12 @@ pub fn unsupported_reason(config: &PipeConfig) -> Option<&'static str> {
             "it overrides request parameters",
         ),
         (config.forward_caller_token, "it forwards the caller's sign-in token"),
+        (
+            config
+                .max_reasoning_tokens
+                .is_some_and(|cap| cap > 0),
+            "it caps reasoning tokens",
+        ),
     ];
     stages
         .into_iter()
@@ -690,6 +696,20 @@ mod tests {
     #[test]
     fn a_plain_anthropic_member_takes_pass_through() {
         assert_eq!(unsupported_reason(&anthropic_member()), None);
+    }
+
+    #[test]
+    fn a_member_that_caps_reasoning_is_refused() {
+        let mut member = anthropic_member();
+        member.max_reasoning_tokens = Some(4096);
+        assert_eq!(unsupported_reason(&member), Some("it caps reasoning tokens"));
+    }
+
+    #[test]
+    fn a_member_with_the_cap_disabled_takes_pass_through() {
+        let mut member = anthropic_member();
+        member.max_reasoning_tokens = Some(0);
+        assert_eq!(unsupported_reason(&member), None);
     }
 
     #[test]
