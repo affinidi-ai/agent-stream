@@ -1,0 +1,17 @@
+branch: fix/api-key-bearer-scheme
+changes:
+  added: []
+  changed: []
+  fixed:
+    - timestamp: '2026-12-08T16:31:23.000Z'
+      title: Accept a Surface API key sent as a Bearer token
+      description: >-
+        Caller Context with an API key, or with managed API keys, compared the configured header's
+        value exactly as sent. When that header is `Authorization`, the dashboard default,
+        `Authorization: Bearer <key>` was refused, so OpenAI SDK clients needed a custom header
+        holding the bare key, and realtime voice calls that pass the key as a WebSocket
+        subprotocol were refused. A header value may now carry the key bare or as a `Bearer`
+        token. Bare keys keep working, and so does a stored key that itself starts with `Bearer `.
+  removed: []
+  security: []
+  breaking: []
