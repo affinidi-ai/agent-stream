@@ -107,7 +107,9 @@ changes:
         owns, for access, token caps, budgets and recorded usage, and could match the caller to
         another tenant's Member. It now counts only Members and Teams owned by the Surface's
         tenant or by no tenant: another tenant's Member is an unrecognised caller, and another
-        tenant's Team is neither checked, charged nor allowed as the request's project.
+        tenant's Team is neither checked, charged nor allowed as the request's project. A
+        request a tenant's IDE Surface dispatches, and its model list, count by the IDE
+        Surface's tenant, also on a shared member Surface.
     - timestamp: '2026-12-08T12:30:00.000Z'
       title: Let an IDE Surface issue personal keys only to sign-ins with a set scope
       description: >-

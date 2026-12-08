@@ -3042,9 +3042,14 @@ async fn handle_chat_completions_inner(
         resolved_pipe
             .team_attribution
             .as_ref(),
-        resolved_pipe
-            .tenant_id
-            .as_deref(),
+        crate::tenancy::dispatched_surface_tenant(
+            front_door_auth
+                .as_ref()
+                .and_then(|(_, tenant)| tenant.as_deref()),
+            resolved_pipe
+                .tenant_id
+                .as_deref(),
+        ),
         &headers,
         caller_identity.as_ref(),
         &payload,
@@ -7001,7 +7006,7 @@ async fn serve_ide_models(
             resolved
                 .team_attribution
                 .as_ref(),
-            resolved.tenant_id.as_deref(),
+            crate::tenancy::dispatched_surface_tenant(ide_pipe.tenant_id.as_deref(), resolved.tenant_id.as_deref()),
             headers,
             caller_identity.as_ref(),
             &empty_body,

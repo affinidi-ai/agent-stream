@@ -132,7 +132,9 @@ It does nothing when `team_attribution` is absent or disabled. Otherwise, in ord
    tenant or by no tenant. A Member another tenant owns is treated as an unrecognised
    caller, and a Team another tenant owns as one the caller is not in: it is not
    checked, charged or recorded, and cannot be named as the project. A Surface owned by
-   no tenant counts every Member and Team.
+   no tenant counts every Member and Team. On a request an IDE Surface dispatched, and
+   when it lists its models, a member Surface counts as owned by the IDE Surface's
+   tenant when the IDE Surface has one, even when the member is shared.
 3. **Access.** Refuse a disabled Member (`403 member_not_permitted`), a caller in no
    enabled Team (`403 team_required`), or a caller in none of `allowed_teams`
    (`403 team_not_permitted`). A request that names a project narrows the Teams to that

@@ -243,6 +243,16 @@ pub fn visible_on_surface(
     surface_tenant_id.is_none_or(|surface| owner_tenant_id.is_none_or(|owner| owner == surface))
 }
 
+/// The tenant a member Surface's team gate counts Members and Teams for when
+/// an IDE Surface owned by `ide_tenant_id` dispatches to it: the IDE Surface's
+/// own tenant, which also binds a shared member, else the member's.
+pub fn dispatched_surface_tenant<'a>(
+    ide_tenant_id: Option<&'a str>,
+    member_tenant_id: Option<&'a str>,
+) -> Option<&'a str> {
+    ide_tenant_id.or(member_tenant_id)
+}
+
 pub fn scope_allows_resource(
     scope: Option<&PatResourceScope>,
     context: Option<&PatTenantContext>,
@@ -295,6 +305,14 @@ mod tests {
         assert!(visible_on_surface(Some("tenant-a"), None));
         assert!(visible_on_surface(Some("tenant-a"), Some("tenant-a")));
         assert!(!visible_on_surface(Some("tenant-a"), Some("tenant-b")));
+    }
+
+    #[test]
+    fn a_tenants_ide_surface_binds_its_shared_members_to_its_tenant() {
+        assert_eq!(dispatched_surface_tenant(Some("tenant-a"), None), Some("tenant-a"));
+        assert_eq!(dispatched_surface_tenant(Some("tenant-a"), Some("tenant-a")), Some("tenant-a"));
+        assert_eq!(dispatched_surface_tenant(None, Some("tenant-b")), Some("tenant-b"));
+        assert_eq!(dispatched_surface_tenant(None, None), None);
     }
 
     /// Seeing the appliance-wide rules that bind you is not permission to
