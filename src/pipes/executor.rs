@@ -2605,8 +2605,8 @@ impl PipeExecutor {
     /// circuit breaker, a success clears it, and any other refusal (the
     /// request's own fault) leaves it as it was. A token count costs nothing:
     /// it takes no rate-limit slot, needs no catalog price, runs whatever the
-    /// budget and is not metered, and leaves the circuit breaker as it was,
-    /// though an open breaker refuses it.
+    /// platform-key budget and is not metered, and leaves the circuit breaker
+    /// as it was, though an open breaker refuses it.
     pub async fn execute_anthropic_passthrough(
         &self,
         mut request_body: Value,
@@ -7601,7 +7601,7 @@ enum UpstreamCall<'a> {
     /// A GET passthrough (a poll): it bills nothing.
     Poll,
     /// A call the provider does not bill (an Anthropic token count): it is
-    /// sent whatever the budget, and has nothing to meter.
+    /// sent whatever the platform-key budget, and has nothing to meter.
     Free,
 }
 
