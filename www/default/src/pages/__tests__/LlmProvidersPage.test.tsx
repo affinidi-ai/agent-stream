@@ -166,7 +166,7 @@ const openDrawer = async () => {
   fireEvent.click(await screen.findByTestId(UPDATE_BUTTON));
   await waitFor(() => expect(mockGet).toHaveBeenCalledWith(REVIEW_PATH));
   const drawer = await screen.findByTestId(DRAWER);
-  await waitFor(() => expect(screen.getByTestId('llm-update-count')).toBeInTheDocument());
+  await screen.findByTestId('llm-update-count');
   return drawer;
 };
 
