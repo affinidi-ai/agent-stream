@@ -368,6 +368,7 @@ pub(crate) struct Announced {
 
 impl Announced {
     /// `models` named to every user.
+    #[cfg(test)]
     pub(crate) fn models(models: BTreeSet<String>) -> Self {
         Self {
             models,
