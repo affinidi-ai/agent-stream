@@ -1745,6 +1745,15 @@ pub async fn handle_chat_completions(
         && let Some(route) = match_pipe_route(&state, uri.path()).await
         && crate::pipes::personal_keys::is_personal_key_path(&route.tail)
     {
+        let client = crate::auth::throttle::client_address(
+            connect_info
+                .as_ref()
+                .map(|axum::Extension(axum::extract::ConnectInfo(peer))| *peer),
+            &headers,
+        );
+        if let Err(retry_after) = crate::auth::throttle::take_personal_key_request(client).await {
+            return crate::pipes::personal_keys::Refusal::Throttled(retry_after).into_response();
+        }
         return crate::pipes::personal_keys::serve(
             state
                 .pipe_store
@@ -3033,6 +3042,14 @@ async fn handle_chat_completions_inner(
         resolved_pipe
             .team_attribution
             .as_ref(),
+        crate::tenancy::dispatched_surface_tenant(
+            front_door_auth
+                .as_ref()
+                .and_then(|(_, tenant)| tenant.as_deref()),
+            resolved_pipe
+                .tenant_id
+                .as_deref(),
+        ),
         &headers,
         caller_identity.as_ref(),
         &payload,
@@ -6131,6 +6148,7 @@ async fn proxy_api_get(
         resolved
             .team_attribution
             .as_ref(),
+        resolved.tenant_id.as_deref(),
         headers,
         caller_identity.as_ref(),
         &serde_json::Value::Null,
@@ -6307,6 +6325,7 @@ async fn proxy_file_upload(
         resolved
             .team_attribution
             .as_ref(),
+        resolved.tenant_id.as_deref(),
         headers,
         caller_identity.as_ref(),
         &serde_json::Value::Null,
@@ -6441,6 +6460,26 @@ pub async fn handle_pipe_health(
 ) -> Response {
     // Extract full request path
     let path = uri.path();
+
+    if path
+        .trim_end_matches('/')
+        .ends_with(crate::pipes::catalog::PERSONAL_KEY_PATH)
+        && let Some(route) = match_pipe_route(&state, path).await
+        && crate::pipes::personal_keys::is_personal_key_path(&route.tail)
+    {
+        return crate::pipes::personal_keys::describe(
+            state
+                .pipe_store
+                .get(&route.pipe_id)
+                .await,
+            state
+                .source_auth_middleware
+                .as_deref(),
+            crate::members::store::global_member_store(),
+            &headers,
+        )
+        .await;
+    }
 
     // ── Guarded API GET-proxy (batch/file polling & retrieval) ──
     // Batch and Files endpoints are polled/retrieved with GET, which must reach
@@ -6967,6 +7006,7 @@ async fn serve_ide_models(
             resolved
                 .team_attribution
                 .as_ref(),
+            crate::tenancy::dispatched_surface_tenant(ide_pipe.tenant_id.as_deref(), resolved.tenant_id.as_deref()),
             headers,
             caller_identity.as_ref(),
             &empty_body,

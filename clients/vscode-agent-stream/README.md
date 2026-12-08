@@ -406,11 +406,12 @@ workspace"** to set that up for a folder:
 3. It signs you in with Microsoft Entra ID and asks the IDE Surface for a
    **personal key**, cached in VS Code's SecretStorage. A cached key is reused until
    7 days, or half its lifetime when that is shorter, are left. Each time you
-   connect, the cached key is first checked against the IDE Surface; a key it no
-   longer accepts (revoked or replaced) is dropped and a new one is issued.
+   connect, the cached key is first checked against the IDE Surface, which also
+   returns your current projects; a key it no longer accepts (revoked or replaced)
+   is dropped and a new one is issued.
 4. It picks the **project** from the Teams the IDE Surface lists for you: the
-   `X-Agent-Stream-Project` named in the committed `.claude/settings.json` (else the
-   one already in `.claude/settings.local.json`) when it is one of your projects,
+   `X-Agent-Stream-Project` named in the committed `.claude/settings.json`, else the
+   one already in `.claude/settings.local.json`, whichever first is one of your projects,
    matched by Team id or by name ignoring case; else your only project; else a list
    of your projects to choose from. A project that is not one of yours is ignored
    with a warning. You choose the project by name, and the folder records its Team
@@ -433,8 +434,9 @@ The key is personal: do not share it or commit it. Start a new Claude Code sessi
 in the folder after connecting.
 
 **Renewal.** While VS Code is open (when the extension starts and every 6 hours),
-it renews a key that is within its renewal window with a silent sign-in and
-rewrites every open connected folder, keeping each folder's project. A key renewed
+it checks the cached key with the IDE Surface, renews a key that is within its
+renewal window or no longer accepted with a silent sign-in, and rewrites every open
+connected folder, keeping each folder's project. A key renewed
 in another VS Code window reaches the open folders in this one too. If a silent
 sign-in is not possible, it asks you to **Reconnect**. To disconnect a folder,
 remove `ANTHROPIC_BASE_URL` and `ANTHROPIC_CUSTOM_HEADERS` from its

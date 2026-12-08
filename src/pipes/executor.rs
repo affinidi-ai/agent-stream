@@ -2604,8 +2604,9 @@ impl PipeExecutor {
     /// to relay; a failed send, a server error or a 429 counts against the
     /// circuit breaker, a success clears it, and any other refusal (the
     /// request's own fault) leaves it as it was. A token count costs nothing:
-    /// it takes no rate-limit slot, needs no catalog price, and leaves the
-    /// circuit breaker as it was, though an open breaker refuses it.
+    /// it takes no rate-limit slot, needs no catalog price, runs whatever the
+    /// platform-key budget and is not metered, and leaves the circuit breaker
+    /// as it was, though an open breaker refuses it.
     pub async fn execute_anthropic_passthrough(
         &self,
         mut request_body: Value,
@@ -2677,15 +2678,20 @@ impl PipeExecutor {
                 &request_url,
                 true,
                 &caller,
-                UpstreamCall::Model {
-                    declared: self.config.upstream_pricing,
-                    model: &model,
-                    body: &request_body,
-                    caller_path: false,
+                if model_call {
+                    UpstreamCall::Model {
+                        declared: self.config.upstream_pricing,
+                        model: &model,
+                        body: &request_body,
+                        caller_path: false,
+                    }
+                } else {
+                    UpstreamCall::Free
                 },
             )
             .await?;
-        if !key_source.owned()
+        if model_call
+            && !key_source.owned()
             && crate::teams::call_budget::current().is_some()
             && let Err(unmetered) = crate::pipes::anthropic_passthrough::metered(&request_body, client_headers)
         {
@@ -5962,10 +5968,11 @@ impl PipeExecutor {
         let mut headers = self
             .build_provider_headers(provider, target_headers, request_url, main_call, caller)
             .await?;
-        if !headers.keyless
-            || self
-                .keyless_call_priced(provider, request_url, call)
-                .await
+        if !matches!(call, UpstreamCall::Free)
+            && (!headers.keyless
+                || self
+                    .keyless_call_priced(provider, request_url, call)
+                    .await)
         {
             admit_call(headers.key_source, BudgetedCall::Upstream, "upstream").await?;
             headers.budget_checked = true;
@@ -6076,6 +6083,7 @@ impl PipeExecutor {
                 }
             }
             UpstreamCall::Upload | UpstreamCall::Poll => Err(Unmetered::Endpoint),
+            UpstreamCall::Free => Ok(()),
         }
     }
 
@@ -7592,6 +7600,9 @@ enum UpstreamCall<'a> {
     Upload,
     /// A GET passthrough (a poll): it bills nothing.
     Poll,
+    /// A call the provider does not bill (an Anthropic token count): it is
+    /// sent whatever the platform-key budget, and has nothing to meter.
+    Free,
 }
 
 /// The request headers of one call, whether the call may be billed at the
@@ -10599,6 +10610,52 @@ mod tests {
             let limited = send(buffered, PassthroughEndpoint::Messages).await;
             assert!(matches!(limited, Err(PipeError::RateLimitExceeded(_))), "{:?}", limited.err());
             assert_eq!(counting.requests(), 4);
+        }
+
+        #[tokio::test]
+        async fn a_pass_through_token_count_runs_on_a_platform_key_whatever_the_budget() {
+            use crate::pipes::anthropic_passthrough::PassthroughEndpoint;
+            use crate::pipes::metering::Unmetered;
+            use crate::teams::call_budget::{self, test_support};
+            let base = CaptureUpstream::replying(vec![json!({ "input_tokens": 1 })]).await;
+            let _allowed = allow_passthrough(&[&base]);
+            let config = anthropic_surface(&origin(&base));
+            let mut count = json!({ "messages": [{ "role": "user", "content": "hello" }] });
+            let mut buffered = anthropic_body();
+            buffered["stream"] = json!(false);
+
+            call_budget::scope(
+                Some(test_support::spent().await),
+                pass_through(&config, count.clone(), PassthroughEndpoint::CountTokens),
+            )
+            .await
+            .expect("a count runs on a spent budget");
+            let refused = call_budget::scope(
+                Some(test_support::spent().await),
+                pass_through(&config, buffered.clone(), PassthroughEndpoint::Messages),
+            )
+            .await;
+            assert!(matches!(refused, Err(PipeError::BudgetExhausted { .. })), "{:?}", refused.err());
+
+            count["inference_geo"] = json!("us");
+            buffered["inference_geo"] = json!("us");
+            call_budget::scope(
+                Some(test_support::unspent()),
+                pass_through(&config, count, PassthroughEndpoint::CountTokens),
+            )
+            .await
+            .expect("a count bills nothing to meter");
+            let refused = call_budget::scope(
+                Some(test_support::unspent()),
+                pass_through(&config, buffered, PassthroughEndpoint::Messages),
+            )
+            .await;
+            assert!(
+                matches!(&refused, Err(error) if error.not_metered() == Some(Unmetered::PricedOption)),
+                "{:?}",
+                refused.err()
+            );
+            assert_eq!(base.requests(), 2, "only the counts were sent");
         }
 
         #[tokio::test]

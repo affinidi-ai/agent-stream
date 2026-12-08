@@ -10,14 +10,14 @@
 //! tracker, so it degrades to a no-op when teams are not configured.
 
 use crate::members::global_member_provisioner;
-use crate::members::store::global_member_store;
+use crate::members::store::{FileSystemMemberStore, global_member_store};
 use crate::members::types::{ANONYMOUS_MEMBER_ID, Member};
 use crate::source_auth::AuthenticatedIdentity;
 use crate::teams::TeamAttributionConfig;
 use crate::teams::call_budget::CallBudget;
 use crate::teams::caller_identity::extract_first_caller;
 use crate::teams::global_member_rate_limiter;
-use crate::teams::store::global_team_store;
+use crate::teams::store::{FileSystemTeamStore, global_team_store};
 use crate::teams::types::{ANONYMOUS_TEAM_ID, Team};
 use crate::teams::usage_tracker::global_team_usage_tracker;
 use axum::http::{HeaderMap, StatusCode};
@@ -106,8 +106,13 @@ pub enum TeamGateDecision {
 /// it is otherwise only consulted for a
 /// [`crate::teams::caller_identity::CallerIdentitySource::BodyJsonPath`] source.
 ///
+/// `surface_tenant_id` is the tenant that owns the Surface the request runs
+/// on. On a tenant's Surface a Member or Team another tenant owns is treated
+/// as absent (see [`crate::tenancy::visible_on_surface`]): such a Member is an
+/// unrecognised caller, and such a Team counts for nothing.
 pub async fn team_pre_check(
     attribution: Option<&TeamAttributionConfig>,
+    surface_tenant_id: Option<&str>,
     headers: &HeaderMap,
     identity: Option<&AuthenticatedIdentity>,
     body: &serde_json::Value,
@@ -115,7 +120,7 @@ pub async fn team_pre_check(
     let requested_model = body
         .get("model")
         .and_then(|m| m.as_str());
-    team_pre_check_for_model(attribution, headers, identity, body, requested_model, None).await
+    team_pre_check_for_model(attribution, surface_tenant_id, headers, identity, body, requested_model, None).await
 }
 
 /// [`team_pre_check`] with the model the member's allow-list checks given
@@ -129,6 +134,7 @@ pub async fn team_pre_check(
 /// `project_not_permitted`.
 pub async fn team_pre_check_for_model(
     attribution: Option<&TeamAttributionConfig>,
+    surface_tenant_id: Option<&str>,
     headers: &HeaderMap,
     identity: Option<&AuthenticatedIdentity>,
     body: &serde_json::Value,
@@ -147,18 +153,44 @@ pub async fn team_pre_check_for_model(
     let Some(team_store) = global_team_store() else {
         return gate_unavailable(attr, "the team store is not configured");
     };
+    gate_with_stores(
+        attr,
+        &member_store,
+        &team_store,
+        surface_tenant_id,
+        headers,
+        identity,
+        body,
+        requested_model,
+        project,
+    )
+    .await
+}
 
+/// [`team_pre_check_for_model`] once the gate is on and its stores are known.
+#[allow(clippy::too_many_arguments)]
+async fn gate_with_stores(
+    attr: &TeamAttributionConfig,
+    member_store: &FileSystemMemberStore,
+    team_store: &FileSystemTeamStore,
+    surface_tenant_id: Option<&str>,
+    headers: &HeaderMap,
+    identity: Option<&AuthenticatedIdentity>,
+    body: &serde_json::Value,
+    requested_model: Option<&str>,
+    project: Option<&str>,
+) -> TeamGateDecision {
     // Resolve the caller to a member, falling back to the built-in anonymous
     // member when the caller can't be extracted or matched. When the caller is
     // unrecognised but verified and the surface opts into auto-provisioning, a
     // member may be minted on first sight instead.
+    let counted = |member: &Member| crate::tenancy::visible_on_surface(surface_tenant_id, member.tenant_id.as_deref());
     let extracted = extract_first_caller(&attr.caller_identity_sources, headers, identity, body);
     let resolved = match &extracted {
-        Some(caller) => {
-            member_store
-                .find_for_gate(&caller.identifier)
-                .await
-        }
+        Some(caller) => member_store
+            .find_for_gate(&caller.identifier)
+            .await
+            .filter(counted),
         None => None,
     };
     let (member, provisioned, named_by) = match resolved {
@@ -171,7 +203,10 @@ pub async fn team_pre_check_for_model(
                     .is_some_and(|caller| caller.verified),
             },
         ),
-        None => match maybe_auto_provision(attr, identity).await {
+        None => match maybe_auto_provision(attr, identity)
+            .await
+            .filter(|(member, _)| counted(member))
+        {
             Some((m, info)) => (m, info, MemberNamedBy::AutoProvisioning),
             None => match member_store
                 .get(ANONYMOUS_MEMBER_ID)
@@ -186,9 +221,12 @@ pub async fn team_pre_check_for_model(
     };
 
     // Resolve the caller's enabled teams, falling back to the anonymous team.
-    let mut teams = team_store
+    let mut teams: Vec<Team> = team_store
         .teams_for_member(&member.id)
-        .await;
+        .await
+        .into_iter()
+        .filter(|team| crate::tenancy::visible_on_surface(surface_tenant_id, team.tenant_id.as_deref()))
+        .collect();
     let in_a_team = !teams.is_empty();
     if teams.is_empty()
         && let Some(anon_team) = team_store
@@ -651,13 +689,13 @@ mod tests {
         let headers = HeaderMap::new();
         let mut tracking = attr(vec![]);
         assert!(matches!(
-            team_pre_check(Some(&tracking), &headers, None, &serde_json::Value::Null).await,
+            team_pre_check(Some(&tracking), None, &headers, None, &serde_json::Value::Null).await,
             TeamGateDecision::Skip
         ));
 
         tracking.enforce = true;
         let TeamGateDecision::Block { status, code, reason } =
-            team_pre_check(Some(&tracking), &headers, None, &serde_json::Value::Null).await
+            team_pre_check(Some(&tracking), None, &headers, None, &serde_json::Value::Null).await
         else {
             panic!("an enforcing surface ran without its gate");
         };
@@ -684,5 +722,153 @@ mod tests {
             &[team("marketing"), team("engineering")],
         );
         assert!(decision.is_none());
+    }
+
+    async fn stores() -> (tempfile::TempDir, tempfile::TempDir, FileSystemMemberStore, FileSystemTeamStore) {
+        let member_dir = tempfile::tempdir().unwrap();
+        let team_dir = tempfile::tempdir().unwrap();
+        let members = FileSystemMemberStore::new(
+            member_dir
+                .path()
+                .to_string_lossy()
+                .to_string(),
+        )
+        .await
+        .unwrap();
+        let teams = FileSystemTeamStore::new(
+            team_dir
+                .path()
+                .to_string_lossy()
+                .to_string(),
+        )
+        .await
+        .unwrap();
+        (member_dir, team_dir, members, teams)
+    }
+
+    fn owned_team(
+        id: &str,
+        tenant_id: Option<&str>,
+        member_id: &str,
+    ) -> Team {
+        Team {
+            tenant_id: tenant_id.map(str::to_string),
+            members: vec![member_id.to_string()],
+            ..team(id)
+        }
+    }
+
+    async fn gate_on(
+        members: &FileSystemMemberStore,
+        teams: &FileSystemTeamStore,
+        surface_tenant_id: Option<&str>,
+        caller: &str,
+        project: Option<&str>,
+    ) -> TeamGateDecision {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-caller", caller.parse().unwrap());
+        gate_with_stores(
+            &attr(vec![]),
+            members,
+            teams,
+            surface_tenant_id,
+            &headers,
+            None,
+            &serde_json::Value::Null,
+            None,
+            project,
+        )
+        .await
+    }
+
+    fn counted(decision: TeamGateDecision) -> (String, Vec<String>) {
+        match decision {
+            TeamGateDecision::Allow(ctx) => {
+                let mut teams: Vec<String> = ctx
+                    .teams
+                    .into_iter()
+                    .map(|team| team.id)
+                    .collect();
+                teams.sort();
+                (ctx.member_id, teams)
+            }
+            TeamGateDecision::Block { code, reason, .. } => panic!("refused: {code}: {reason}"),
+            TeamGateDecision::Skip => panic!("skipped"),
+        }
+    }
+
+    fn refusal(decision: TeamGateDecision) -> (StatusCode, &'static str) {
+        match decision {
+            TeamGateDecision::Block { status, code, .. } => (status, code),
+            _ => panic!("expected a refusal"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tenants_surface_counts_only_its_own_and_untenanted_teams() {
+        let (_m, _t, members, teams) = stores().await;
+        members
+            .save(member("dana", EntityStatus::Enabled))
+            .await
+            .unwrap();
+        for team in [
+            owned_team("a-team", Some("tenant-a"), "dana"),
+            owned_team("b-team", Some("tenant-b"), "dana"),
+            owned_team("shared", None, "dana"),
+        ] {
+            teams
+                .save(team)
+                .await
+                .unwrap();
+        }
+
+        assert_eq!(
+            counted(gate_on(&members, &teams, Some("tenant-a"), "dana", None).await),
+            ("dana".to_string(), vec!["a-team".to_string(), "shared".to_string()])
+        );
+        assert_eq!(
+            counted(gate_on(&members, &teams, None, "dana", None).await).1,
+            vec!["a-team".to_string(), "b-team".to_string(), "shared".to_string()],
+            "a Surface owned by no tenant counts every Team"
+        );
+        assert_eq!(
+            counted(gate_on(&members, &teams, Some("tenant-a"), "dana", Some("a-team")).await).1,
+            vec!["a-team".to_string()]
+        );
+        assert_eq!(
+            refusal(gate_on(&members, &teams, Some("tenant-a"), "dana", Some("b-team")).await),
+            (StatusCode::FORBIDDEN, crate::teams::project::PROJECT_NOT_PERMITTED),
+            "another tenant's Team cannot be named as the project"
+        );
+    }
+
+    #[tokio::test]
+    async fn another_tenants_member_is_an_unrecognised_caller() {
+        let (_m, _t, members, teams) = stores().await;
+        members
+            .save(member(ANONYMOUS_MEMBER_ID, EntityStatus::Disabled))
+            .await
+            .unwrap();
+        members
+            .save(Member {
+                tenant_id: Some("tenant-b".to_string()),
+                ..member("erin", EntityStatus::Enabled)
+            })
+            .await
+            .unwrap();
+        teams
+            .save(owned_team("b-team", Some("tenant-b"), "erin"))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            refusal(gate_on(&members, &teams, Some("tenant-a"), "erin", None).await),
+            (StatusCode::FORBIDDEN, "member_not_permitted"),
+            "on tenant A's Surface, tenant B's Member is not recognised"
+        );
+        assert_eq!(
+            counted(gate_on(&members, &teams, Some("tenant-b"), "erin", None).await),
+            ("erin".to_string(), vec!["b-team".to_string()])
+        );
     }
 }

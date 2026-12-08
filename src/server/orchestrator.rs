@@ -1784,12 +1784,18 @@ pub async fn run_axum_proxy(
                         anyhow::anyhow!("Failed to load OIDC configuration from {}: {}", oidc_config_path, e)
                     })?;
                 let (storage, session_manager) = initialize_sso_user_stores(&bootstrap_config).await?;
-                let state =
+                let state = Arc::new(
                     crate::auth::oidc::OidcState::new(oidc_config, storage, session_manager, terms_manager.clone())
-                        .context("Failed to initialize OIDC authentication")?;
-                state.check_provider().await;
+                        .context("Failed to initialize OIDC authentication")?,
+                );
+                let checking = state.clone();
+                crate::observability::spawn_traced_task("oidc.check_provider", async move {
+                    checking
+                        .check_provider()
+                        .await;
+                });
                 info!("OIDC authentication enabled with issuer: {}", state.config.issuer);
-                (None, None, Some(Arc::new(state)))
+                (None, None, Some(state))
             }
         };
 
@@ -3735,7 +3741,7 @@ pub async fn run_axum_proxy(
                         &vault_rbac_guard,
                     )
                 {
-                    info!("✓ Model list update check and automatic install started");
+                    info!("✓ Model list update check started");
                 }
                 if let (Some(notif_store), Some(pipes)) = (&notification_store, &pipe_store) {
                     crate::llm_catalog::spawn_lifecycle_notices(

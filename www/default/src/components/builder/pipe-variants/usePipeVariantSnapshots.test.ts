@@ -127,6 +127,45 @@ describe('usePipeVariantSnapshots save flow', () => {
     expect(slice.baseSnapshot.model).toBe('gpt-5.5');
   });
 
+  it('a Router toggle on a variant canvas reaches the base and other variants', () => {
+    const { result } = renderHook(() => usePipeVariantSnapshots(adapter));
+    const router = (enabled: boolean) => ({
+      id: 'pipe-router',
+      type: 'pipe-router',
+      config: { enabled },
+    });
+    const routerOf = (canvas: unknown) =>
+      (canvas as { nodes: Array<{ type: string; config: { enabled: boolean } }> }).nodes.find(
+        n => n.type === 'pipe-router'
+      )?.config.enabled;
+    const baseForm = form({ canvas: { nodes: [router(true)] } });
+    const meta2 = { ...META, id: 'v-2', alias: 'alias2' };
+    const snap = snapshotFromFormData(form({ canvas: { nodes: [router(true)] } }));
+
+    act(() => {
+      result.current.hydrate(
+        baseForm,
+        [
+          { meta: META, snapshot: snap },
+          { meta: meta2, snapshot: snap },
+        ],
+        null
+      );
+    });
+    let aliasForm: PipeFormData;
+    act(() => {
+      aliasForm = result.current.switchVariant('v-1', baseForm);
+    });
+
+    // Turn routing off on v-1's canvas, then save from v-1.
+    const toggled = { ...aliasForm!, canvas: { nodes: [router(false)] } } as PipeFormData;
+    const slice = result.current.buildVariantsWireSlice(toggled);
+
+    expect(routerOf(slice.baseSnapshot.canvas)).toBe(false);
+    const v2 = slice.variants.find(v => v.id === 'v-2');
+    expect(routerOf(v2?.overrides?.canvas)).toBe(false);
+  });
+
   it('preserves the active variant across a reload (hydrate with preserveActiveId)', () => {
     const { result } = renderHook(() => usePipeVariantSnapshots(adapter));
     const baseForm = form();

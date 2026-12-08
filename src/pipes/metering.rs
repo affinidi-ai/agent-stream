@@ -78,6 +78,10 @@ pub enum Unmetered {
     /// (`previous_response_id`, `conversation`): billed as input, but not in
     /// the request, so no estimate can count it.
     StoredContext,
+    /// An Anthropic pass-through option billed above the catalog price or at
+    /// another model's price: an `inference_geo` other than `global`, or
+    /// server-side `fallbacks`.
+    PricedOption,
 }
 
 impl Unmetered {
@@ -92,6 +96,7 @@ impl Unmetered {
             Self::Modality => "modality_not_metered",
             Self::LongContext => "context_not_metered",
             Self::StoredContext => "stored_context_not_metered",
+            Self::PricedOption => "option_not_metered",
         }
     }
 
@@ -133,6 +138,11 @@ impl Unmetered {
                 "Stored provider context (previous_response_id, conversation) cannot be used on the operator's \
                  provider key while a budget is enforced: it is billed as input but cannot be metered. Send the \
                  whole input instead, or send your own provider key."
+            }
+            Self::PricedOption => {
+                "A regional inference_geo and server-side fallbacks cannot be used on the operator's provider key \
+                 while a budget is enforced: they are billed above the catalog price, which is not metered. Leave \
+                 them out, or send your own provider key."
             }
         }
     }
@@ -523,6 +533,7 @@ mod tests {
             Unmetered::Modality,
             Unmetered::LongContext,
             Unmetered::StoredContext,
+            Unmetered::PricedOption,
         ];
         let codes: std::collections::HashSet<_> = kinds
             .iter()

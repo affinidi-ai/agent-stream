@@ -1,0 +1,31 @@
+branch: feat/catalog-update-review
+changes:
+  added:
+    - timestamp: '2026-12-08T00:00:00.000Z'
+      title: Review what a pending model list adds, deprecates and retires
+      description: >-
+        GET /api/v1/llm-providers/refresh/review downloads the pending publication and runs the checks
+        an install applies without installing it. It lists the models it adds per provider with their
+        lifecycle, the installed models it newly deprecates or retires, and, for a caller with
+        pipes.view, the Surfaces the caller may list that use them. A new provider a custom provider
+        shadows is left out, as the install skips it. It needs llm_catalog.edit and answers 404 while
+        nothing is pending, so a catalog editor can judge an install before running it.
+  changed:
+    - timestamp: '2026-12-08T00:00:00.000Z'
+      title: Install a pending model list when updates switch to automatic
+      description: >-
+        Switching PUT /api/v1/llm-providers/refresh/mode from manual to automatic now installs a
+        publication already pending at once, in the background, behind the same retirement guard as
+        the daily check. A publication the guard refuses stays pending and catalog editors get the
+        usual held-back notice. The install takes only the pending publication; if the source has
+        moved on, nothing is installed and the next check takes the new one up. A Standby installs
+        nothing.
+  fixed:
+    - timestamp: '2026-12-08T00:00:00.000Z'
+      title: Match the installed notice's Surfaces to provider-less references
+      description: >-
+        The installed notice no longer names a Surface whose model reference has no provider when
+        another provider still lists that model; the reference is ambiguous.
+  removed: []
+  security: []
+  breaking: []

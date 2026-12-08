@@ -143,15 +143,15 @@ The provider:
 
 - Its discovery document, `{issuer}/.well-known/openid-configuration` (one trailing `/` of
   the issuer dropped), is fetched when sign-in first needs it and kept for 24 hours. Startup
-  tries once and logs the result, but a provider that cannot be reached does not stop
-  startup: only sign-in waits, and `oidc/login` answers `503` with a readable page. Until a
+  tries once in the background and logs the result, so a provider that cannot be reached
+  neither stops nor delays startup: only sign-in waits, and `oidc/login` answers `503` with a readable page. Until a
   document has been fetched, one request fetches it while the others wait, and after a
   failed fetch the next attempt is a minute later; requests meanwhile get the same failure.
 - Once a document has been fetched, a refresh that fails logs a warning and sign-in keeps
   using the cached document, trying again after a minute. One sign-in refreshes at a time;
   the others use the cached document meanwhile. A token endpoint that cannot be reached,
-  answers `404` or fails with a `5xx` has the document fetched again at the next sign-in; an
-  OAuth error such as `invalid_grant` does not.
+  answers `404`, fails with a `5xx` or cuts its answer off has the document fetched again at
+  the next sign-in; an OAuth error such as `invalid_grant` does not.
 - The document must name the configured `issuer` exactly, and every endpoint in it must be
   `https`. When it lists `code_challenge_methods_supported` that list must include `S256`,
   and when it lists `token_endpoint_auth_methods_supported` that list must include the
@@ -171,7 +171,9 @@ The flow:
   `client_secret_basic` or `client_secret_post`, and verifies the ID token:
   - its signature, against the provider's published keys (JWKS), with an algorithm listed in
     `id_token_signing_algs`. A key id the cached keys lack makes one fresh fetch, so key
-    rotation works.
+    rotation works. The keys are cached as [JWT bearer](SOURCE_AUTH.md#jwt-bearer) keys are,
+    so neither sign-ins nor back-channel logouts can make a key server that is failing be
+    asked more than once every 10 seconds.
   - `iss` equals the configured issuer, and `aud` includes `client_id`. A token for several
     audiences needs `azp` equal to `client_id`.
   - `exp` has not passed and `iat` is not more than 60 seconds ahead (60 seconds of leeway each).
@@ -197,7 +199,9 @@ Users:
   in.
 - When a sign-in changes the user's role, their other sessions end, so other tabs and devices
   sign in again with the new role. When `required_claims` or `role_mapping` refuses an
-  existing user, all their sessions end; the user record is kept.
+  existing user, all their sessions end and their stored role is lowered to `user`, so the
+  [access tokens](ACCESS_TOKENS.md) bound to them, which their stored role caps, keep no
+  more; the user record is kept.
 - A user who is not approved (an administrator disabled them) is refused even with a valid ID
   token, and all their sessions end. When creating a user would pass the appliance user limit, the callback answers `403`
   with a readable page.
@@ -216,9 +220,9 @@ Outcomes:
   never from the caller.
 - A callback with an unknown or expired `state`, without this browser's binding cookie, or
   with neither a code nor an error answers `400`. An ID token that does not verify answers
-  `502`. A token endpoint or key set that cannot be reached, answers `404` or fails with a
-  `5xx` answers `503`; any other token endpoint error, such as `invalid_client`, answers
-  `500`. An account the settings refuse, a disabled user, or a sign-in the provider declined
+  `502`. A token endpoint or key set that cannot be reached, answers `404`, fails with a
+  `5xx`, or a token answer cut off in transit answers `503`; any other token endpoint error,
+  such as `invalid_client` or an answer over 256 KiB, answers `500`. An account the settings refuse, a disabled user, or a sign-in the provider declined
   answers `403`.
 - On success the callback sets the session cookie and returns the same page as SAML sign-in,
   also sent with `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
@@ -226,11 +230,12 @@ Outcomes:
   [OpenID Connect RP-Initiated Logout
   1.0](https://openid.net/specs/openid-connect-rpinitiated-1_0.html)). `POST /auth/logout`
   ends the session and clears the cookie as in the other modes, and when the session came
-  from an OIDC sign-in, `logout.rp_initiated` is on and the provider publishes an
-  `end_session_endpoint`, it answers `{"end_session_url": "..."}`: that endpoint with
-  `id_token_hint` (the session's ID token, accepted even once expired), `client_id`,
-  `post_logout_redirect_uri` when configured, and a random `state`. Otherwise it answers
-  `{}`, and the sign-out stays local. The dashboard opens that address when the person signs
+  from an OIDC sign-in with the configured `issuer`, `logout.rp_initiated` is on and the
+  provider publishes an `end_session_endpoint`, it answers `{"end_session_url": "..."}`:
+  that endpoint with `id_token_hint` (the session's ID token, accepted even once expired),
+  `client_id`, and `post_logout_redirect_uri` when configured. Otherwise it answers `{}`,
+  and the sign-out stays local, so a session from a provider configured earlier never has
+  its ID token sent to the current one. The dashboard opens that address when the person signs
   out; a session that expires never does, so a timed-out dashboard does not sign the person
   out of the provider. The provider then sends the browser to `post_logout_redirect_uri`,
   and the login page shows "You have signed out." when that address carries `signed_out=1`.

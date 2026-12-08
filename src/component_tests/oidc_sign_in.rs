@@ -577,6 +577,25 @@ async fn a_token_endpoint_refusing_this_client_is_a_server_fault() {
 }
 
 #[tokio::test]
+async fn a_token_response_past_the_size_limit_is_a_server_fault() {
+    let flow = Flow::new().await;
+    let started = flow.start().await;
+    flow.provider
+        .answer_token_requests(StatusCode::OK, json!({ "id_token": "x".repeat(300 * 1024) }));
+
+    let response = flow.callback(&started).await;
+
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    flow.start().await;
+    assert_eq!(
+        flow.provider
+            .discovery_fetches(),
+        1,
+        "an oversized answer keeps the discovery document"
+    );
+}
+
+#[tokio::test]
 async fn a_callback_without_a_code_is_a_bad_request() {
     let flow = Flow::new().await;
     let started = flow.start().await;
@@ -647,13 +666,37 @@ async fn an_account_whose_role_was_removed_upstream_is_refused_and_signed_out_ev
             .await,
         "the user's other sessions ended"
     );
+    let kept = flow.user().await.unwrap();
+    assert_eq!(kept.status, UserStatus::Approved, "the record is kept");
+    assert_eq!(kept.role, UserRole::User, "the role, which caps the user's access tokens, is lowered");
+}
+
+#[tokio::test]
+async fn an_account_that_left_the_tenant_is_refused_lowered_to_user_and_signed_out_everywhere() {
+    let flow = Flow::new().await;
+    flow.sign_in(|_| {}).await;
+    let user = flow.user().await.unwrap();
+    assert_eq!(user.role, UserRole::Administrator);
+    let elsewhere = flow
+        .other_session(&user)
+        .await;
+
+    let response = flow
+        .sign_in(|claims| claims["org_id"] = json!("org_999"))
+        .await;
+
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(
+        !flow
+            .session_is_live(&elsewhere)
+            .await
+    );
     assert_eq!(
         flow.user()
             .await
             .unwrap()
-            .status,
-        UserStatus::Approved,
-        "the record is kept"
+            .role,
+        UserRole::User
     );
 }
 
@@ -1453,7 +1496,7 @@ async fn signing_out_ends_the_session_and_gives_the_providers_sign_out_address()
             .collect();
         assert_eq!(query["client_id"], CLIENT_ID, "{path}");
         assert_eq!(query["post_logout_redirect_uri"], "https://stream.example.com/?signed_out=1", "{path}");
-        assert!(!query["state"].is_empty(), "{path}");
+        assert!(!query.contains_key("state"), "{path}: no state is sent, as none is checked on return");
         let hint = &query["id_token_hint"];
         let claims = jsonwebtoken::dangerous::insecure_decode::<Value>(hint)
             .unwrap()
@@ -1502,6 +1545,43 @@ async fn sign_out_stays_local_when_the_provider_has_no_sign_out_or_it_is_turned_
         )
         .await,
         json!({})
+    );
+    assert!(
+        !flow
+            .session_is_live(&session)
+            .await
+    );
+}
+
+#[tokio::test]
+async fn sign_out_stays_local_for_a_session_from_another_provider() {
+    let flow = Flow::new().await;
+    flow.sign_in(|_| {}).await;
+    let user = flow.user().await.unwrap();
+    let session = flow
+        .oidc
+        .session_manager
+        .create_session_with_terms_gate(
+            user.username.clone(),
+            user.user_id.clone(),
+            crate::auth::session::TermsSessionGate::AllowedAtLogin,
+            Some(crate::auth::session::OidcSessionBinding {
+                issuer: "https://previous-idp.example.com".to_string(),
+                subject: "user-1".to_string(),
+                sid: None,
+                id_token: Some("previous-providers-id-token".to_string()),
+            }),
+        )
+        .await;
+
+    assert_eq!(
+        sign_out_answer(
+            flow.sign_out("/auth/logout", Some(&session))
+                .await
+        )
+        .await,
+        json!({}),
+        "the other provider's ID token is not sent to this one"
     );
     assert!(
         !flow

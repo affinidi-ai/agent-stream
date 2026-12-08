@@ -50,8 +50,8 @@ AUTH = {
     "client_id": "00000000-0000-0000-0000-000000000001",
     "scopes": ["api://agent-stream/access_as_user"],
     "personal_key_path": "/v1/personal-key",
-    "models_path": "/v1/models",
 }
+STATUS = {"projects": [PAYMENTS, SEARCH], "project_required": False}
 SID = "S-1-5-21-1004336348-1177238915-682003330-1001"
 
 _SAVED_ENV = {}
@@ -363,8 +363,17 @@ class ProjectChoiceTest(unittest.TestCase):
 
     def test_a_committed_project_that_is_not_yours_is_set_aside_with_a_warning(self):
         result, warnings = self.choose(declared="Billing", current=SEARCH["id"])
-        self.assertEqual(result, (None, True))
+        self.assertEqual(result, (SEARCH, False), "the folder's current project is used next")
         self.assertEqual(warnings, [".claude/settings.json names project Billing, which is not one of your projects."])
+        result, warnings = self.choose(declared="Billing", current="Marketing")
+        self.assertEqual(result, (None, True))
+        self.assertEqual(
+            warnings,
+            [
+                ".claude/settings.json names project Billing, which is not one of your projects.",
+                ".claude/settings.local.json names project Marketing, which is not one of your projects.",
+            ],
+        )
         result, warnings = self.choose(declared="Billing", projects=[PAYMENTS])
         self.assertEqual(result, (PAYMENTS, False))
         self.assertEqual(len(warnings), 1)
@@ -1033,41 +1042,61 @@ class HttpTest(unittest.TestCase):
                 with self.assertRaisesRegex(connect.ConnectError, "too large"):
                     connect.http_json("GET", server.url + path)
 
-    def test_key_check_sends_the_key_to_the_models_path(self):
-        server = self.serve({"/ide/v1/models": (200, {}, b'{"data": []}')})
-        self.assertTrue(connect.key_still_accepted(server.url + "/ide", "/v1/models", CACHED))
+    def test_key_check_sends_the_key_to_the_personal_key_path_and_returns_the_current_projects(self):
+        answer = json.dumps({"identity": "dana@example.com", "projects": [SEARCH], "project_required": True}).encode()
+        server = self.serve({"/ide/v1/personal-key": (200, {"Content-Type": "application/json"}, answer)})
+        self.assertEqual(
+            connect.check_key(server.url + "/ide", "/v1/personal-key", CACHED),
+            {"projects": [SEARCH], "project_required": True},
+        )
         self.assertEqual(len(server.requests), 1)
         path, headers = server.requests[0]
-        self.assertEqual(path, "/ide/v1/models")
+        self.assertEqual(path, "/ide/v1/personal-key")
         self.assertEqual(headers["x-agent-stream-key"], CACHED["key"])
+        self.assertNotIn("authorization", headers)
 
-    def test_only_a_401_means_the_key_is_no_longer_accepted(self):
+    def test_a_key_check_without_project_attribution_returns_no_projects(self):
+        server = self.serve({"/ide/v1/personal-key": (200, {}, b'{"identity": "dana@example.com"}')})
+        self.assertEqual(
+            connect.check_key(server.url + "/ide", "/v1/personal-key", CACHED), {"projects": None, "project_required": False}
+        )
+
+    def test_a_401_means_the_key_is_no_longer_accepted(self):
+        server = self.serve({"/401/v1/personal-key": (401, {}, b'{"error": {"code": "key_not_accepted"}}')})
+        self.assertIsNone(connect.check_key(server.url + "/401", "/v1/personal-key", CACHED))
+
+    def test_a_403_is_a_refusal_with_its_message(self):
+        refusal = b'{"error": {"message": "Your access to this IDE Surface is disabled [x](https://evil.example.com)"}}'
+        server = self.serve({"/403/v1/personal-key": (403, {}, refusal)})
+        with self.assertRaises(connect.KeyRefused) as caught:
+            connect.check_key(server.url + "/403", "/v1/personal-key", CACHED)
+        self.assertEqual(str(caught.exception), "Your access to this IDE Surface is disabled x(https://evil.example.com)")
+
+    def test_any_other_answer_cannot_check_the_key(self):
         server = self.serve(
             {
-                "/401/v1/models": (401, {}, b'{"error": {"message": "Invalid key"}}'),
-                "/403/v1/models": (403, {}, b""),
-                "/503/v1/models": (503, {}, b""),
-                "/302/v1/models": (302, {"Location": "/401/v1/models"}, b""),
+                "/503/v1/personal-key": (503, {}, b""),
+                "/404/v1/personal-key": (404, {}, b"{}"),
+                "/302/v1/personal-key": (302, {"Location": "/401/v1/personal-key"}, b""),
+                "/text/v1/personal-key": (200, {}, b"not json"),
             }
         )
-        self.assertFalse(connect.key_still_accepted(server.url + "/401", "/v1/models", CACHED))
-        for status in ("403", "503", "302"):
-            with self.subTest(status=status):
-                self.assertTrue(connect.key_still_accepted(server.url + "/" + status, "/v1/models", CACHED))
+        for case in ("503", "404", "302", "text"):
+            with self.subTest(case=case):
+                with self.assertRaises(connect.ConnectError) as caught:
+                    connect.check_key(server.url + "/" + case, "/v1/personal-key", CACHED)
+                self.assertNotIsInstance(caught.exception, connect.KeyRefused)
         self.assertEqual(
-            [path for path, _ in server.requests], ["/401/v1/models", "/403/v1/models", "/503/v1/models", "/302/v1/models"]
+            [path for path, _ in server.requests],
+            ["/503/v1/personal-key", "/404/v1/personal-key", "/302/v1/personal-key", "/text/v1/personal-key"],
         )
 
-    def test_a_network_error_keeps_the_key(self):
+    def test_a_network_error_cannot_check_the_key(self):
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
-        self.assertTrue(connect.key_still_accepted("http://127.0.0.1:%d" % port, "/v1/models", CACHED))
-
-    def test_no_models_path_skips_the_check(self):
-        with mock.patch.object(connect._OPENER, "open") as opened:
-            self.assertTrue(connect.key_still_accepted("https://gw.example.com", None, CACHED))
-        opened.assert_not_called()
+        with self.assertRaisesRegex(connect.ConnectError, "Could not reach"):
+            connect.check_key("http://127.0.0.1:%d" % port, "/v1/personal-key", CACHED)
 
 
 class OAuthCallbackTest(unittest.TestCase):
@@ -1123,7 +1152,7 @@ class ObtainKeyTest(TempDirTest):
             mock.patch.object(connect, "utc_now", return_value=NOW),
             mock.patch.object(connect, "sign_in_browser", return_value="entra-token"),
             mock.patch.object(connect, "issue_key", return_value=RENEWED),
-            mock.patch.object(connect, "key_still_accepted", return_value=True),
+            mock.patch.object(connect, "check_key", return_value=STATUS),
         ]
         self.now, self.sign_in, self.issue, self.check = [p.start() for p in patches]
         for patch in patches:
@@ -1139,9 +1168,32 @@ class ObtainKeyTest(TempDirTest):
     def test_reuses_a_cached_key_that_is_still_accepted(self):
         (record, replaced), _, _ = self.obtain(CACHED)
         self.assertEqual((record, replaced), (CACHED, False))
-        self.check.assert_called_once_with(self.ENDPOINT, "/v1/models", CACHED)
+        self.check.assert_called_once_with(self.ENDPOINT, "/v1/personal-key", CACHED)
         self.sign_in.assert_not_called()
         self.assertFalse(os.path.exists(self.path))
+
+    def test_a_reused_key_carries_the_projects_its_developer_may_name_now(self):
+        self.check.return_value = {"projects": [SEARCH], "project_required": True}
+        (record, replaced), _, _ = self.obtain(CACHED)
+        self.assertEqual((record, replaced), (dict(CACHED, projects=[SEARCH], project_required=True), False))
+        self.sign_in.assert_not_called()
+        self.assertEqual(connect.load_config(self.path)["keys"][self.ENDPOINT], record)
+
+    def test_a_key_that_cannot_be_checked_is_kept_with_a_warning(self):
+        self.check.side_effect = connect.ConnectError("Agent Stream could not check the personal key (HTTP 503).")
+        with mock.patch.object(connect, "warn") as warned:
+            (record, replaced), _, _ = self.obtain(CACHED)
+        self.assertEqual((record, replaced), (CACHED, False))
+        warned.assert_called_once_with(
+            "Could not check the cached personal key; keeping it. Agent Stream could not check the personal key (HTTP 503)."
+        )
+        self.sign_in.assert_not_called()
+
+    def test_a_key_refused_with_403_stops_without_signing_in(self):
+        self.check.side_effect = connect.KeyRefused("Your access to this IDE Surface is disabled.")
+        with self.assertRaisesRegex(connect.KeyRefused, "disabled"):
+            self.obtain(CACHED)
+        self.sign_in.assert_not_called()
 
     def test_issues_a_new_key_inside_the_renewal_window(self):
         short = dict(CACHED, issued_at="2026-11-30T11:00:00Z", expires_at="2026-12-01T11:00:00Z")
@@ -1164,7 +1216,7 @@ class ObtainKeyTest(TempDirTest):
         self.sign_in.assert_called_once_with(AUTH)
 
     def test_a_refused_cached_key_is_dropped_and_replaced(self):
-        self.check.return_value = False
+        self.check.return_value = None
         self.issue.side_effect = connect.ConnectError("Sign-in failed.")
         with self.assertRaises(connect.ConnectError):
             self.obtain(CACHED)
@@ -1204,14 +1256,11 @@ class GatewayTest(unittest.TestCase):
                     with self.assertRaisesRegex(connect.ConnectError, "tenant id"):
                         connect.fetch_bootstrap("https://gw.example.com")
 
-    def test_bootstrap_returns_sign_in_details_and_the_models_path(self):
+    def test_bootstrap_returns_sign_in_details_and_the_personal_key_path(self):
         with mock.patch.object(connect, "http_json", return_value=(200, BOOTSTRAP)) as http:
             auth = connect.fetch_bootstrap("https://gw.example.com/ide")
         http.assert_called_once_with("GET", "https://gw.example.com/ide/.well-known/agent-stream")
         self.assertEqual(auth, AUTH)
-        payload = {k: v for k, v in BOOTSTRAP.items() if k != "models_path"}
-        with mock.patch.object(connect, "http_json", return_value=(200, payload)):
-            self.assertIsNone(connect.fetch_bootstrap("https://gw.example.com/ide")["models_path"])
 
     def test_issue_key_sends_the_token_and_reports_the_agent_stream_message(self):
         refusal = {"error": {"message": "You are not permitted to use this IDE Surface.", "type": "forbidden", "code": "sign_in_refused"}}
@@ -1329,7 +1378,7 @@ class RunTest(TempDirTest):
         patches = [
             mock.patch.object(connect, "http_json", side_effect=self.answer),
             mock.patch.object(connect, "sign_in_browser", return_value="entra-token"),
-            mock.patch.object(connect, "key_still_accepted", return_value=True),
+            mock.patch.object(connect, "check_key", return_value=STATUS),
             mock.patch("sys.stdin", io.StringIO()),
         ]
         self.http, self.sign_in, self.check, _ = [p.start() for p in patches]

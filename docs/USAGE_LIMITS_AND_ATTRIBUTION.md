@@ -127,6 +127,14 @@ It does nothing when `team_attribution` is absent or disabled. Otherwise, in ord
    anonymous Member.
 2. **Resolve the Teams.** The Member's enabled Teams, or the anonymous Team when it
    has none and the anonymous Team is enabled.
+
+   On a Surface owned by a tenant, the gate counts only Members and Teams owned by that
+   tenant or by no tenant. A Member another tenant owns is treated as an unrecognised
+   caller, and a Team another tenant owns as one the caller is not in: it is not
+   checked, charged or recorded, and cannot be named as the project. A Surface owned by
+   no tenant counts every Member and Team. On a request an IDE Surface dispatched, and
+   when it lists its models, a member Surface counts as owned by the IDE Surface's
+   tenant when the IDE Surface has one, even when the member is shared.
 3. **Access.** Refuse a disabled Member (`403 member_not_permitted`), a caller in no
    enabled Team (`403 team_required`), or a caller in none of `allowed_teams`
    (`403 team_not_permitted`). A request that names a project narrows the Teams to that
@@ -176,8 +184,9 @@ and policy decide whether an unrecognised caller reaches the Surface.
 ### Project attribution
 
 On an IDE Surface with `project_attribution` on, a request names the project it is for in
-the `X-Agent-Stream-Project` header: one of the caller's own enabled Teams, by id or by a
-name that matches exactly one of them, ignoring case
+the `X-Agent-Stream-Project` header: one of the caller's own enabled Teams that the
+Surface counts (see [The team gate](#the-team-gate)), by id or by a name that matches
+exactly one of them, ignoring case
 ([`src/teams/project.rs`](../src/teams/project.rs)). The team gate then keeps that one
 Team: its caps and budgets are the only Team ones checked, and the request's usage, spend
 and token counts are recorded against that Team alone, in the usage series, the Team

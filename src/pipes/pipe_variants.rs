@@ -91,7 +91,8 @@ fn default_true() -> bool {
 ///   only sets `pipe_type` swaps the upstream and inherits everything else.
 /// - `complete: true` — frozen snapshot. Every overridable field is
 ///   wholesale-replaced from the override, including `Option<T>` fields set
-///   to `None` (which clear base's value). Non-optional base fields
+///   to `None` (which clear base's value), except `source_auth`: a snapshot
+///   never clears caller authentication. Non-optional base fields
 ///   (`pipe_type`, `request_timeout_seconds`) keep base when the override
 ///   leaves them unset. Use this when the variant is a fully-snapshotted
 ///   copy of the pipe and must not silently inherit later base edits.

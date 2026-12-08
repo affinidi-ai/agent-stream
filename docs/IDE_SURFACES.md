@@ -293,8 +293,11 @@ Before the call the executor checks the circuit breaker, the rate limit, the pla
 budget and metering, and the shared-credential rules. On a platform key while a budget is
 in scope, a server tool is refused with 403 `tool_not_metered`, as on any request, and a
 request that opens the 1M-token context window with a `context-1m` beta and is estimated
-above 200,000 input tokens is refused with 403 `context_not_metered`: both bill above the
-catalog price. A streamed call is bounded only while it connects; a buffered call and a
+above 200,000 input tokens is refused with 403 `context_not_metered`, and a request with an
+`inference_geo` other than `global` or with server-side `fallbacks` is refused with 403
+`option_not_metered`: each bills above the catalog price, or at another model's price. A
+token count bills nothing, so it is sent whatever the platform-key budget and none of these
+metering checks apply to it. A streamed call is bounded only while it connects; a buffered call and a
 token count end at the member's `request_timeout_seconds`, like any buffered call, and one
 that runs out is a 504. The answer is recorded like a streamed call on the member and
 mirrored onto the IDE Surface: usage, cost, Governance Records (with the text of the
@@ -456,7 +459,10 @@ How a request is handled:
 - A project that is not one of the caller's Teams or names more than one of them, a caller
   the member does not recognise as a Member or who is in no Team, and a Team the member's
   `allowed_teams` does not permit are all refused with 403 `project_not_permitted`. The
-  refusal never says whether a Team the caller is not in exists.
+  refusal never says whether a Team the caller is not in exists. When the IDE Surface or
+  the member is owned by a tenant, a Team or Member another tenant owns counts as absent,
+  also on a shared member (see
+  [USAGE_LIMITS_AND_ATTRIBUTION.md](USAGE_LIMITS_AND_ATTRIBUTION.md#the-team-gate)).
 - The member LLM Surface's team gate does the narrowing, so the member must attribute
   usage to Teams (`team_attribution`). Saving the IDE Surface refuses a member that does
   not. A request that names a project and still reaches such a member, for example after
@@ -559,6 +565,13 @@ a client that follows it sends its sign-in token in `Authorization`.
 | `sign_in` | required | The check the sign-in token must pass: a JWT verification strategy and the accepted audiences, as for `jwt_bearer` source auth ([SOURCE_AUTH.md](SOURCE_AUTH.md)). |
 | `identity_claim` | `email` | The token claim that names the developer and that their Member is identified by. Pick one the identity provider verifies and the user cannot change, such as Entra's `oid`; Entra ID tokens carry `email` only as an optional claim and never mark it verified. With `email`, the token must also carry `email_verified` as `true`; a token that leaves it out, or sets it to anything else, is refused. A value shaped like a managed API key id (`askey_…`, `atgk_…`) is refused. |
 | `lifetime_days` | `30` | Days a key stays valid, 1 to 90. The bundled clients replace a key once less than 7 days, or half its lifetime, are left, whichever is shorter. |
+| `required_scope` | none | A scope the sign-in token must grant for a key to be issued: one of the space-separated names in its `scp` or `scope` claim, or an entry when the claim is a list. Without it, any token that passes `sign_in` is issued a key, including one obtained for another use of the same API. Give the name as the token carries it: Entra lists `personal_key.issue` for the scope `api://agent-stream/personal_key.issue`. One name of up to 256 visible characters, with no spaces. |
+
+To issue keys only to the connect clients, expose a scope for it on the app registration
+(for Entra, **Expose an API** on the registration the audiences name, for example
+`personal_key.issue`), add the full scope to the OAuth metadata's `scopes` so the clients
+request it at sign-in, and set `required_scope` to the name the token carries. A token
+another tool obtained for the same API without that scope is then refused a key.
 
 Before turning personal keys on, add each developer's sign-in identity, the value of
 `identity_claim` (for Entra's `oid`, the user's Object ID), as an identifier of their
@@ -616,11 +629,16 @@ Authorization: Bearer {sign-in token}
   Revoked keys stay listed until an operator deletes them.
 - The path takes no other credential: it does not run the IDE Surface's source auth, policies
   or rate limit. Who may sign in is decided by the identity provider and the JWT
-  verification strategy.
+  verification strategy. Each client address may ask for 30 keys a minute, counted apart
+  from dashboard sign-ins; past that it is answered 429 `too_many_requests` with
+  `Retry-After`.
+- On an IDE Surface owned by a tenant, a Member or Team that another tenant owns is treated
+  as absent: the developer is issued a key as if they had no Member, and `projects` never
+  lists another tenant's Team.
 - Refusals: 404 `not_found` (the Surface issues no personal keys), 401 `sign_in_failed` (no
-  sign-in token, or one that does not verify), 403 `sign_in_refused` (the token names no one
-  in `identity_claim`, names them by an email it does not mark as verified, or the
-  developer's Member is disabled), 503 `personal_keys_unavailable` (the Surface cannot take
+  sign-in token, or one that does not verify), 403 `sign_in_refused` (the token does not
+  grant `required_scope`, names no one in `identity_claim`, names them by an email it does
+  not mark as verified, or the developer's Member is disabled), 503 `personal_keys_unavailable` (the Surface cannot take
   keys, its personal key settings are not valid, the sign-in cannot be checked because its
   JWT verification strategy is missing or its key set cannot be fetched, the API key store or
   the Member store is unavailable, or the appliance's API key limit is reached; the reason is
@@ -629,6 +647,35 @@ Authorization: Bearer {sign-in token}
   (`personal_key_issued`, with how many of the developer's own keys it superseded, and
   `personal_key_refused`); the key itself is never logged. A sign-in that cannot be checked
   is logged as an error, not as a refusal.
+
+### Checking a key
+
+```http
+GET {route}/v1/personal-key
+X-Agent-Stream-Key: assec_…
+```
+
+```json
+{
+  "identity": "dana@example.com",
+  "projects": [
+    { "id": "7d0c5a52-3f1e-4c55-9a43-4a3f8b0e2c11", "name": "payments" }
+  ],
+  "project_required": true
+}
+```
+
+- A client holding a key asks whether the IDE Surface still accepts it, and which projects
+  its developer may name now, without signing in again. The answer never carries the key,
+  and is sent with `Cache-Control: no-store`.
+- The key travels in the IDE Surface's key header, as on any request. `projects` and
+  `project_required` are read afresh on each request and follow the same rules as when the
+  key is issued, so a Team the developer joined or left since then shows here.
+- Refusals: 404 `not_found` (the Surface issues no personal keys), 401 `key_not_accepted`
+  (no key, or one that is unknown, revoked, expired, or not a personal key, such as one an
+  operator created), 403 `sign_in_refused` (the developer's Member is disabled), 503
+  `personal_keys_unavailable` (the Surface cannot take keys, or caller authentication or the
+  Member store is unavailable; the reason is logged).
 
 ### Identity on requests
 
@@ -674,8 +721,8 @@ write the repository's `.claude/settings.local.json`:
 - Claude Code reads one `ANTHROPIC_CUSTOM_HEADERS` value, and the local file overrides the
   committed `.claude/settings.json`, so the key and the project are written together with
   the committed header lines and any the developer added to the local file.
-- The project is the one the committed file names, by Team id or name, when it is one of
-  the developer's `projects`; else the one the local file already names; else the
+- The project is the first of the one the committed file names, by Team id or name, and
+  the one the local file already names, that is one of the developer's `projects`; else the
   developer's only project, or the one they pick. The Team id is written, and the client
   shows its name. A repository can only choose among the developer's own projects. With
   `project_required` and no projects, the client stops and says to ask an administrator
@@ -689,10 +736,11 @@ write the repository's `.claude/settings.local.json`:
   or the helper's `--url`), never from the repository, so a repository cannot send their
   sign-in elsewhere.
 - Both reuse a key until less than 7 days, or half its lifetime, are left, then issue a new
-  one. On each connect a cached key is first checked against the IDE Surface's
-  `models_path`, and a key it no longer accepts, revoked or replaced, is replaced. The
-  extension also renews every few hours while VS Code is open, when it can sign in silently,
-  and updates the other connected folders that are open.
+  one. On each connect a cached key is first [checked](#checking-a-key), which also brings
+  the developer's current `projects`, and a key the IDE Surface no longer accepts, revoked
+  or replaced, is replaced. The extension also checks the key every few hours while VS Code
+  is open, renews it when it can sign in silently, and updates the other connected folders
+  that are open.
 - The extension and the helper keep separate keys, and each new key leaves at most two of
   the developer's keys valid. When Claude Code answers 401, connect again in that folder
   (or run the helper with `--renew`).
@@ -841,7 +889,8 @@ should still read them from the document.
 ### `personal_key_path`
 
 The path relative to the Access Point that issues a [personal key](#personal-keys)
-(`POST`), `/v1/personal-key`. Present only while personal keys are on.
+(`POST`) and checks one (`GET`), `/v1/personal-key`. Present only while personal keys are
+on.
 
 ### Client contract
 
@@ -864,7 +913,9 @@ When the bootstrap carries `personal_key_path`, the IDE Surface authenticates ca
 [personal keys](#personal-keys) instead. A client then sends the sign-in token only to
 `POST {endpoint}{personal_key_path}`, sends the returned `key` in the returned `header` on
 discovery and dispatch, and signs in again for a new key before `expires_at`; an expired key
-is refused with 401 `source_authentication_failed`.
+is refused with 401 `source_authentication_failed`. A client reusing a key it kept checks it
+with `GET {endpoint}{personal_key_path}`, which also returns the developer's current
+projects.
 
 ## OAuth Identifiers
 

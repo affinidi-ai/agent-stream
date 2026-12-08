@@ -19,12 +19,18 @@ pub(crate) const RETIREMENT_LEAD: chrono::Duration = chrono::Duration::days(14);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HoldReason {
     Retirement,
+    /// The update mode was switched to manual before the install wrote anything.
+    ManualMode,
+    /// The source now serves a publication other than the one being installed.
+    Superseded,
 }
 
 impl HoldReason {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Retirement => "retirement",
+            Self::ManualMode => "manual_mode",
+            Self::Superseded => "superseded",
         }
     }
 }

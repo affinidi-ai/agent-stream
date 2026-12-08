@@ -29,6 +29,9 @@ pub(crate) const SIGN_IN_REQUESTS_PER_WINDOW: u32 = 10;
 /// with a valid dashboard session is still answered: the dashboard checks on
 /// every load and WebSocket reconnect, and a refusal would sign the user out.
 pub(crate) const AUTH_CHECK_REQUESTS_PER_WINDOW: u32 = 120;
+/// Personal key requests (`POST {route}/v1/personal-key` on an IDE Surface)
+/// one client may send per window.
+pub(crate) const PERSONAL_KEY_REQUESTS_PER_WINDOW: u32 = 30;
 /// How long one request budget lasts.
 const WINDOW: Duration = Duration::from_secs(60);
 /// Failed sign-ins after which a client is locked out of the sign-in endpoints.
@@ -395,17 +398,52 @@ fn forwarded_client(
     client
 }
 
+/// Spend one of `client`'s personal key requests, or say how long until its
+/// next window opens. The budget is kept apart from the sign-in budget, so
+/// developers asking for keys never lock their address out of the dashboard.
+pub(crate) async fn take_personal_key_request(client: IpAddr) -> Result<(), Duration> {
+    static BUDGET: OnceLock<RequestBudget> = OnceLock::new();
+    BUDGET
+        .get_or_init(|| RequestBudget::new(PERSONAL_KEY_REQUESTS_PER_WINDOW, MAX_TRACKED_CLIENTS))
+        .take(client, Instant::now())
+        .await
+        .map_err(|refusal| {
+            if refusal.first_in_window {
+                warn!(client = %client, "Refusing personal key requests: rate limit reached");
+            }
+            refusal.retry_after
+        })
+}
+
+/// The `Retry-After` seconds for a wait of `retry_after`: rounded up, and at
+/// least one, so a client that waits that long finds the window open again.
+pub(crate) fn retry_after_secs(retry_after: Duration) -> u64 {
+    retry_after
+        .as_secs()
+        .saturating_add(u64::from(retry_after.subsec_nanos() > 0))
+        .max(1)
+}
+
 fn too_many_requests(retry_after: Duration) -> Response {
     let mut response = (StatusCode::TOO_MANY_REQUESTS, THROTTLED_MESSAGE).into_response();
     response
         .headers_mut()
-        .insert(RETRY_AFTER, HeaderValue::from(retry_after.as_secs().max(1)));
+        .insert(RETRY_AFTER, HeaderValue::from(retry_after_secs(retry_after)));
     response
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_after_rounds_a_part_second_up_and_is_never_zero() {
+        assert_eq!(retry_after_secs(Duration::from_millis(12_400)), 13);
+        assert_eq!(retry_after_secs(Duration::from_secs(12)), 12);
+        assert_eq!(retry_after_secs(Duration::from_millis(1)), 1);
+        assert_eq!(retry_after_secs(Duration::ZERO), 1);
+        assert_eq!(retry_after_secs(Duration::MAX), u64::MAX);
+    }
     use axum::{
         Router,
         body::Body,
@@ -440,6 +478,31 @@ mod tests {
 
     fn leaked(throttle: AuthThrottle) -> &'static AuthThrottle {
         Box::leak(Box::new(throttle))
+    }
+
+    #[tokio::test]
+    async fn personal_key_requests_have_their_own_budget() {
+        let client = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 77));
+        for _ in 0..PERSONAL_KEY_REQUESTS_PER_WINDOW {
+            assert_eq!(take_personal_key_request(client).await, Ok(()));
+        }
+        let retry_after = take_personal_key_request(client)
+            .await
+            .expect_err("a request over the budget is refused");
+        assert!(retry_after <= WINDOW && retry_after > Duration::ZERO);
+        assert_eq!(
+            take_personal_key_request(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 78))).await,
+            Ok(()),
+            "another client keeps its own budget"
+        );
+        assert!(
+            AuthThrottle::global()
+                .sign_in
+                .take(client, Instant::now())
+                .await
+                .is_ok(),
+            "the sign-in budget is not spent"
+        );
     }
 
     #[tokio::test]

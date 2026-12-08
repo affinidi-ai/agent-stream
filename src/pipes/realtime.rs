@@ -347,6 +347,7 @@ pub async fn handle_realtime_get(
         resolved
             .team_attribution
             .as_ref(),
+        resolved.tenant_id.as_deref(),
         &headers,
         caller_identity.as_ref(),
         &Value::Null,

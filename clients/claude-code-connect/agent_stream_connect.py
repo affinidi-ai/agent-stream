@@ -80,6 +80,10 @@ class ConnectError(Exception):
     """A failure to report to the developer, without a traceback."""
 
 
+class KeyRefused(ConnectError):
+    """Agent Stream refused a personal key with 403, so signing in again would not help."""
+
+
 def printable(text: Any, limit: int = MAX_MESSAGE_LENGTH) -> str:
     """Untrusted text made safe to show: no control characters or square brackets, and capped."""
     cleaned = re.sub(r"[\x00-\x1f\x7f-\x9f]+", " ", str(text))
@@ -354,7 +358,6 @@ def choose_project(
             )
             raise ConnectError("Project %s %s. %s" % (shown, reason, hint))
         warn("%s names project %s, which %s." % (source, shown, reason))
-        break
     if len(projects) == 1:
         return projects[0], False
     if projects:
@@ -716,6 +719,7 @@ def http_json(
     headers: Optional[Dict[str, str]] = None,
     form: Optional[Dict[str, str]] = None,
     body: Optional[bytes] = None,
+    timeout: float = HTTP_TIMEOUT_SECONDS,
 ) -> Tuple[int, Any]:
     """Send a request with a timeout and no redirects; return (status, parsed JSON or None)."""
     data = urllib.parse.urlencode(form).encode("ascii") if form is not None else body
@@ -724,7 +728,7 @@ def http_json(
         request.add_header("Content-Type", "application/x-www-form-urlencoded")
     request.add_header("Accept", "application/json")
     try:
-        with _OPENER.open(request, timeout=HTTP_TIMEOUT_SECONDS) as response:
+        with _OPENER.open(request, timeout=timeout) as response:
             status = response.status
             raw = response.read(MAX_JSON_BYTES + 1)
     except urllib.error.HTTPError as error:
@@ -797,13 +801,11 @@ def fetch_bootstrap(endpoint: str) -> Dict[str, Any]:
     personal_key_path = payload.get("personal_key_path")
     if not isinstance(personal_key_path, str) or not personal_key_path.strip():
         raise ConnectError("The IDE Surface at %s does not issue personal keys." % endpoint)
-    models_path = payload.get("models_path")
     return {
         "tenant_id": tenant_id,
         "client_id": client_id,
         "scopes": scopes,
         "personal_key_path": personal_key_path.strip(),
-        "models_path": models_path.strip() if isinstance(models_path, str) and models_path.strip() else None,
     }
 
 
@@ -822,21 +824,24 @@ def issue_key(endpoint: str, path: str, access_token: str) -> Dict[str, Any]:
     return record
 
 
-def key_still_accepted(endpoint: str, models_path: Optional[str], record: Dict[str, Any]) -> bool:
-    """False only when Agent Stream answers 401 to a models request carrying the key."""
-    if not models_path:
-        return True
-    request = urllib.request.Request(
-        endpoint_url(endpoint, models_path), method="GET", headers={record["header"]: record["key"]}
+def check_key(endpoint: str, path: str, record: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Ask Agent Stream whether it still accepts a cached key.
+
+    Returns the projects its developer may name now, or None when it answers
+    401, as it does for a key that was revoked, replaced or has expired. Raises
+    KeyRefused when it answers 403, and ConnectError for any other answer or
+    when it cannot be reached.
+    """
+    status, payload = http_json(
+        "GET", endpoint_url(endpoint, path), headers={record["header"]: record["key"]}, timeout=KEY_CHECK_TIMEOUT_SECONDS
     )
-    try:
-        with _OPENER.open(request, timeout=KEY_CHECK_TIMEOUT_SECONDS):
-            return True
-    except urllib.error.HTTPError as error:
-        error.close()
-        return error.code != 401
-    except (http.client.HTTPException, OSError):
-        return True
+    if status == 401:
+        return None
+    if status == 403:
+        raise KeyRefused(agent_stream_error(status, payload, "accept the personal key"))
+    if status != 200 or not isinstance(payload, dict):
+        raise ConnectError("Agent Stream could not check the personal key (HTTP %d)." % status)
+    return {"projects": parse_projects(payload.get("projects")), "project_required": payload.get("project_required") is True}
 
 
 def _authority(tenant_id: str) -> str:
@@ -1033,13 +1038,26 @@ def obtain_key(
 ) -> Tuple[Dict[str, Any], bool]:
     """Return (key record, replaced).
 
-    The cached key is reused while it is outside its renewal window and Agent
-    Stream still accepts it; otherwise a new key is issued.
+    The cached key is reused, with the projects its developer may name now,
+    while it is outside its renewal window and Agent Stream still accepts it;
+    otherwise a new key is issued. When the key cannot be checked, it is kept
+    as cached.
     """
     previous = cached_key(config, endpoint)
     if previous is not None and not args.renew and not needs_renewal(previous["expires_at"], previous["issued_at"]):
-        if key_still_accepted(endpoint, bootstrap["models_path"], previous):
+        try:
+            status = check_key(endpoint, bootstrap["personal_key_path"], previous)
+        except KeyRefused:
+            raise
+        except ConnectError as error:
+            warn("Could not check the cached personal key; keeping it. %s" % error)
             return previous, False
+        if status is not None:
+            current = dict(previous, **status)
+            if current != previous:
+                config["keys"][endpoint] = current
+                save_config(path, config)
+            return current, False
         print("The cached personal key is no longer accepted; issuing a new one.")
         del config["keys"][endpoint]
         save_config(path, config)

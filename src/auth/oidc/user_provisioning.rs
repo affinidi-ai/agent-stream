@@ -142,6 +142,36 @@ pub async fn provision_user_from_oidc(
     Ok(provisioned)
 }
 
+/// Lower the stored role of the existing user for `identity` to `user`, for a
+/// sign-in the provider no longer grants access: their management access
+/// tokens are capped by their stored role, so ending their sessions alone
+/// would leave those tokens their old rights. A primary user keeps their role.
+/// Returns whether the role was lowered.
+pub async fn demote_refused_user(
+    storage: &PasskeyStorage,
+    identity: &OidcIdentity,
+) -> anyhow::Result<bool> {
+    let _user_write_guard = storage
+        .user_write_guard()
+        .await;
+    let Some(mut user) = storage
+        .load_user_by_oidc_identity(identity)
+        .await?
+    else {
+        return Ok(false);
+    };
+    if user.is_primary || user.role == UserRole::User {
+        return Ok(false);
+    }
+    user.role = UserRole::User;
+    user.updated_at = chrono::Utc::now();
+    storage
+        .save_user(&user)
+        .await?;
+    info!(user_id = %user.user_id, "Lowered the role of an OIDC user the provider no longer grants access");
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -348,6 +378,61 @@ mod tests {
             .unwrap_err();
 
         assert!(matches!(refused, ProvisionRefusal::NotApproved), "{refused:?}");
+    }
+
+    #[tokio::test]
+    async fn a_refused_user_is_lowered_to_user_unless_primary() {
+        let (_dir, storage) = storage().await;
+        provision(&storage, "sub-1", json!({ "preferred_username": "alice" }), UserRole::Administrator)
+            .await
+            .unwrap();
+
+        assert!(
+            demote_refused_user(&storage, &identity("sub-1"))
+                .await
+                .unwrap()
+        );
+        let user = storage
+            .load_user_by_oidc_identity(&identity("sub-1"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(user.role, UserRole::User);
+        assert!(
+            !demote_refused_user(&storage, &identity("sub-1"))
+                .await
+                .unwrap(),
+            "a user is not lowered twice"
+        );
+
+        let mut primary = user;
+        primary.role = UserRole::Administrator;
+        primary.is_primary = true;
+        storage
+            .save_user(&primary)
+            .await
+            .unwrap();
+        assert!(
+            !demote_refused_user(&storage, &identity("sub-1"))
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            storage
+                .load_user_by_oidc_identity(&identity("sub-1"))
+                .await
+                .unwrap()
+                .unwrap()
+                .role,
+            UserRole::Administrator,
+            "a primary user keeps their role"
+        );
+        assert!(
+            !demote_refused_user(&storage, &identity("sub-unknown"))
+                .await
+                .unwrap(),
+            "no user, nothing to lower"
+        );
     }
 
     #[tokio::test]

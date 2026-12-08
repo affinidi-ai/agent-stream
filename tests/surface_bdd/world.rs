@@ -195,12 +195,7 @@ impl SurfaceWorld {
                 .as_ref()
                 .filter(|_| self.terms_enabled)
                 .map(MockAffinidiWell::metadata_url);
-            let model_list_urls = self
-                .affinidi_well
-                .as_ref()
-                .filter(|_| self.model_list_source)
-                .map(|well| vec![well.model_list_url(), well.model_list_catalogue_url()])
-                .unwrap_or_default();
+            let model_list_urls = self.model_list_urls();
             let options = LaunchOptions {
                 provider_base_urls: &provider_base_urls,
                 integration_endpoints: &integration_endpoints,
@@ -235,6 +230,16 @@ impl SurfaceWorld {
             .expect("the scenario's appliance should be running")
     }
 
+    /// The model list manifest and catalogue URLs when the scenario's
+    /// Affinidi Well publishes model lists, else none.
+    fn model_list_urls(&self) -> Vec<String> {
+        self.affinidi_well
+            .as_ref()
+            .filter(|_| self.model_list_source)
+            .map(|well| vec![well.model_list_url(), well.model_list_catalogue_url()])
+            .unwrap_or_default()
+    }
+
     fn provider_base_urls(&self) -> Vec<String> {
         self.providers
             .values()
@@ -266,10 +271,12 @@ impl SurfaceWorld {
         prompt_guard_definitions: Option<&str>,
     ) -> ApplianceProcess {
         let provider_base_urls = self.provider_base_urls();
+        let model_list_urls = self.model_list_urls();
         let options = LaunchOptions {
             provider_base_urls: &provider_base_urls,
             standby,
             prompt_guard_definitions,
+            model_list_urls: &model_list_urls,
             ..LaunchOptions::default()
         };
         match ApplianceProcess::launch(root, &options).await {

@@ -24,12 +24,14 @@ pub const BUDGET_HIGH: u64 = 16384;
 /// Anthropic requires an extended-thinking budget of at least 1024 tokens.
 pub const ANTHROPIC_MIN_BUDGET: u64 = 1024;
 
-/// Map an effort level to a thinking-token budget.
+/// Map an effort level to a thinking-token budget. `xhigh` and `max` have no
+/// budget of their own and take the `high` budget, so asking for more effort
+/// never sends a smaller budget.
 pub fn effort_to_budget(effort: &str) -> u64 {
     match effort {
         "minimal" => BUDGET_MINIMAL,
         "low" => BUDGET_LOW,
-        "high" => BUDGET_HIGH,
+        "high" | "xhigh" | "max" => BUDGET_HIGH,
         _ => BUDGET_MEDIUM,
     }
 }
@@ -92,13 +94,12 @@ impl ResolvedReasoning {
     /// effort implies, and never less than the budget of the effort itself.
     /// An adaptive Claude model enforces the effort, not a budget, so a smaller
     /// budget (including one the governor derived) does not lower what it may
-    /// spend. `xhigh` and `max` have no budget of their own and count as `high`.
+    /// spend.
     pub fn policy_budget(&self) -> u64 {
-        let effort_budget = match self.effort.as_deref() {
-            Some("xhigh" | "max") => BUDGET_HIGH,
-            Some(effort) => effort_to_budget(effort),
-            None => 0,
-        };
+        let effort_budget = self
+            .effort
+            .as_deref()
+            .map_or(0, effort_to_budget);
         self.budget(None)
             .max(effort_budget)
     }
@@ -1007,19 +1008,37 @@ mod tests {
     }
 
     #[test]
-    fn apply_cap_does_not_raise_a_budget_derived_from_a_lowered_effort() {
+    fn apply_cap_at_the_high_budget_lowers_an_effort_above_high_to_high() {
         let mut body = json!({ "reasoning": { "effort": "xhigh" }, "messages": [] });
         apply_cap(&mut body, 16384);
         assert_eq!(body["reasoning"]["effort"], json!("high"));
-        assert_eq!(body["reasoning"]["max_tokens"], json!(4096));
+        assert_eq!(body["reasoning"]["max_tokens"], json!(BUDGET_HIGH));
     }
 
     #[test]
-    fn apply_cap_between_effort_budgets_rounds_down() {
+    fn apply_cap_does_not_raise_a_budget_derived_from_a_lowered_effort() {
+        let mut body = json!({ "reasoning": { "effort": "low" }, "messages": [] });
+        apply_cap(&mut body, 16384);
+        assert_eq!(body, json!({ "reasoning": { "effort": "low" }, "messages": [] }));
+    }
+
+    #[test]
+    fn a_higher_effort_never_maps_to_a_smaller_budget() {
+        let budgets: Vec<u64> = ["minimal", "low", "medium", "high", "xhigh", "max"]
+            .into_iter()
+            .map(effort_to_budget)
+            .collect();
+        assert!(budgets.is_sorted(), "{budgets:?}");
+        assert_eq!(effort_to_budget("xhigh"), BUDGET_HIGH);
+        assert_eq!(effort_to_budget("max"), BUDGET_HIGH);
+    }
+
+    #[test]
+    fn apply_cap_between_effort_budgets_rounds_the_effort_down() {
         let mut body = json!({ "reasoning": { "effort": "xhigh" }, "messages": [] });
         apply_cap(&mut body, 8192);
         assert_eq!(body["reasoning"]["effort"], json!("medium"));
-        assert_eq!(body["reasoning"]["max_tokens"], json!(4096));
+        assert_eq!(body["reasoning"]["max_tokens"], json!(8192));
     }
 
     #[test]

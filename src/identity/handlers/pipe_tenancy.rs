@@ -620,6 +620,7 @@ mod tests {
                             },
                             identity_claim: "email".into(),
                             lifetime_days: 30,
+                            required_scope: None,
                         })),
                         ..Default::default()
                     },

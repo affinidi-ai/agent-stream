@@ -1,12 +1,13 @@
 //! Notifications about a built-in model catalog publication the appliance
-//! installed, held back or could not install.
+//! installed, held back, could not install, or holds for a catalog editor to
+//! install.
 //!
 //! An installed list notifies every approved, not deleted dashboard user. When
 //! it newly deprecates or retires a model a Surface uses, recipients whose
 //! role holds `pipes.view` are told so and linked to the LLM Surfaces list;
-//! that replaces the separate deprecated-stage lifecycle notice. A held-back
-//! or failed list notifies only those whose role holds `llm_catalog.edit`,
-//! since only they can act on it. Surface names in a held-back notice appear
+//! that replaces the separate deprecated-stage lifecycle notice. An available,
+//! held-back or failed list notifies only those whose role holds
+//! `llm_catalog.edit`, since only they can act on it. Surface names in a held-back notice appear
 //! only for recipients whose role holds `pipes.view`, and the local edits an
 //! install replaced only for catalog editors. The manifest and catalog are
 //! unsigned, so every value taken from them is trimmed, stripped of control
@@ -41,6 +42,8 @@ const SURFACES_LINK: &str = "/llm";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UpdateOutcome {
+    /// Manual update mode: the publication waits for a catalog editor.
+    Available,
     Installed,
     HeldBack,
     Failed,
@@ -49,6 +52,7 @@ pub(crate) enum UpdateOutcome {
 impl UpdateOutcome {
     fn as_str(self) -> &'static str {
         match self {
+            Self::Available => "available",
             Self::Installed => "installed",
             Self::HeldBack => "held_back",
             Self::Failed => "failed",
@@ -143,6 +147,10 @@ impl UpdateNotice {
         }
     }
 
+    pub(crate) fn available(manifest: CatalogManifest) -> Self {
+        Self::new(manifest, UpdateOutcome::Available)
+    }
+
     pub(crate) fn failed(
         manifest: CatalogManifest,
         failure: RefreshFailureKind,
@@ -187,14 +195,12 @@ fn surface_names_text(names: &[String]) -> String {
     }
 }
 
-/// The models of `retiring` an installed notice names when `surfaces`
-/// Surfaces are affected: all of them up to `MAX_NAMED_SURFACES` Surfaces,
-/// else the first `MAX_COUNTED_MODELS`.
-pub(crate) fn named_models(
-    retiring: &[RetiringModel],
-    surfaces: usize,
-) -> &[RetiringModel] {
-    if surfaces <= MAX_NAMED_SURFACES {
+/// The `retiring` models an installed notice's message names: all of them
+/// up to `MAX_NAMED_SURFACES` Surfaces, else the first `MAX_COUNTED_MODELS`
+/// in the notice's earliest-retirement-first order.
+pub(crate) fn named_models(notice: &UpdateNotice) -> &[RetiringModel] {
+    let retiring = notice.retiring.as_slice();
+    if notice.surfaces.len() <= MAX_NAMED_SURFACES {
         return retiring;
     }
     &retiring[..retiring
@@ -247,7 +253,7 @@ fn affected_surfaces_text(notice: &UpdateNotice) -> String {
             ));
         }
     } else {
-        for model in named_models(&notice.retiring, surfaces) {
+        for model in named_models(notice) {
             text.push_str(&format!(
                 " {}: {}, {}.",
                 display_text(&model.model),
@@ -331,6 +337,8 @@ fn failure_text(kind: RefreshFailureKind) -> &'static str {
         RefreshFailureKind::Storage => "the appliance could not read or write its model list",
         RefreshFailureKind::Conflict => "the stored model list stops the install",
         RefreshFailureKind::RetirementGuard => "a guard held it back",
+        RefreshFailureKind::ManualMode => "the update mode was switched to manual",
+        RefreshFailureKind::Superseded => "a newer list replaced it",
     }
 }
 
@@ -396,6 +404,12 @@ fn message(
     let surfaces = display_list(&notice.surfaces).join(", ");
     let named_surfaces = recipient.sees_surfaces && !surfaces.is_empty();
     match notice.outcome {
+        UpdateOutcome::Available => (
+            format!("New model list {version} available"),
+            format!(
+                "Model list {version}, published {published}, is available. It is not installed until you install it with POST /api/v1/llm-providers/refresh. Installing it may deprecate, retire or change models your Surfaces use; Surfaces keep their configured models."
+            ),
+        ),
         UpdateOutcome::Installed => {
             let how = if notice.automatic {
                 " automatically"
@@ -492,19 +506,16 @@ fn update_notification(
     notification
 }
 
-/// Give `notice` to each of its recipients who has no notice for the same
-/// publication (sequence and `version_id`) and outcome, read or unread. A
-/// deleted one counts as none, so it is created again. Returns how many were
-/// created.
-pub(crate) async fn notify_update(
+/// The users who already have a notice for the same publication (sequence and
+/// `version_id`) and outcome as `notice`, read or unread. A deleted one counts
+/// as none.
+pub(crate) async fn update_notified(
     store: &dyn NotificationStore,
-    users: &PasskeyStorage,
-    rbac: &RbacConfig,
     notice: &UpdateNotice,
-) -> Result<usize> {
+) -> Result<HashSet<String>> {
     let outcome = notice.outcome.as_str();
     let version_id = display_text(&notice.manifest.version_id);
-    let notified: HashSet<String> = store
+    Ok(store
         .list_all(false)
         .await?
         .into_iter()
@@ -523,7 +534,18 @@ pub(crate) async fn notify_update(
                     == Some(version_id.as_str())
         })
         .map(|notification| notification.user_id)
-        .collect();
+        .collect())
+}
+
+/// Give `notice` to each of its recipients not in [`update_notified`], so a
+/// deleted notice is created again. Returns how many were created.
+pub(crate) async fn notify_update(
+    store: &dyn NotificationStore,
+    users: &PasskeyStorage,
+    rbac: &RbacConfig,
+    notice: &UpdateNotice,
+) -> Result<usize> {
+    let notified = update_notified(store, notice).await?;
     let everyone = notice.outcome == UpdateOutcome::Installed;
     let mut created = 0;
     for recipient in recipients(users, rbac, everyone).await? {
@@ -655,7 +677,7 @@ pub(crate) mod tests {
         delete_user(users, "deleted-admin").await;
     }
 
-    fn manifest(sequence: u64) -> CatalogManifest {
+    pub(crate) fn manifest(sequence: u64) -> CatalogManifest {
         CatalogManifest {
             schema_version: 1,
             publication_sequence: sequence,
@@ -698,7 +720,7 @@ pub(crate) mod tests {
         .with_retiring(vec![retiring("gpt-4o", Some("2027-01-15T00:00:00Z"), &["Surface alpha"])])
     }
 
-    fn retiring(
+    pub(crate) fn retiring(
         model: &str,
         retires_at: Option<&str>,
         surfaces: &[&str],
@@ -714,21 +736,34 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn test_named_models_are_every_model_up_to_named_surfaces_else_the_counted_ones() {
-        let models: Vec<RetiringModel> = ["a", "b", "c", "d"]
+    fn test_named_models_are_every_model_up_to_named_surfaces_else_the_earliest_counted_ones() {
+        let models = |count: usize| -> Vec<RetiringModel> {
+            [
+                ("a", "2027-03-01T00:00:00Z"),
+                ("b", "2027-03-01T00:00:00Z"),
+                ("c", "2027-03-01T00:00:00Z"),
+                ("d", "2027-02-01T00:00:00Z"),
+            ]
             .iter()
-            .map(|model| retiring(model, None, &["Surface alpha"]))
-            .collect();
-        let names = |surfaces| -> Vec<String> {
-            named_models(&models, surfaces)
+            .take(count)
+            .map(|(model, retires_at)| retiring(model, Some(retires_at), &["Surface alpha"]))
+            .collect()
+        };
+        let names = |models: Vec<RetiringModel>, surfaces: usize| -> Vec<String> {
+            let surfaces = (0..surfaces)
+                .map(|index| format!("s{index}"))
+                .collect();
+            let notice =
+                UpdateNotice::installed(manifest(4), true, Vec::new(), surfaces, Vec::new()).with_retiring(models);
+            named_models(&notice)
                 .iter()
                 .map(|model| model.model.clone())
                 .collect()
         };
 
-        assert_eq!(names(MAX_NAMED_SURFACES), vec!["a", "b", "c", "d"]);
-        assert_eq!(names(MAX_NAMED_SURFACES + 1), vec!["a", "b", "c"]);
-        assert_eq!(named_models(&models[..2], MAX_NAMED_SURFACES + 1).len(), 2);
+        assert_eq!(names(models(4), MAX_NAMED_SURFACES), vec!["d", "a", "b", "c"]);
+        assert_eq!(names(models(4), MAX_NAMED_SURFACES + 1), vec!["d", "a", "b"]);
+        assert_eq!(names(models(2), MAX_NAMED_SURFACES + 1), vec!["a", "b"]);
     }
 
     fn held_back(sequence: u64) -> UpdateNotice {
@@ -778,6 +813,65 @@ pub(crate) mod tests {
         let editors: RbacConfig =
             serde_json::from_str(r#"{"permissions": {"llm_catalog.edit": "poweruser"}}"#).unwrap();
         assert_eq!(recipients_of(&held_back(5), &editors).await, vec!["admin", "power"]);
+    }
+
+    #[tokio::test]
+    async fn test_an_available_list_notifies_only_catalog_editors() {
+        let available = UpdateNotice::available(manifest(6));
+        assert_eq!(recipients_of(&available, &RbacConfig::default()).await, vec!["admin"]);
+
+        let editors: RbacConfig =
+            serde_json::from_str(r#"{"permissions": {"llm_catalog.edit": "poweruser"}}"#).unwrap();
+        assert_eq!(recipients_of(&available, &editors).await, vec!["admin", "power"]);
+    }
+
+    #[tokio::test]
+    async fn test_the_available_notice_asks_an_editor_to_install_it() {
+        let f = fixture().await;
+        every_kind_of_user(&f.users).await;
+        notify_update(&f.store, &f.users, &RbacConfig::default(), &UpdateNotice::available(manifest(6)))
+            .await
+            .unwrap();
+
+        let notices = notices(&f.store, "admin").await;
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].title, "New model list 1.0.6 available");
+        assert_eq!(
+            notices[0].message,
+            "Model list 1.0.6, published 2026-11-19, is available. It is not installed until you install it with POST /api/v1/llm-providers/refresh. Installing it may deprecate, retire or change models your Surfaces use; Surfaces keep their configured models."
+        );
+        assert_eq!(notices[0].metadata["outcome"], "available");
+        assert_eq!(notices[0].metadata["version_id"], "agent-stream:6");
+        assert_eq!(notices[0].metadata["publication_sequence"], 6);
+        assert!(
+            notices[0]
+                .metadata
+                .get("link")
+                .is_none()
+        );
+        assert!(
+            notices[0]
+                .metadata
+                .get("overwritten")
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_installing_a_publication_marks_its_available_notice_read() {
+        let f = fixture().await;
+        every_kind_of_user(&f.users).await;
+        notify_update(&f.store, &f.users, &RbacConfig::default(), &UpdateNotice::available(manifest(6)))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            mark_update_notifications_read(&f.store, 6)
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(notices(&f.store, "admin").await[0].status, NotificationStatus::Read);
     }
 
     #[tokio::test]
@@ -1032,6 +1126,40 @@ pub(crate) mod tests {
                 .await
                 .unwrap(),
             0
+        );
+    }
+
+    #[tokio::test]
+    async fn update_notified_lists_the_users_holding_a_notice_for_the_publication() {
+        let f = fixture().await;
+        add_user(&f.users, "admin", UserRole::Administrator, UserStatus::Approved).await;
+        let rbac = RbacConfig::default();
+        assert!(
+            update_notified(&f.store, &installed(5))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        notify_update(&f.store, &f.users, &rbac, &installed(5))
+            .await
+            .unwrap();
+        assert_eq!(
+            update_notified(&f.store, &installed(5))
+                .await
+                .unwrap(),
+            HashSet::from(["admin".to_string()])
+        );
+        assert!(
+            update_notified(&f.store, &installed(6))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            update_notified(&f.store, &held_back(5))
+                .await
+                .unwrap()
+                .is_empty()
         );
     }
 

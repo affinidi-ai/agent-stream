@@ -82,6 +82,9 @@ pub const PERSONAL_KEY_PATH: &str = "/v1/personal-key";
 /// The longest a personal key may stay valid, in days.
 pub const MAX_PERSONAL_KEY_LIFETIME_DAYS: u32 = 90;
 
+/// The longest scope name a personal key sign-in may be required to carry.
+const MAX_REQUIRED_SCOPE_LEN: usize = 256;
+
 fn default_identity_claim() -> String {
     "email".to_string()
 }
@@ -110,6 +113,12 @@ pub struct PersonalKeysConfig {
     /// [`MAX_PERSONAL_KEY_LIFETIME_DAYS`].
     #[serde(default = "default_personal_key_lifetime_days")]
     pub lifetime_days: u32,
+
+    /// A scope the sign-in token must carry, as one of the names in its `scp`
+    /// or `scope` claim, for a key to be issued. Without it any token that
+    /// passes `sign_in` is issued a key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_scope: Option<String>,
 }
 
 impl PersonalKeysConfig {
@@ -139,6 +148,17 @@ impl PersonalKeysConfig {
         }
         if !(1..=MAX_PERSONAL_KEY_LIFETIME_DAYS).contains(&self.lifetime_days) {
             return Err(format!("personal keys must stay valid for 1 to {MAX_PERSONAL_KEY_LIFETIME_DAYS} days"));
+        }
+        if let Some(scope) = &self.required_scope
+            && (scope.is_empty()
+                || scope.len() > MAX_REQUIRED_SCOPE_LEN
+                || !scope
+                    .bytes()
+                    .all(|byte| byte.is_ascii_graphic() && byte != b'"' && byte != b'\\'))
+        {
+            return Err(format!(
+                "the scope personal keys require must be one scope name of 1 to {MAX_REQUIRED_SCOPE_LEN} visible characters, with no spaces"
+            ));
         }
         Ok(())
     }
@@ -1302,6 +1322,7 @@ mod tests {
             },
             identity_claim: "email".into(),
             lifetime_days: 30,
+            required_scope: None,
         }
     }
 
@@ -1350,6 +1371,20 @@ mod tests {
         forever.lifetime_days = MAX_PERSONAL_KEY_LIFETIME_DAYS + 1;
         let mut instant = personal_keys(true);
         instant.lifetime_days = 0;
+        let scoped = |scope: &str| PersonalKeysConfig {
+            required_scope: Some(scope.to_string()),
+            ..personal_keys(true)
+        };
+        assert!(
+            scoped("personal_key.issue")
+                .validate()
+                .is_ok()
+        );
+        assert!(
+            scoped("api://agent-stream/personal_key.issue")
+                .validate()
+                .is_ok()
+        );
         for (config, needle) in [
             (no_strategy, "JWT verification strategy"),
             (no_audience, "audience"),
@@ -1358,6 +1393,10 @@ mod tests {
             (no_claim, "claim"),
             (forever, "1 to 90 days"),
             (instant, "1 to 90 days"),
+            (scoped(""), "one scope name"),
+            (scoped("personal_key.issue access_as_user"), "one scope name"),
+            (scoped("personal\tkey"), "one scope name"),
+            (scoped(&"s".repeat(257)), "one scope name"),
         ] {
             let message = config.validate().unwrap_err();
             assert!(message.contains(needle), "{message}");

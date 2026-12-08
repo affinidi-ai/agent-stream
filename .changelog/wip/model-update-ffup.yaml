@@ -1,0 +1,22 @@
+branch: model-update-ffup
+changes:
+  added: []
+  changed: []
+  removed: []
+  security: []
+  breaking: []
+  fixed:
+    - timestamp: '2026-12-04T10:00:00.000Z'
+      title: Show the base Router on a Variant canvas saved without it
+      description: >-
+        A Variant saved before a Router was added to the base had no Router node on its canvas, so a
+        deprecated Router target showed no warning there. Variants never override the routing rules,
+        so a Variant canvas now gets the base Router node when it has none.
+    - timestamp: '2026-12-04T12:00:00.000Z'
+      title: Keep a Router toggle made with a Variant selected
+      description: >-
+        Turning Enforce routing on or off with a Variant selected was lost on save, because the
+        routing switch is saved from the base configuration. The Router switch is now shared by the
+        base and every Variant, so the change is saved. A Variant whose stored Router switch differs
+        from the base takes the base's when the Surface opens, so opening and saving it no longer
+        changes whether routing is enforced.

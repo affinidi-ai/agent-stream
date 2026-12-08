@@ -23,7 +23,6 @@ use super::handlers::OidcState;
 use super::tokens::{TokenFailure, verify_logout_token};
 use crate::auth::session::OidcSessionBinding;
 use crate::auth::storage::OidcIdentity;
-use crate::delegation_vault::oauth::random_url_token;
 
 /// The largest back-channel logout request accepted.
 pub const MAX_BACKCHANNEL_LOGOUT_BYTES: usize = 16 * 1024;
@@ -212,13 +211,19 @@ pub async fn oidc_logout(
 }
 
 /// The provider's `end_session_endpoint` with `id_token_hint` (the session's
-/// ID token, which a provider accepts even once expired), `client_id`,
-/// `post_logout_redirect_uri` when configured, and a fresh `state`. `None`
-/// when the provider has no such endpoint or cannot be reached.
+/// ID token, which a provider accepts even once expired), `client_id`, and
+/// `post_logout_redirect_uri` when configured. `None` when the session came
+/// from another provider than the one configured now, whose ID token it must
+/// not be sent, or when the provider has no such endpoint or cannot be
+/// reached.
 async fn end_session_url(
     oidc: &OidcState,
     binding: &OidcSessionBinding,
 ) -> Option<String> {
+    if binding.issuer != oidc.config.issuer {
+        info!("OIDC sign-out stays local: the session came from another provider");
+        return None;
+    }
     let metadata = oidc
         .discovery
         .metadata(&oidc.config)
@@ -244,7 +249,6 @@ async fn end_session_url(
         {
             query.append_pair("post_logout_redirect_uri", post_logout);
         }
-        query.append_pair("state", &random_url_token());
     }
     Some(url.into())
 }

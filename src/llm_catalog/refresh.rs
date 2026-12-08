@@ -49,9 +49,11 @@ use super::store::{BuiltinRefresh, CatalogError, LlmProviderCatalog, sha256_hex,
 
 const PUBLISHED_FILE: &str = "llm_catalog_published.json";
 
-/// A check of the stored built-in providers (first) against the downloaded
-/// ones (second), run before an install writes anything.
-pub(crate) type InstallGuard<'a> = &'a (dyn Fn(&[Value], &[Value]) -> Result<(), GuardRefusal> + Send + Sync);
+/// A check of the manifest the source serves (first), and of the stored
+/// built-in providers (second) against the downloaded ones (third), run before
+/// an install writes anything.
+pub(crate) type InstallGuard<'a> =
+    &'a (dyn Fn(&CatalogManifest, &[Value], &[Value]) -> Result<(), GuardRefusal> + Send + Sync);
 
 const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 /// The largest catalog the refresh accepts. The published catalog is a few
@@ -150,6 +152,11 @@ pub(crate) enum RefreshFailureKind {
     Conflict,
     /// An [`InstallGuard`] held the publication back for a retirement.
     RetirementGuard,
+    /// An [`InstallGuard`] found the update mode switched to manual.
+    ManualMode,
+    /// An [`InstallGuard`] found the source serving a publication other than
+    /// the one to install.
+    Superseded,
 }
 
 /// A publication an [`InstallGuard`] held back, and why.
@@ -191,6 +198,13 @@ impl RefreshFailure {
                     retirement_lead_text()
                 ),
             ),
+            HoldReason::ManualMode => {
+                (RefreshFailureKind::ManualMode, "the update mode was switched to manual".to_string())
+            }
+            HoldReason::Superseded => (
+                RefreshFailureKind::Superseded,
+                format!("the source now serves publication {}, not the pending one", manifest.publication_sequence),
+            ),
         };
         Self {
             kind,
@@ -200,7 +214,7 @@ impl RefreshFailure {
     }
 }
 
-fn catalog_failure(e: CatalogError) -> RefreshFailure {
+pub(crate) fn catalog_failure(e: CatalogError) -> RefreshFailure {
     match e {
         CatalogError::Validation(message) => validation(message),
         CatalogError::Conflict(message) => RefreshFailure::new(RefreshFailureKind::Conflict, message),
@@ -232,6 +246,8 @@ fn failure_label(kind: RefreshFailureKind) -> &'static str {
         RefreshFailureKind::Storage => "storage_failure",
         RefreshFailureKind::Conflict => "conflict",
         RefreshFailureKind::RetirementGuard => "retirement_guard",
+        RefreshFailureKind::ManualMode => "manual_mode",
+        RefreshFailureKind::Superseded => "superseded",
     }
 }
 
@@ -289,6 +305,11 @@ impl CatalogRefresher {
             manifest_url,
             allow_insecure_source,
         }
+    }
+
+    /// Whether downloads may reach a plain http or private-network mirror.
+    pub(crate) fn allows_insecure_source(&self) -> bool {
+        self.allow_insecure_source
     }
 
     pub(crate) async fn refresh(
@@ -516,7 +537,7 @@ impl CatalogRefresher {
             .map(Vec::as_slice)
             .unwrap_or_default();
         if let Some(guard) = guard
-            && let Err(refusal) = guard(&stored, published)
+            && let Err(refusal) = guard(&candidate, &stored, published)
         {
             return Err(RefreshFailure::held_back(candidate, refusal));
         }
@@ -962,6 +983,15 @@ pub(crate) fn installed_publication(catalog: &LlmProviderCatalog) -> Option<Cata
     state
         .manifest
         .filter(|_| !state.rolled_back)
+}
+
+/// The newer publication the last update check found that no install has
+/// accepted yet. Reads the record only; never contacts the source. An
+/// unreadable record names none.
+pub(crate) fn pending_publication(catalog: &LlmProviderCatalog) -> Option<CatalogManifest> {
+    load_state(&catalog.refresh_state_path())
+        .unwrap_or_default()
+        .pending_manifest
 }
 
 fn load_state(path: &Path) -> Result<RefreshState, RefreshFailure> {
@@ -3048,6 +3078,7 @@ mod tests {
 
     /// Refuses any publication that changes the stored input price of gpt-4o.
     fn price_sensitive_guard(
+        _candidate: &CatalogManifest,
         stored: &[Value],
         published: &[Value],
     ) -> Result<(), GuardRefusal> {

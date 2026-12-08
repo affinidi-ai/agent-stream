@@ -228,12 +228,24 @@ pub fn apply_client_headers(
 /// `tools[]` entry with a `type` other than `custom`). A request that opens the
 /// 1M-token context window with an `anthropic-beta` naming `context-1m` and is
 /// estimated above 200,000 input tokens is billed at the long-context premium,
-/// which the catalog price does not meter. Asked only of a platform-key call
-/// while a budget is in scope, as every metering check is.
+/// which the catalog price does not meter. An `inference_geo` other than
+/// `global` is billed at a regional premium, and server-side `fallbacks` bill
+/// a refused attempt beside the answer and the fallback model at its own
+/// price, neither of which the catalog price meters. Asked only of a
+/// platform-key call while a budget is in scope, as every metering check is.
 pub fn metered(
     body: &Value,
     client_headers: &[(String, String)],
 ) -> Result<(), Unmetered> {
+    let regional = body
+        .get("inference_geo")
+        .is_some_and(|geo| !geo.is_null() && geo.as_str() != Some("global"));
+    let fallbacks = body
+        .get("fallbacks")
+        .is_some_and(|fallbacks| !fallbacks.is_null());
+    if regional || fallbacks {
+        return Err(Unmetered::PricedOption);
+    }
     let long_context_beta = client_headers
         .iter()
         .filter(|(name, _)| name.eq_ignore_ascii_case("anthropic-beta"))
@@ -794,6 +806,36 @@ mod tests {
         assert_eq!(metered(&short, &beta("context-1m-2025-08-07")), Ok(()), "below the premium threshold");
         assert_eq!(metered(&long, &beta("interleaved-thinking-2025-05-14")), Ok(()), "no long-context beta");
         assert_eq!(metered(&long, &[]), Ok(()));
+    }
+
+    #[test]
+    fn a_regional_inference_geo_or_server_side_fallbacks_are_not_metered() {
+        let with = |extra: serde_json::Value| {
+            let mut body = serde_json::json!({ "messages": [{ "role": "user", "content": "hello" }] });
+            body.as_object_mut()
+                .unwrap()
+                .extend(
+                    extra
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                );
+            metered(&body, &[])
+        };
+        assert_eq!(with(serde_json::json!({ "inference_geo": "us" })), Err(Unmetered::PricedOption));
+        assert_eq!(
+            with(serde_json::json!({ "inference_geo": { "region": "us" } })),
+            Err(Unmetered::PricedOption),
+            "any value other than global"
+        );
+        assert_eq!(with(serde_json::json!({ "fallbacks": "default" })), Err(Unmetered::PricedOption));
+        assert_eq!(
+            with(serde_json::json!({ "fallbacks": [{ "model": "claude-opus-4-8" }] })),
+            Err(Unmetered::PricedOption)
+        );
+        assert_eq!(with(serde_json::json!({ "inference_geo": "global" })), Ok(()));
+        assert_eq!(with(serde_json::json!({ "inference_geo": null, "fallbacks": null })), Ok(()));
+        assert_eq!(with(serde_json::json!({})), Ok(()));
     }
 
     #[test]

@@ -28,10 +28,11 @@ list that deprecates a model with less notice, or moves a retirement date to
 less than 30 days away, is refused by the publishing tool. Notices start when
 the deprecation is installed on your appliance. An appliance with
 `llm_catalog.refresh_url` set checks about once a day (every 24 hours plus up
-to an hour) and installs each new model list by itself. As a
-backstop, it holds back a list that retires a model one of your Surfaces uses
-less than 14 days after the install, and tells catalog editors, who can install
-it on purpose. An update replaces local edits to built-in models, so keep local
+to an hour). By default it tells catalog editors about a new model list and
+waits for one of them to install it. With automatic updates switched on, it
+installs each new model list by itself; as a backstop, it then holds back a list
+that retires a model one of your Surfaces uses less than 14 days after the
+install, and tells catalog editors, who can install it on purpose. An update replaces local edits to built-in models, so keep local
 prices in a Surface's declared price or `cost_tracking` override, and local
 providers in `custom_llm.json`.
 
@@ -43,12 +44,24 @@ providers in `custom_llm.json`.
   LLM Surfaces list and **Needs attention** with the removal date on each
   affected row. In the editor, each affected node has a dashed amber ring, the
   LLM node shows a popover with **Open LLM**, and the LLM panel says what to do.
+  When the model is a failover or load-balancing target, they name it as such,
+  warn that from its retirement date every request to the Surface fails, and ask
+  you to replace that target.
   The dashboard never suggests or switches to a replacement: you choose the new
   model and save.
 - **Notifications**: when a model catalog install deprecates a model your
   Surfaces use, its "Model catalog updated" notice says so and links to the
-  LLM Surfaces list, for users whose role may view Surfaces; there is no
-  separate deprecation notice. The Surface owner and every administrator then
+  LLM Surfaces list, for users whose role may view Surfaces. A Surface that
+  notice names gets no separate deprecation notice for the model it names
+  there. Another Surface using a model with the same name, from another
+  provider, still gets its own. When more than 5 Surfaces
+  are affected, the notice names only the 3 models that retire first, and each
+  other model gets its own deprecation notice, as
+  every model does when the notice could not be given or users already had a
+  notice for the same model list from an earlier install. A user whose role may
+  not view Surfaces is not told which models affect them, so they still get each
+  deprecation notice for a Surface they own. The Surface owner and
+  every administrator then
   get a notification 30 days before retirement, 7 days before, and on
   retirement day, each linking to the configuration that uses the model. A
   deprecation that reaches the appliance by any other route, or within 30

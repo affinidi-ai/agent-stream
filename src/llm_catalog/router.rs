@@ -51,6 +51,7 @@ pub fn create_llm_providers_router(
         catalog,
         refresher,
         post_install,
+        reviewed: Arc::default(),
     };
     Router::new()
         .route("/api/v1/llm-providers", get(handlers::list_providers))
@@ -58,6 +59,8 @@ pub fn create_llm_providers_router(
         .route("/api/v1/llm-providers/custom", get(handlers::get_custom))
         .route("/api/v1/llm-providers/custom", put(handlers::put_custom))
         .route("/api/v1/llm-providers/refresh", post(handlers::refresh_builtin).get(handlers::refresh_status))
+        .route("/api/v1/llm-providers/refresh/mode", put(handlers::set_refresh_mode))
+        .route("/api/v1/llm-providers/refresh/review", get(handlers::review_update))
         .route("/api/v1/llm-providers/refresh/rollback", post(handlers::rollback_builtin))
         .route("/api/v1/llm-providers/refresh/reset", post(handlers::reset_refresh_sequence))
         .route("/api/v1/llm-providers/{enum_value}", get(handlers::get_provider))
@@ -330,6 +333,8 @@ pub(crate) mod tests {
             (Method::PUT, "/api/v1/llm-providers/custom", Some(json!({ "providers": [] }))),
             (Method::GET, "/api/v1/llm-providers/refresh", None),
             (Method::POST, "/api/v1/llm-providers/refresh", None),
+            (Method::PUT, "/api/v1/llm-providers/refresh/mode", Some(json!({ "update_mode": "automatic" }))),
+            (Method::GET, "/api/v1/llm-providers/refresh/review", None),
             (Method::POST, "/api/v1/llm-providers/refresh/rollback", None),
             (Method::POST, "/api/v1/llm-providers/refresh/reset", Some(json!({ "publication_sequence": 1 }))),
             (Method::GET, "/api/v1/llm-providers/openai", None),
