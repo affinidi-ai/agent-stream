@@ -43,9 +43,10 @@ pub const UNKNOWN_KID_REFETCH_COOLDOWN: Duration = Duration::from_secs(60);
 
 /// The shortest time fetched keys are kept, whatever `max-age` says, so a key
 /// server sending `max-age=0` or a few seconds cannot make requests fetch
-/// constantly. A key the server withdraws stops being accepted within this
-/// long; a key it adds is still found at once through the unknown-`kid`
-/// re-fetch.
+/// constantly. A key the server withdraws is accepted until the cached keys
+/// expire: after `max-age`, never sooner than this, or after a day when the
+/// server sends none. A key it adds is fetched on its first use, at most once
+/// per [`UNKNOWN_KID_REFETCH_COOLDOWN`].
 pub const MIN_TTL: Duration = Duration::from_secs(60);
 
 /// How long after a failed fetch of missing or expired keys requests are
