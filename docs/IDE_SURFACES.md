@@ -564,6 +564,13 @@ a client that follows it sends its sign-in token in `Authorization`.
 | `sign_in` | required | The check the sign-in token must pass: a JWT verification strategy and the accepted audiences, as for `jwt_bearer` source auth ([SOURCE_AUTH.md](SOURCE_AUTH.md)). |
 | `identity_claim` | `email` | The token claim that names the developer and that their Member is identified by. Pick one the identity provider verifies and the user cannot change, such as Entra's `oid`; Entra ID tokens carry `email` only as an optional claim and never mark it verified. With `email`, the token must also carry `email_verified` as `true`; a token that leaves it out, or sets it to anything else, is refused. A value shaped like a managed API key id (`askey_…`, `atgk_…`) is refused. |
 | `lifetime_days` | `30` | Days a key stays valid, 1 to 90. The bundled clients replace a key once less than 7 days, or half its lifetime, are left, whichever is shorter. |
+| `required_scope` | none | A scope the sign-in token must grant for a key to be issued: one of the space-separated names in its `scp` or `scope` claim, or an entry when the claim is a list. Without it, any token that passes `sign_in` is issued a key, including one obtained for another use of the same API. Give the name as the token carries it: Entra lists `personal_key.issue` for the scope `api://agent-stream/personal_key.issue`. One name of up to 256 visible characters, with no spaces. |
+
+To issue keys only to the connect clients, expose a scope for it on the app registration
+(for Entra, **Expose an API** on the registration the audiences name, for example
+`personal_key.issue`), add the full scope to the OAuth metadata's `scopes` so the clients
+request it at sign-in, and set `required_scope` to the name the token carries. A token
+another tool obtained for the same API without that scope is then refused a key.
 
 Before turning personal keys on, add each developer's sign-in identity, the value of
 `identity_claim` (for Entra's `oid`, the user's Object ID), as an identifier of their
@@ -628,9 +635,9 @@ Authorization: Bearer {sign-in token}
   as absent: the developer is issued a key as if they had no Member, and `projects` never
   lists another tenant's Team.
 - Refusals: 404 `not_found` (the Surface issues no personal keys), 401 `sign_in_failed` (no
-  sign-in token, or one that does not verify), 403 `sign_in_refused` (the token names no one
-  in `identity_claim`, names them by an email it does not mark as verified, or the
-  developer's Member is disabled), 503 `personal_keys_unavailable` (the Surface cannot take
+  sign-in token, or one that does not verify), 403 `sign_in_refused` (the token does not
+  grant `required_scope`, names no one in `identity_claim`, names them by an email it does
+  not mark as verified, or the developer's Member is disabled), 503 `personal_keys_unavailable` (the Surface cannot take
   keys, its personal key settings are not valid, the sign-in cannot be checked because its
   JWT verification strategy is missing or its key set cannot be fetched, the API key store or
   the Member store is unavailable, or the appliance's API key limit is reached; the reason is

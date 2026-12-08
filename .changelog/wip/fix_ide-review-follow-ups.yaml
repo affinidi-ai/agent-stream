@@ -108,4 +108,12 @@ changes:
         another tenant's Member. It now counts only Members and Teams owned by the Surface's
         tenant or by no tenant: another tenant's Member is an unrecognised caller, and another
         tenant's Team is neither checked, charged nor allowed as the request's project.
+    - timestamp: '2026-12-08T12:30:00.000Z'
+      title: Let an IDE Surface issue personal keys only to sign-ins with a set scope
+      description: >-
+        Affects no released version. `personal_keys.required_scope` names a scope the sign-in
+        token must grant, in its `scp` or `scope` claim, before a personal key is issued; a
+        token without it is refused with 403 `sign_in_refused`. Without the setting any token
+        that passes the sign-in check gets a key, including one another tool obtained for the
+        same API. The dashboard's Access Point panel sets it.
   breaking: []

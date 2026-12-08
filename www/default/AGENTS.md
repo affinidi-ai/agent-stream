@@ -257,14 +257,18 @@ JWT verification strategy (`ide-source-personal-keys-strategy`, node field
 (`ide-source-personal-keys-audiences`, `personal_keys_audiences`), the claim that names the
 developer (`ide-source-personal-keys-claim`, `personal_keys_identity_claim`, default
 `email`, with a hint, `ide-source-personal-keys-claim-hint`, that `email` needs a sign-in
-marking the address verified and that Entra ID needs `oid`) and the days a key stays valid (`ide-source-personal-keys-lifetime`,
+marking the address verified and that Entra ID needs `oid`), an optional scope the sign-in
+must grant (`ide-source-personal-keys-scope`, `personal_keys_required_scope`, with a hint,
+`ide-source-personal-keys-scope-hint`, that Entra lists it without the `api://` prefix) and
+the days a key stays valid (`ide-source-personal-keys-lifetime`,
 `personal_keys_lifetime_days`, default 30, at most 90). `nodesFromIde` seeds them from
 `pipe_type.config.personal_keys`, and `readIdePersonalKeys` saves them in
 `composeIdePayload` as `personal_keys: { enabled: true, sign_in: {
-jwt_verification_strategy_id, audiences }, identity_claim, lifetime_days }`, left out while
-off. The stored `sign_in` fields the panel does not show (`token_header`, `token_scheme`)
+jwt_verification_strategy_id, audiences }, identity_claim, lifetime_days, required_scope }`,
+left out while off; a blank scope is left out. The stored `sign_in` fields the panel does not show (`token_header`, `token_scheme`)
 ride on the node as `personal_keys_sign_in` and are saved unchanged. `ideSourceDefinition.validate` blocks the save while personal keys are on without
-published OAuth metadata, a strategy, an audience, a claim, or a lifetime from 1 to 90 days.
+published OAuth metadata, a strategy, an audience, a claim, or a lifetime from 1 to 90 days,
+or with a scope that is not one name of up to 256 visible characters.
 
 The two API key views (the Secrets page's API Keys tab and `ApiKeyDetailPage`) take a
 key's state and actions from `utils/apiKeyStatus.ts`: `apiKeyStateBadge` shows **Active**,

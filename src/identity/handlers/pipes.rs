@@ -2725,6 +2725,7 @@ mod ide_catalog_validation_tests {
                     },
                     identity_claim: "email".to_string(),
                     lifetime_days: 30,
+                    required_scope: None,
                 }));
             }
             ide.source_auth = source_auth.map(|auth| serde_json::from_value(auth).expect("a source auth config"));

@@ -198,6 +198,16 @@ function personalKeysIssues(
       },
     ];
   }
+  const scope =
+    typeof c.personal_keys_required_scope === 'string' ? c.personal_keys_required_scope.trim() : '';
+  if (scope && !/^[\x21\x23-\x5B\x5D-\x7E]{1,256}$/.test(scope)) {
+    return [
+      {
+        field: 'personal_keys_required_scope',
+        message: 'Enter one scope name of up to 256 visible characters, with no spaces',
+      },
+    ];
+  }
   return [];
 }
 

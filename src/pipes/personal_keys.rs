@@ -62,6 +62,26 @@ pub fn key_front_door(pipe: &PipeConfig) -> Result<KeyFrontDoor<'_>, &'static st
     })
 }
 
+/// Whether `claims` grant `scope`: it is one of the space-separated names in
+/// the `scp` or `scope` claim, or one of its entries when the claim is a list.
+fn grants_scope(
+    claims: &serde_json::Value,
+    scope: &str,
+) -> bool {
+    ["scp", "scope"]
+        .iter()
+        .filter_map(|claim| claims.get(claim))
+        .any(|granted| match granted {
+            serde_json::Value::String(names) => names
+                .split_ascii_whitespace()
+                .any(|name| name == scope),
+            serde_json::Value::Array(names) => names
+                .iter()
+                .any(|name| name.as_str() == Some(scope)),
+            _ => false,
+        })
+}
+
 /// The developer a verified sign-in token names in `claim`, normalised as
 /// Member identifiers are, or `None` when the claim is absent or blank, when
 /// it is `email` and the token does not say the address is verified, or when
@@ -496,6 +516,22 @@ async fn issue_for(
             return Err(Refusal::SignInFailed);
         }
     };
+    if let Some(scope) = config
+        .required_scope
+        .as_deref()
+        && !grants_scope(&claims, scope)
+    {
+        warn!(
+            target: "security_audit",
+            event = "personal_key_refused",
+            pipe_id = %pipe.id,
+            scope = %scope,
+            "Personal key sign-in does not grant the required scope"
+        );
+        return Err(Refusal::SignInRefused(
+            "The sign-in does not grant the scope this IDE Surface needs to issue you a key; ask your Agent Stream administrator",
+        ));
+    }
     let Some(identity) = signed_in_identity(&claims, &config.identity_claim) else {
         warn!(
             target: "security_audit",
@@ -973,6 +1009,7 @@ mod tests {
                     },
                     identity_claim: "email".to_string(),
                     lifetime_days: 30,
+                    required_scope: None,
                 })),
                 ..Default::default()
             },
@@ -1042,6 +1079,69 @@ mod tests {
             .await
             .unwrap();
         (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[test]
+    fn a_scope_is_granted_only_as_a_whole_name_in_scp_or_scope() {
+        let granted = |claims: serde_json::Value| grants_scope(&claims, "personal_key.issue");
+        assert!(granted(serde_json::json!({ "scp": "access_as_user personal_key.issue" })));
+        assert!(granted(serde_json::json!({ "scope": "personal_key.issue" })));
+        assert!(granted(serde_json::json!({ "scp": ["access_as_user", "personal_key.issue"] })));
+        assert!(!granted(serde_json::json!({})));
+        assert!(!granted(serde_json::json!({ "scp": "access_as_user" })));
+        assert!(!granted(serde_json::json!({ "scp": "personal_key.issuer" })), "a longer name");
+        assert!(!granted(serde_json::json!({ "scp": "x.personal_key.issue" })), "a longer name");
+        assert!(!granted(serde_json::json!({ "roles": ["personal_key.issue"] })), "an app role is not a scope");
+        assert!(!granted(serde_json::json!({ "scp": 7 })));
+    }
+
+    #[tokio::test]
+    async fn a_key_is_issued_only_to_a_sign_in_that_grants_the_required_scope() {
+        let (_strategies, middleware, strategy_id) = sign_in_middleware().await;
+        let (_keys, store) = key_store().await;
+        let (_members, members) = member_store().await;
+        let mut surface = surface_issuing_keys(&strategy_id);
+        if let PipeType::IDECatalog { config } = &mut surface.pipe_type {
+            config
+                .personal_keys
+                .as_mut()
+                .unwrap()
+                .required_scope = Some("personal_key.issue".to_string());
+        }
+        let issue_with = |scp: Option<serde_json::Value>| {
+            let mut claims = sign_in_claims(Some("dana@example.com"));
+            if let Some(scp) = scp {
+                claims["scp"] = scp;
+            }
+            let headers = signed_in(claims);
+            let (surface, store, members, middleware) = (surface.clone(), store.clone(), members.clone(), &middleware);
+            async move { serve(Some(surface), Some(middleware), Some(store), Some(members), &headers).await }
+        };
+
+        for scp in [None, Some(serde_json::json!("access_as_user")), Some(serde_json::json!("personal_key.issuer"))] {
+            let (status, body) = body_of(issue_with(scp.clone()).await).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{scp:?}");
+            assert_eq!(body["error"]["code"], "sign_in_refused");
+            assert!(
+                body["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("ask your Agent Stream administrator")
+            );
+        }
+        assert!(
+            store
+                .list("claude-code")
+                .await
+                .unwrap()
+                .is_empty(),
+            "a refused sign-in is issued no key"
+        );
+
+        let (status, body) =
+            body_of(issue_with(Some(serde_json::json!("access_as_user personal_key.issue"))).await).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["identity"], "dana@example.com");
     }
 
     #[tokio::test]

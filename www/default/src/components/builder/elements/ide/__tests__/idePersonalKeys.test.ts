@@ -59,6 +59,29 @@ describe('personal keys on the Access Point', () => {
     ).toMatchObject({ identity_claim: 'email', lifetime_days: 30 });
   });
 
+  it('reads the required scope trimmed, and none when blank', () => {
+    expect(
+      readIdePersonalKeys(
+        source({ ...signedIn, personal_keys_required_scope: ' personal_key.issue ' })
+      )?.required_scope
+    ).toBe('personal_key.issue');
+    expect(
+      readIdePersonalKeys(source({ ...signedIn, personal_keys_required_scope: '  ' }))
+        ?.required_scope
+    ).toBeUndefined();
+    expect(readIdePersonalKeys(source(signedIn))?.required_scope).toBeUndefined();
+  });
+
+  it('accepts one scope name and blocks a list or a quote', () => {
+    expect(issues({ ...signedIn, personal_keys_required_scope: 'personal_key.issue' })).toEqual([]);
+    expect(issues({ ...signedIn, personal_keys_required_scope: '' })).toEqual([]);
+    for (const scope of ['personal_key.issue access_as_user', 'a"b', 's'.repeat(257)]) {
+      expect(
+        issues({ ...signedIn, personal_keys_required_scope: scope }).map(issue => issue.field)
+      ).toEqual(['personal_keys_required_scope']);
+    }
+  });
+
   it('accepts a complete setup and ignores the fields while off', () => {
     expect(issues(signedIn)).toEqual([]);
     expect(issues({ personal_keys: false, personal_keys_lifetime_days: 0 })).toEqual([]);
