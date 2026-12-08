@@ -3051,6 +3051,32 @@ mod tests {
         );
     }
 
+    /// Next event from a local write. Skips events from a refresh loop, which a
+    /// concurrent test may start by setting the process-wide refresh interval.
+    async fn next_local_event(rx: &mut broadcast::Receiver<StorageEvent<TestEntity>>) -> StorageEvent<TestEntity> {
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            loop {
+                match rx.recv().await {
+                    Ok(
+                        StorageEvent::Upsert {
+                            source: StorageEventSource::RemoteWrite,
+                            ..
+                        }
+                        | StorageEvent::Delete {
+                            source: StorageEventSource::RemoteWrite,
+                            ..
+                        },
+                    )
+                    | Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Ok(event) => break event,
+                    Err(broadcast::error::RecvError::Closed) => panic!("channel closed unexpectedly"),
+                }
+            }
+        })
+        .await
+        .expect("timed out waiting for local event")
+    }
+
     #[tokio::test]
     async fn test_cached_storage_save_emits_localwrite_upsert_event() {
         let temp_dir = TempDir::new().unwrap();
@@ -3071,10 +3097,7 @@ mod tests {
             .await
             .unwrap();
 
-        let event = tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())
-            .await
-            .expect("timed out waiting for local event")
-            .expect("channel closed unexpectedly");
+        let event = next_local_event(&mut rx).await;
 
         match event {
             StorageEvent::Upsert { id, entity: observed, source } => {
@@ -3167,20 +3190,14 @@ mod tests {
             .await
             .unwrap();
 
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())
-            .await
-            .expect("timed out waiting for local upsert event")
-            .expect("channel closed unexpectedly");
+        let _ = next_local_event(&mut rx).await;
 
         storage
             .delete("evt-del-1")
             .await
             .unwrap();
 
-        let event = tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())
-            .await
-            .expect("timed out waiting for local delete event")
-            .expect("channel closed unexpectedly");
+        let event = next_local_event(&mut rx).await;
 
         match event {
             StorageEvent::Delete { id, source } => {
