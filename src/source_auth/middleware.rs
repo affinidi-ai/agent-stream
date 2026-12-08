@@ -559,7 +559,8 @@ fn extract_credential(
 
 /// The API key a request presents: the header's value as sent and, when it
 /// carries a `Bearer` scheme, as OpenAI clients send it in `Authorization`,
-/// the token after the scheme.
+/// the token after the scheme. The scheme matches in any case, as HTTP
+/// authentication schemes do.
 struct PresentedApiKey {
     as_sent: String,
     bearer_token: Option<String>,
@@ -573,9 +574,7 @@ impl PresentedApiKey {
         let as_sent = extract_credential(extraction, headers).ok_or_else(|| SourceAuthError::MissingCredential {
             reason: "API key not found in request".to_string(),
         })?;
-        let bearer_token = crate::jwt_bearer::validator::extract_bearer_with_scheme(Some(&as_sent), "Bearer")
-            .ok()
-            .map(str::to_string);
+        let bearer_token = bearer_token(&as_sent).map(str::to_string);
         Ok(Self { as_sent, bearer_token })
     }
 
@@ -597,6 +596,12 @@ impl PresentedApiKey {
             .into_iter()
             .chain(std::iter::once(self.as_sent.as_str()))
     }
+}
+
+fn bearer_token(value: &str) -> Option<&str> {
+    let (scheme, token) = value.split_once(' ')?;
+    let token = token.trim();
+    (scheme.eq_ignore_ascii_case("Bearer") && !token.is_empty()).then_some(token)
 }
 
 fn constant_time_compare(
@@ -1224,7 +1229,9 @@ mod tests {
             key_name: "my-secret".to_string(),
         };
 
-        for accepted in ["secret-123", "Bearer secret-123", "Bearer stored-with-scheme"] {
+        for accepted in
+            ["secret-123", "Bearer secret-123", "bearer secret-123", "BEARER secret-123", "Bearer stored-with-scheme"]
+        {
             assert_eq!(
                 mw.authenticate(&config, &authorization(accepted), "test-channel", None, None)
                     .await
@@ -1233,7 +1240,7 @@ mod tests {
                 "{accepted}"
             );
         }
-        for refused in ["Bearer wrong-key", "Basic secret-123", "Bearer "] {
+        for refused in ["Bearer wrong-key", "Basic secret-123", "Bearer ", "bearer ", "Bearersecret-123"] {
             let err = mw
                 .authenticate(&config, &authorization(refused), "test-channel", None, None)
                 .await
@@ -1260,7 +1267,7 @@ mod tests {
             key_name: "key-id-1".to_string(),
         };
 
-        let accepted = ["provider-key-123", "Bearer provider-key-123"];
+        let accepted = ["provider-key-123", "Bearer provider-key-123", "bearer provider-key-123"];
         for value in accepted {
             assert_eq!(
                 mw.authenticate(&config, &authorization(value), "test-channel", None, None)
@@ -1270,7 +1277,7 @@ mod tests {
                 "{value}"
             );
         }
-        let refused = ["Bearer bad-key", "Basic provider-key-123", "Bearer "];
+        let refused = ["Bearer bad-key", "Basic provider-key-123", "Bearer ", "bearer bad-key"];
         for value in refused {
             let err = mw
                 .authenticate(&config, &authorization(value), "test-channel", None, None)
@@ -1663,6 +1670,10 @@ mod tests {
         assert_eq!(
             presented("Bearer key-1"),
             ("key-1".to_string(), vec!["key-1".to_string(), "Bearer key-1".to_string()])
+        );
+        assert_eq!(
+            presented("bEaReR key-1"),
+            ("key-1".to_string(), vec!["key-1".to_string(), "bEaReR key-1".to_string()])
         );
         assert_eq!(presented("key-1"), ("key-1".to_string(), vec!["key-1".to_string()]));
         assert_eq!(presented("Basic key-1"), ("Basic key-1".to_string(), vec!["Basic key-1".to_string()]));

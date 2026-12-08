@@ -12,7 +12,7 @@ changes:
         holding the bare key, and Anthropic SDK clients sending `x-api-key` on Messages and
         realtime voice calls passing the key as a WebSocket subprotocol were refused, because
         the gateway turns both into a `Bearer` token. A header value may now carry the key bare
-        or as a `Bearer` token. Bare keys keep working, and so does a stored key that itself
+        or as a `Bearer` token, with the scheme matched in any case. Bare keys keep working, and so does a stored key that itself
         starts with `Bearer `.
   removed: []
   security: []
