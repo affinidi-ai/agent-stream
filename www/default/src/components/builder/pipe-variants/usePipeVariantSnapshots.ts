@@ -5,6 +5,7 @@ import {
   snapshotFromFormData,
   type PipeSnapshot,
 } from './pipeVariantSnapshot';
+import { withRouterEnabledFrom } from './pipeVariantMapping';
 
 /**
  * Per-variant snapshot manager for the pipe builder — the pipe analogue
@@ -92,6 +93,25 @@ function metaEqual(a: PipeVariantMeta[], b: PipeVariantMeta[]): boolean {
   return true;
 }
 
+/**
+ * Store `form` as `activeId`'s snapshot and copy its Router enable flag to every
+ * other snapshot, base included, so a toggle on a Variant canvas is not lost.
+ */
+function withActiveSnapshot(
+  snapshots: Record<string, PipeSnapshot>,
+  activeId: string,
+  form: PipeFormData
+): Record<string, PipeSnapshot> {
+  const active = snapshotFromFormData(form);
+  const next: Record<string, PipeSnapshot> = {};
+  for (const [id, snap] of Object.entries(snapshots)) {
+    const canvas = withRouterEnabledFrom(snap.canvas, active.canvas);
+    next[id] = canvas === snap.canvas ? snap : { ...snap, canvas };
+  }
+  next[activeId] = active;
+  return next;
+}
+
 export interface UsePipeVariantSnapshotsResult {
   variants: PipeVariantMeta[];
   activeVariantId: string | null;
@@ -177,10 +197,7 @@ export function usePipeVariantSnapshots(adapter: PipeWireAdapter): UsePipeVarian
         const snap = snapshotsRef.current[newId];
         return snap ? applySnapshotToFormData(currentForm, snap) : currentForm;
       }
-      snapshotsRef.current = {
-        ...snapshotsRef.current,
-        [activeVariantId]: snapshotFromFormData(currentForm),
-      };
+      snapshotsRef.current = withActiveSnapshot(snapshotsRef.current, activeVariantId, currentForm);
       setActiveVariantId(newId);
       const snap = snapshotsRef.current[newId];
       return snap ? applySnapshotToFormData(currentForm, snap) : currentForm;
@@ -228,7 +245,7 @@ export function usePipeVariantSnapshots(adapter: PipeWireAdapter): UsePipeVarian
     } => {
       const snapshots: Record<string, PipeSnapshot> =
         activeVariantId !== null
-          ? { ...snapshotsRef.current, [activeVariantId]: snapshotFromFormData(activeForm) }
+          ? withActiveSnapshot(snapshotsRef.current, activeVariantId, activeForm)
           : snapshotsRef.current;
       const wire: PipeVariantWire[] = variants.map(v => {
         const snapshot = snapshots[v.id];

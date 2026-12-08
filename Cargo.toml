@@ -41,7 +41,7 @@ hyper-rustls = { version = "0.27.7", default-features = false, features = [
 # Serialization
 strum = { version = "0.27", features = ["derive"] }
 serde = { version = "1.0.228", features = ["derive"] }
-serde_json = { version = "1.0.149", features = ["preserve_order"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 serde_urlencoded = "0.7"
 serde_yaml = "0.9.33"
 toml = "0.9.8"
@@ -163,10 +163,6 @@ aho-corasick = "1.1"
 ed25519-dalek = "3.0.0"
 p256 = { version = "0.13", features = ["ecdsa"] }
 jsonschema = "0.41.0"
-
-# Zen engine for rules and policy evaluation
-zen-engine = "0.53.0"
-zen-expression = "0.53.0"
 
 # did:webvh support
 didwebvh-rs = { version = "0.7.0", optional = true }
