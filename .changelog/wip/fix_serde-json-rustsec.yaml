@@ -1,0 +1,16 @@
+branch: fix/serde-json-rustsec
+changes:
+  added: []
+  changed: []
+  fixed: []
+  removed: []
+  security:
+    - timestamp: '2026-12-08T14:00:00.000Z'
+      title: Update serde_json to 1.0.157 for three RustSec advisories
+      description: >-
+        serde_json 1.0.151 could overflow the stack when parsing deeply nested untrusted JSON
+        (RUSTSEC-2026-0650), skipped JSON validation when deserializing a RawValue from a map
+        (RUSTSEC-2026-0649), and could build a non-UTF-8 error message for a bool map key
+        (RUSTSEC-2026-0659). serde_json is now 1.0.157. The unused zen-engine and zen-expression
+        dependencies, which blocked the upgrade, are removed, and with them 63 transitive crates.
+  breaking: []
