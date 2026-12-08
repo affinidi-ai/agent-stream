@@ -1,0 +1,15 @@
+branch: feat/npm-audit-report
+changes:
+  added: []
+  changed: []
+  fixed: []
+  removed: []
+  security:
+    - timestamp: '2026-12-08T00:00:00.000Z'
+      title: Update the dashboard's React Router to 7.18.7
+      description: >-
+        React Router 7.0.0 to 7.18.4 is affected by GHSA-2rq8-3rm6-2w8f (denial of
+        service through route-manifest path expansion during SSR) and GHSA-qhgm-jj2j-75wj
+        (prototype pollution in the vendored turbo-stream deserializer). The dashboard now
+        requires react-router and react-router-dom 7.18.7 or later.
+  breaking: []
