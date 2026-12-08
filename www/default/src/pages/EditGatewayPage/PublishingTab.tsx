@@ -1,11 +1,12 @@
 import React from 'react';
+import type { GatewayFormStatus } from './OverviewTab';
 
 interface GatewayForm {
   name: string;
   description: string;
   did: string;
   gateway_type: 'self' | 'remote';
-  status: 'active' | 'disabled';
+  status: GatewayFormStatus;
   exposed_channels?: string[];
 }
 

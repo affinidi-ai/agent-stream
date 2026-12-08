@@ -287,6 +287,8 @@ sequenceDiagram
 | Receive | [`src/gateways/connection_points/ws_listener.rs`](src/gateways/connection_points/ws_listener.rs) (`process_messages`), then [`src/gateways/connection_points/message_processor.rs`](src/gateways/connection_points/message_processor.rs) (`process_forward_request`) |
 | Dispatch | [`src/messages/dispatcher.rs`](src/messages/dispatcher.rs) |
 | Connection setup | [`src/gateways/connection_points/handlers.rs`](src/gateways/connection_points/handlers.rs), [`src/gateways/approve.rs`](src/gateways/approve.rs) |
+| Mediator access pause | [`src/gateways/mediator_access.rs`](src/gateways/mediator_access.rs) |
+| DID method reach | [`src/gateways/connection_points/did_reach.rs`](src/gateways/connection_points/did_reach.rs) |
 
 LLM Surface traffic does not cross the Fabric. This tree has no sender for surface
 traffic. Its `forward-request` sender (`fabric_marketplace.rs`) carries marketplace calls,
@@ -343,7 +345,7 @@ from.
 | [`http_client.rs`](src/http_client.rs) | Shared outbound HTTP clients: timeout, redirect policy, connect-time address check, proxy use | Source only: [`src/http_client.rs`](src/http_client.rs) |
 | [`env_compat.rs`](src/env_compat.rs) | Reads operator environment variables under their `AS_*` name or their deprecated `AGENT_STREAM_*` name | [`CONFIGURATION_REFERENCE.md`](docs/CONFIGURATION_REFERENCE.md#environment-variables) |
 | [`outbound_fetch.rs`](src/outbound_fetch.rs) | Bounded, SSRF-guarded fetches | Source only: [`src/outbound_fetch.rs`](src/outbound_fetch.rs) |
-| [`url_validation.rs`](src/url_validation.rs) | SSRF checks on configured URLs and log-safe URLs | Source only: [`src/url_validation.rs`](src/url_validation.rs) |
+| [`url_validation.rs`](src/url_validation.rs) | SSRF checks on configured URLs, log-safe URLs, and the locality of DID domains and Mediator endpoints | Source only: [`src/url_validation.rs`](src/url_validation.rs) |
 
 ### Surfaces, providers, and routing
 

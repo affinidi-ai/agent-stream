@@ -1,16 +1,21 @@
 import React, { useEffect, useState } from 'react';
 import { formatDateTime } from '../utils/stringUtils';
-import { apiClient } from '../api';
+import { MediatorAccessCheck, checkMediatorAccess } from '../utils/mediatorAccess';
 
 interface MediatorDetailsModalProps {
   mediator: any;
   onClose: () => void;
+  /** Opens the Add Mediator wizard at its Mediator Access step. */
+  onContinue?: () => void;
 }
 
-const MediatorDetailsModal: React.FC<MediatorDetailsModalProps> = ({ mediator, onClose }) => {
+const MediatorDetailsModal: React.FC<MediatorDetailsModalProps> = ({
+  mediator,
+  onClose,
+  onContinue,
+}) => {
   const [checkingAuth, setCheckingAuth] = useState(false);
-  const [authCompatible, setAuthCompatible] = useState<boolean | null>(null);
-  const [authCheckError, setAuthCheckError] = useState<string>('');
+  const [accessCheck, setAccessCheck] = useState<MediatorAccessCheck | null>(null);
 
   const didDocument = mediator?.did_document;
 
@@ -24,37 +29,26 @@ const MediatorDetailsModal: React.FC<MediatorDetailsModalProps> = ({ mediator, o
     );
   };
 
-  // Check if authentication endpoints are accessible using backend
-  const checkAuthEndpoints = async (doc: any) => {
+  // Check whether the mediator admits this Agent Stream's own DID. A refusal is the
+  // waiting state, not an error.
+  const checkAccess = async () => {
     setCheckingAuth(true);
-    setAuthCheckError('');
-
-    try {
-      const response = await apiClient.post('/mediators/check-auth', {
-        did: mediator.did,
-        did_document: doc,
-      });
-
-      if (response.data.compatible) {
-        setAuthCompatible(true);
-      } else {
-        setAuthCompatible(false);
-        setAuthCheckError(response.data.error || 'Authentication endpoint check failed');
-      }
-    } catch (err: any) {
-      setAuthCompatible(false);
-      setAuthCheckError(err.message || 'Failed to check authentication endpoints');
-    } finally {
-      setCheckingAuth(false);
-    }
+    setAccessCheck(await checkMediatorAccess(mediator.id));
+    setCheckingAuth(false);
   };
 
-  // Check authentication endpoints when modal opens
+  // Check access when modal opens
   useEffect(() => {
-    if (didDocument && hasDIDCommMessaging(didDocument)) {
-      checkAuthEndpoints(didDocument);
+    if (mediator?.our_did && didDocument && hasDIDCommMessaging(didDocument)) {
+      checkAccess();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [didDocument]);
+
+  const waiting =
+    accessCheck?.state === 'waiting' ||
+    (accessCheck === null && mediator?.awaiting_mediator_access === true);
+  const waitingDid = accessCheck?.state === 'waiting' ? accessCheck.did : mediator?.our_did;
 
   if (!mediator) return null;
 
@@ -155,35 +149,47 @@ const MediatorDetailsModal: React.FC<MediatorDetailsModalProps> = ({ mediator, o
                         <div className="spinner-border spinner-border-sm me-2" role="status">
                           <span className="visually-hidden"></span>
                         </div>
-                        <span>Checking authentication endpoint compatibility...</span>
+                        <span>Checking whether the mediator admits this Agent Stream...</span>
                       </div>
                     </div>
                   )}
 
-                  {!checkingAuth && authCompatible === true && (
+                  {!checkingAuth && accessCheck?.state === 'admitted' && (
                     <div className="alert alert-success">
                       <i className="fas fa-check-circle me-2"></i>
-                      <strong>Authentication Compatible!</strong> The mediator's authentication
-                      endpoints are accessible.
+                      <strong>Authentication Compatible!</strong> The mediator admits this Agent
+                      Stream.
                     </div>
                   )}
 
-                  {!checkingAuth && authCompatible === false && (
-                    <div className="alert alert-danger">
-                      <i className="fas fa-exclamation-triangle me-2"></i>
-                      <strong>Authentication Incompatible!</strong> The mediator's authentication
-                      endpoints cannot be reached.
-                      {authCheckError && (
+                  {!checkingAuth && waiting && (
+                    <div className="alert alert-warning" data-testid="mediator-waiting-details">
+                      <i className="fas fa-clock me-2"></i>
+                      <strong>Waiting for mediator access.</strong> The mediator does not admit this
+                      Agent Stream's DID yet. Add <code>{waitingDid}</code> to its allow list.
+                      {onContinue && (
                         <div className="mt-2">
-                          <small>
-                            <strong>Details:</strong> {authCheckError}
-                          </small>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline-primary"
+                            onClick={onContinue}
+                            data-testid="mediator-waiting-continue"
+                          >
+                            Continue
+                          </button>
                         </div>
                       )}
+                    </div>
+                  )}
+
+                  {!checkingAuth && accessCheck?.state === 'failed' && (
+                    <div className="alert alert-danger">
+                      <i className="fas fa-exclamation-triangle me-2"></i>
+                      <strong>Authentication Check Failed!</strong> The mediator could not be
+                      checked.
                       <div className="mt-2">
                         <small>
-                          This mediator will not work for creating connection points with
-                          authenticated OOB invitations.
+                          <strong>Details:</strong> {accessCheck.message}
                         </small>
                       </div>
                     </div>

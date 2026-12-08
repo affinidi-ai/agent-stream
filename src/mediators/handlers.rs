@@ -1,8 +1,10 @@
+use affinidi_secrets_resolver::secrets::Secret;
 use axum::{Extension, Json, extract::Path, http::StatusCode};
 use serde::{Deserialize, Serialize};
 
 use crate::auth_manager::pat::{PatContext, PatResourceScope};
 use crate::gateways::connection_points::ConnectionPointStore;
+use crate::gateways::mediator_access::{AwaitedDid, ContinueError, DidRole, lock, require_admitted};
 use crate::mediators::utils::extract_mediator_info;
 use crate::tenancy::{PatTenantContext, ResourceKind, can_access, scope_allows_resource, tenant_for_create};
 
@@ -13,7 +15,7 @@ use super::types::{Mediator, MediatorResponse, MediatorStatus};
 // `DIDCommClient`, which owns the ATM/profile/TDK state and creates a fresh
 // ephemeral session profile per ping (tearing its websocket down afterwards) so
 // a reset mediator never wedges a stale cached socket.
-use crate::comm::didcomm::client::{DIDCommClient, ShutdownGuard};
+use crate::comm::didcomm::client::DIDCommClient;
 
 /// Request body for creating a mediator
 #[derive(Debug, Deserialize)]
@@ -143,7 +145,6 @@ pub async fn create_mediator<S: MediatorStore>(
     scope: Option<Extension<PatResourceScope>>,
     Json(mut req): Json<CreateMediatorRequest>,
 ) -> Result<Json<MediatorResponse>, (StatusCode, String)> {
-    use affinidi_secrets_resolver::secrets::Secret;
     use did_peer::{
         DIDPeer, DIDPeerCreateKeys, DIDPeerKeys, DIDPeerService, PeerServiceEndPoint, PeerServiceEndPointShort,
     };
@@ -352,6 +353,263 @@ mod tests {
     use axum::Extension;
     use serde_json::json;
 
+    use crate::gateways::connection_points::test_mediator;
+    use crate::gateways::mediator_access::ContinueError;
+    use crate::mediators::{FileSystemMediatorStore, MediatorStore};
+
+    use super::{check_mediator_access, check_stored_mediator};
+
+    /// A stored mediator on a test mediator that admits every DID until told otherwise,
+    /// with a did:peer of its own.
+    async fn stored_mediator() -> (std::sync::Arc<FileSystemMediatorStore>, Mediator, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(
+            FileSystemMediatorStore::new(dir.path().to_path_buf())
+                .await
+                .unwrap(),
+        );
+        let mediator_did = format!("did:web:{}.mediators.example", uuid::Uuid::new_v4());
+        test_mediator::install(&mediator_did, Err("unused".to_string()));
+        let mut mediator = Mediator::new("Test".into(), String::new(), mediator_did, None);
+        mediator.our_did = Some(format!("did:peer:2.{}", uuid::Uuid::new_v4()));
+        mediator.our_secrets = Some(json!([]));
+        store
+            .create(&mediator)
+            .await
+            .unwrap();
+        (store, mediator, dir)
+    }
+
+    async fn stored(
+        store: &FileSystemMediatorStore,
+        mediator: &Mediator,
+    ) -> Mediator {
+        store
+            .get(&mediator.id)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_admitted_mediator_is_not_waiting() {
+        let (store, mut mediator, _dir) = stored_mediator().await;
+
+        check_stored_mediator(store.as_ref(), &mut mediator)
+            .await
+            .expect("an admitting mediator");
+
+        assert!(
+            !stored(&store, &mediator)
+                .await
+                .awaiting_mediator_access
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refusal_is_a_pause_naming_the_did_not_an_error() {
+        let (store, mut mediator, _dir) = stored_mediator().await;
+        let our_did = mediator
+            .our_did
+            .clone()
+            .unwrap();
+        test_mediator::refuse(&our_did);
+
+        let outcome = check_stored_mediator(store.as_ref(), &mut mediator).await;
+
+        match outcome {
+            Err(ContinueError::Refused(awaited)) => {
+                assert_eq!(awaited.did, our_did);
+                assert_eq!(awaited.mediator_did, mediator.did);
+            }
+            other => panic!("Expected a refusal, got {other:?}"),
+        }
+        assert!(
+            stored(&store, &mediator)
+                .await
+                .awaiting_mediator_access
+        );
+    }
+
+    #[tokio::test]
+    async fn admission_after_a_refusal_clears_the_pause() {
+        let (store, mut mediator, _dir) = stored_mediator().await;
+        let our_did = mediator
+            .our_did
+            .clone()
+            .unwrap();
+        test_mediator::refuse(&our_did);
+        let _ = check_stored_mediator(store.as_ref(), &mut mediator).await;
+        test_mediator::admit(&our_did);
+
+        check_stored_mediator(store.as_ref(), &mut mediator)
+            .await
+            .expect("the mediator now admits the DID");
+
+        assert!(
+            !stored(&store, &mediator)
+                .await
+                .awaiting_mediator_access
+        );
+    }
+
+    #[tokio::test]
+    async fn a_network_failure_is_an_error_and_leaves_the_pause_as_it_was() {
+        let (store, mut mediator, _dir) = stored_mediator().await;
+        let our_did = mediator
+            .our_did
+            .clone()
+            .unwrap();
+        test_mediator::unreachable(&our_did);
+
+        let outcome = check_stored_mediator(store.as_ref(), &mut mediator).await;
+        match outcome {
+            Err(ContinueError::Failed(status, message)) => {
+                assert_eq!(status, axum::http::StatusCode::BAD_GATEWAY);
+                assert!(message.contains(&our_did), "{message}");
+            }
+            other => panic!("Expected a failure, got {other:?}"),
+        }
+        assert!(
+            !stored(&store, &mediator)
+                .await
+                .awaiting_mediator_access
+        );
+
+        let mut waiting = mediator.clone();
+        waiting.awaiting_mediator_access = true;
+        store
+            .update(&waiting)
+            .await
+            .unwrap();
+        let _ = check_stored_mediator(store.as_ref(), &mut waiting).await;
+        assert!(
+            stored(&store, &mediator)
+                .await
+                .awaiting_mediator_access,
+            "an unreachable mediator keeps the pause"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_mediator_deleted_during_the_check_is_not_saved_back() {
+        let (store, mut mediator, _dir) = stored_mediator().await;
+        let our_did = mediator
+            .our_did
+            .clone()
+            .unwrap();
+        test_mediator::refuse(&our_did);
+        store
+            .delete(&mediator.id)
+            .await
+            .unwrap();
+
+        let outcome = check_stored_mediator(store.as_ref(), &mut mediator).await;
+
+        assert!(matches!(outcome, Err(ContinueError::Failed(axum::http::StatusCode::NOT_FOUND, _))));
+        assert!(
+            store
+                .get(&mediator.id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn an_edit_made_during_the_check_survives_it() {
+        let (store, mut mediator, _dir) = stored_mediator().await;
+        let our_did = mediator
+            .our_did
+            .clone()
+            .unwrap();
+        test_mediator::refuse(&our_did);
+        let mut renamed = mediator.clone();
+        renamed.name = "Renamed".into();
+        store
+            .update(&renamed)
+            .await
+            .unwrap();
+
+        let _ = check_stored_mediator(store.as_ref(), &mut mediator).await;
+
+        let saved = stored(&store, &mediator).await;
+        assert_eq!(saved.name, "Renamed");
+        assert!(saved.awaiting_mediator_access);
+    }
+
+    #[tokio::test]
+    async fn a_mediator_without_a_did_peer_cannot_be_checked() {
+        let (store, mut mediator, _dir) = stored_mediator().await;
+        mediator.our_did = None;
+
+        let outcome = check_stored_mediator(store.as_ref(), &mut mediator).await;
+
+        assert!(matches!(outcome, Err(ContinueError::Failed(axum::http::StatusCode::INTERNAL_SERVER_ERROR, _))));
+    }
+
+    #[tokio::test]
+    async fn the_check_route_answers_the_updated_mediator_or_a_refusal() {
+        let (store, mediator, _dir) = stored_mediator().await;
+        let our_did = mediator
+            .our_did
+            .clone()
+            .unwrap();
+        test_mediator::refuse(&our_did);
+
+        let refused = check_mediator_access::<FileSystemMediatorStore>(
+            axum::extract::Path(mediator.id.clone()),
+            Extension(store.clone()),
+            None,
+            None,
+        )
+        .await;
+        assert!(matches!(refused, Err(ContinueError::Refused(_))));
+
+        test_mediator::admit(&our_did);
+        let admitted = check_mediator_access::<FileSystemMediatorStore>(
+            axum::extract::Path(mediator.id.clone()),
+            Extension(store.clone()),
+            None,
+            None,
+        )
+        .await
+        .expect("admitted");
+        assert!(
+            !admitted
+                .0
+                .awaiting_mediator_access
+        );
+
+        let missing = check_mediator_access::<FileSystemMediatorStore>(
+            axum::extract::Path("missing".to_string()),
+            Extension(store),
+            None,
+            None,
+        )
+        .await;
+        assert!(matches!(missing, Err(ContinueError::Failed(axum::http::StatusCode::NOT_FOUND, _))));
+    }
+
+    #[tokio::test]
+    async fn the_check_route_is_refused_outside_the_token_scope() {
+        let (store, mediator, _dir) = stored_mediator().await;
+        let context = Some(Extension(PatTenantContext {
+            token_id: "asat_test".into(),
+            tenant_id: "tenant-a".into(),
+        }));
+
+        let outcome = check_mediator_access::<FileSystemMediatorStore>(
+            axum::extract::Path(mediator.id.clone()),
+            Extension(store),
+            context,
+            None,
+        )
+        .await;
+
+        assert!(matches!(outcome, Err(ContinueError::Failed(axum::http::StatusCode::FORBIDDEN, _))));
+    }
+
     #[test]
     fn canonical_mediator_access_combines_tenant_kind_and_id() {
         let context = Some(Extension(PatTenantContext {
@@ -423,6 +681,8 @@ pub async fn update_mediator<S: MediatorStore>(
     scope: Option<Extension<PatResourceScope>>,
     Json(req): Json<UpdateMediatorRequest>,
 ) -> Result<Json<MediatorResponse>, (StatusCode, String)> {
+    // Waits for a running access check, which would otherwise save its older copy over this update.
+    let _guard = lock(&format!("mediator-{id}")).await;
     let mut mediator = store
         .get(&id)
         .await
@@ -440,8 +700,11 @@ pub async fn update_mediator<S: MediatorStore>(
     if let Some(description) = req.description {
         mediator.description = description;
     }
-    if let Some(did) = req.did {
+    if let Some(did) = req.did
+        && did != mediator.did
+    {
         mediator.did = did;
+        mediator.awaiting_mediator_access = false;
     }
     if let Some(status) = req.status {
         mediator.status = status;
@@ -545,6 +808,9 @@ pub async fn delete_mediator<S: MediatorStore>(
 ) -> Result<StatusCode, (StatusCode, String)> {
     tracing::info!("Deleting mediator: {}", id);
 
+    // Waits for a running access check, which would otherwise save the mediator back after it is gone.
+    let _guard = lock(&format!("mediator-{id}")).await;
+
     // Get mediator before deletion for trigger
     let mediator = store
         .get(&id)
@@ -638,157 +904,124 @@ pub async fn delete_mediator<S: MediatorStore>(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Check if a mediator's authentication endpoints are accessible
-/// Uses the actual SDK authentication flow to verify compatibility
+/// Check that a mediator's DID document names an endpoint Agent Stream can use.
+///
+/// Nothing signs in here: a mediator that admits only the DIDs it knows refuses any other
+/// DID, so a sign-in with a DID chosen by the caller says nothing about the mediator.
+/// Whether the mediator admits Agent Stream is checked with the mediator's own did:peer,
+/// once the mediator is stored (see [`check_mediator_access`]).
 pub async fn check_auth_compatibility(
-    Extension(vc_issuer): Extension<std::sync::Arc<crate::identity::vc_issuer::VCIssuer>>,
-    Json(req): Json<CheckAuthRequest>,
+    Json(req): Json<CheckAuthRequest>
 ) -> Result<Json<CheckAuthResponse>, (StatusCode, String)> {
     tracing::info!("Extracting mediator info from DID: {}", req.did);
     crate::mediators::transport::resolve_and_validate_mediator_documents(&req.did, Some(req.did_document.clone()))
         .await
         .map_err(|error| (StatusCode::BAD_REQUEST, error))?;
-    let mediator_did = req.did;
 
-    // Extract DIDCommMessaging service endpoint (could be URL or DID)
-    let (mediator_url, final_did_document) = extract_mediator_info(&req.did_document)
+    let (mediator_url, _) = extract_mediator_info(&req.did_document)
         .await
         .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
 
-    tracing::info!("Testing authentication with mediator: {} (DID: {})", mediator_url, mediator_did);
-
-    // Get gateway DID and secrets from VC issuer
-    let gateway_did_doc = vc_issuer
-        .get_did_document()
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to get gateway DID: {}", e)))?;
-
-    let gateway_did = gateway_did_doc
-        .get("id")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| (StatusCode::INTERNAL_SERVER_ERROR, "Gateway DID not found".to_string()))?
-        .to_string();
-
-    let secrets = vc_issuer
-        .get_signing_secrets()
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to get gateway secrets: {}", e)))?;
-
-    tracing::info!("Testing authentication: {} -> {}", gateway_did, mediator_did);
-
-    // Try to authenticate using the SDK
-    match test_mediator_authentication(
-        &mediator_url,
-        &mediator_did,
-        Some(&final_did_document),
-        &gateway_did,
-        secrets,
-        gateway_did_doc,
-    )
-    .await
-    {
-        Ok(_) => {
-            tracing::info!("✓ Authentication successful with mediator: {}", mediator_url);
-            Ok(Json(CheckAuthResponse {
-                compatible: true,
-                error: None,
-                endpoint_url: Some(mediator_url),
-            }))
-        }
-        Err(e) => {
-            tracing::warn!("✗ Authentication failed with mediator {}: {}", mediator_url, e);
-            Ok(Json(CheckAuthResponse {
-                compatible: false,
-                error: Some(e),
-                endpoint_url: Some(mediator_url),
-            }))
-        }
-    }
+    Ok(Json(CheckAuthResponse {
+        compatible: true,
+        error: None,
+        endpoint_url: Some(mediator_url),
+    }))
 }
 
-/// Test authentication with a mediator using the ATM SDK
-async fn test_mediator_authentication(
-    mediator_url: &str,
-    mediator_did: &str,
-    mediator_did_document: Option<&serde_json::Value>,
-    gateway_did: &str,
-    secrets: Vec<affinidi_secrets_resolver::secrets::Secret>,
-    did_document: serde_json::Value,
-) -> Result<(), String> {
-    use affinidi_messaging_sdk::{ATM, config::ATMConfig, profiles::ATMProfile};
-    use affinidi_tdk_common::{TDKSharedState, profiles::TDKProfile};
-    use std::sync::Arc;
+/// The DID a stored mediator waits to have admitted: this Agent Stream's own did:peer.
+fn awaited_did(mediator: &Mediator) -> Result<AwaitedDid, (StatusCode, String)> {
+    let our_did = mediator
+        .our_did
+        .clone()
+        .ok_or_else(missing_did_peer)?;
+    Ok(AwaitedDid {
+        role: DidRole::Mediator,
+        did: our_did,
+        mediator_did: mediator.did.clone(),
+        mediator_name: mediator.name.clone(),
+    })
+}
 
-    // Initialize TDK Shared State
-    let tdk_state = Arc::new(
-        TDKSharedState::new(
-            crate::gateways::did_cache::headless_tdk_config()
-                .map_err(|e| format!("Failed to build TDK config: {:?}", e))?,
-        )
-        .await
-        .map_err(|e| format!("Failed to create TDK shared state: {:?}", e))?,
-    );
-
-    crate::comm::didcomm::mediator::cache_did_document_in_tdk_state(&tdk_state, gateway_did, did_document).await?;
-
-    let mediator_documents = crate::mediators::transport::resolve_and_validate_mediator_documents(
-        mediator_did,
-        mediator_did_document.cloned(),
+fn missing_did_peer() -> (StatusCode, String) {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Mediator missing did:peer configuration. Please recreate the mediator.".to_string(),
     )
-    .await?;
-    for (document_did, mediator_document) in mediator_documents {
-        crate::comm::didcomm::mediator::cache_did_document_in_tdk_state(&tdk_state, &document_did, mediator_document)
-            .await?;
+}
+
+/// Signs in to the mediator with its own did:peer and records the answer on the mediator:
+/// admitted clears the pause, a refusal sets it. Any other failure (the mediator cannot be
+/// reached, answers `5xx`, or cannot resolve the DID) says nothing about admission, so it
+/// changes nothing.
+async fn check_stored_mediator<S: MediatorStore>(
+    store: &S,
+    mediator: &mut Mediator,
+) -> Result<(), ContinueError> {
+    let awaited = awaited_did(mediator)?;
+    let secrets: Vec<Secret> = serde_json::from_value(
+        mediator
+            .our_secrets
+            .clone()
+            .ok_or_else(missing_did_peer)?,
+    )
+    .map_err(|e| {
+        tracing::error!("Failed to deserialize the secrets of mediator {}: {}", mediator.id, e);
+        ContinueError::Failed(StatusCode::INTERNAL_SERVER_ERROR, "Failed to load the mediator keys".to_string())
+    })?;
+
+    let outcome = require_admitted(&awaited, secrets, mediator.did_document.clone(), "").await;
+    let waiting = match &outcome {
+        Ok(()) => false,
+        Err(ContinueError::Refused(_)) => true,
+        Err(ContinueError::Failed(..)) => return outcome,
+    };
+    if mediator.awaiting_mediator_access != waiting {
+        // The check took seconds: save onto the record as it is now, not the copy read
+        // before, so an edit made meanwhile survives and a deleted mediator stays deleted.
+        let mut fresh = store
+            .get(&mediator.id)
+            .await
+            .map_err(|e| {
+                ContinueError::Failed(StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to get mediator: {}", e))
+            })?
+            .ok_or_else(|| ContinueError::Failed(StatusCode::NOT_FOUND, "Mediator not found".to_string()))?;
+        fresh.awaiting_mediator_access = waiting;
+        fresh.updated_at = chrono::Utc::now();
+        store
+            .update(&fresh)
+            .await
+            .map_err(|e| {
+                ContinueError::Failed(StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to update mediator: {}", e))
+            })?;
+        *mediator = fresh;
+    }
+    outcome
+}
+
+/// Check whether the mediator admits this Agent Stream's own did:peer for it.
+///
+/// Answers the mediator when it does (clearing a pause), `409 mediator_access_refused`
+/// naming the DID to add when it refuses (setting the pause), and `502` when the answer
+/// says nothing about admission, such as a mediator that cannot be reached.
+pub async fn check_mediator_access<S: MediatorStore>(
+    Path(id): Path<String>,
+    Extension(store): Extension<std::sync::Arc<S>>,
+    context: Option<Extension<PatTenantContext>>,
+    scope: Option<Extension<PatResourceScope>>,
+) -> Result<Json<MediatorResponse>, ContinueError> {
+    let _checking = lock(&format!("mediator-{id}")).await;
+    let mut mediator = store
+        .get(&id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to get mediator: {}", e)))?
+        .ok_or_else(|| (StatusCode::NOT_FOUND, "Mediator not found".to_string()))?;
+    if !mediator_allowed(&mediator, &context, &scope) {
+        return Err((StatusCode::FORBIDDEN, "Mediator is outside this token's permitted scope".to_string()).into());
     }
 
-    // Create TDK Profile with secrets
-    let tdk_profile = TDKProfile::new(&format!("auth-test-{}", uuid::Uuid::new_v4()), gateway_did, None, secrets);
-
-    tdk_state
-        .add_profile(&tdk_profile)
-        .await;
-
-    // Create ATM configuration
-    let config = ATMConfig::builder()
-        .build()
-        .map_err(|e| format!("Failed to build ATM config: {}", e))?;
-
-    // Initialize ATM SDK
-    let atm = ATM::new(config, tdk_state.clone())
-        .await
-        .map_err(|e| format!("Failed to initialize ATM: {}", e))?;
-    let shutdown = ShutdownGuard::new(&atm);
-
-    let compatibility_result = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        let profile = ATMProfile::new(
-            &atm,
-            Some(format!("auth-test-{}", uuid::Uuid::new_v4())),
-            gateway_did.to_string(),
-            Some(mediator_did.to_string()),
-        )
-        .await
-        .map_err(|error| format!("Failed to authenticate with mediator: {error:?}"))?;
-        let profile = atm
-            .profile_add(&profile, true)
-            .await
-            .map_err(|error| format!("Failed to establish mediator WebSocket: {error:?}"))?;
-        profile
-            .stop_websocket()
-            .await
-            .map_err(|error| format!("Failed to close mediator WebSocket probe: {error:?}"))?;
-        Ok::<(), String>(())
-    })
-    .await
-    .unwrap_or_else(|_| Err("Mediator authentication and WebSocket probe timed out".to_string()));
-
-    shutdown.shutdown().await;
-    compatibility_result.map_err(|error| {
-        if error.contains("404") || error.contains("Not Found") {
-            format!("Authentication endpoint not found: {mediator_url}/authenticate/challenge")
-        } else {
-            error
-        }
-    })
+    check_stored_mediator(store.as_ref(), &mut mediator).await?;
+    Ok(Json(mediator.into()))
 }
 
 /// Extract the base URL from a DIDCommMessaging service endpoint
@@ -892,6 +1125,9 @@ pub struct TrustPingResponse {
     pub success: bool,
     pub message: String,
     pub round_trip_ms: Option<u64>,
+    /// The mediator refuses this Agent Stream's own DID until its administrator adds it,
+    /// so the ping was not sent. The `message` names the DID to add.
+    pub waiting_for_mediator_access: bool,
 }
 
 /// Send a trust ping to a mediator to test connectivity
@@ -911,13 +1147,34 @@ pub async fn trust_ping_mediator<S: MediatorStore>(
     tracing::info!("[{request_id}] Trust ping requested for mediator: {}", id);
 
     // Get mediator from store
-    let mediator = store
+    let mut mediator = store
         .get(&id)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to get mediator: {}", e)))?
         .ok_or_else(|| (StatusCode::NOT_FOUND, "Mediator not found".to_string()))?;
     if !mediator_allowed(&mediator, &context, &scope) {
         return Err((StatusCode::FORBIDDEN, "Mediator is outside this token's permitted scope".into()));
+    }
+
+    if mediator.awaiting_mediator_access {
+        let checking = lock(&format!("mediator-{id}")).await;
+        let checked = check_stored_mediator(store.as_ref(), &mut mediator).await;
+        drop(checking);
+        match checked {
+            Ok(()) => {}
+            Err(ContinueError::Refused(awaited)) => {
+                return Ok(Json(TrustPingResponse {
+                    success: false,
+                    message: format!(
+                        "Waiting for mediator access: ask the mediator's administrator to add {} to its allow list.",
+                        awaited.did
+                    ),
+                    round_trip_ms: None,
+                    waiting_for_mediator_access: true,
+                }));
+            }
+            Err(ContinueError::Failed(status, message)) => return Err((status, message)),
+        }
     }
 
     tracing::warn!("🆕 [{request_id}] Mediator: {} ({})", mediator.name, mediator.did);
@@ -981,6 +1238,7 @@ pub async fn trust_ping_mediator<S: MediatorStore>(
                     .unwrap_or(0)
             ),
             round_trip_ms: ping.round_trip_ms,
+            waiting_for_mediator_access: false,
         }))
     } else {
         let message = ping
@@ -991,6 +1249,7 @@ pub async fn trust_ping_mediator<S: MediatorStore>(
             success: false,
             message,
             round_trip_ms: None,
+            waiting_for_mediator_access: false,
         }))
     }
 }

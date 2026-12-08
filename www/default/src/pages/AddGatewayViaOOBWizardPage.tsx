@@ -1,6 +1,17 @@
-import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useEffect, useRef, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import './OnboardWizard.css';
+import { apiClient } from '../api';
+import MediatorAccessStep, { MediatorAccessRefusal } from '../components/shared/MediatorAccessStep';
+import ResumeUnavailableCard from '../components/shared/ResumeUnavailableCard';
+import { formatDateTime } from '../utils/stringUtils';
+import {
+  ADD_GATEWAY_DID_LABELS,
+  MediatorAccess,
+  labelledDids,
+  mediatorAccessExpired,
+} from '../utils/mediatorAccess';
+import { useDidMethodSupport } from '../utils/didMethods';
 
 // Import step components
 import EnterDetailsStep from '../components/gateway-add-via-oob/EnterDetailsStep';
@@ -9,36 +20,103 @@ import ConnectStep from '../components/gateway-add-via-oob/ConnectStep';
 import CompleteStep from '../components/gateway-add-via-oob/CompleteStep';
 
 // Define wizard steps
-type WizardStep = 'enter-details' | 'enter-link' | 'connect' | 'complete';
+type WizardStep = 'enter-details' | 'enter-link' | 'mediator-access' | 'connect' | 'complete';
 
 interface WizardState {
   currentStep: WizardStep;
   name: string | null;
   description: string | null;
+  /** Empty until the details are entered, so the details step offers the default. */
   didMethod: string;
   oobLink: string | null;
   secret: string | null;
   gateway: any;
+  mediatorAccess: MediatorAccess | null;
 }
 
 const AddGatewayViaOOBWizardPage: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const resumeId = searchParams.get('resume');
 
   const [wizardState, setWizardState] = useState<WizardState>({
     currentStep: 'enter-details',
     name: null,
     description: null,
-    didMethod: 'web',
+    didMethod: '',
     oobLink: null,
     secret: null,
     gateway: null,
+    mediatorAccess: null,
   });
 
+  const { support: didMethodSupport, loading: didMethodLoading } = useDidMethodSupport();
   const [error, setError] = useState('');
+  const [pausing, setPausing] = useState(false);
+  const [refusal, setRefusal] = useState<MediatorAccessRefusal | null>(null);
+  // Whether the running continue is the wizard's own first try: a refusal of that try
+  // only shows the Mediator Access step, without a "still refuses" alert.
+  const autoTrying = useRef(false);
+  const [resumeUnavailable, setResumeUnavailable] = useState('');
+  const [accessStepShown, setAccessStepShown] = useState(false);
+
+  // Only the load for the current `?resume=` id may change the wizard: switching ids
+  // clears the previous record, and a slower answer for the previous id is dropped.
+  useEffect(() => {
+    if (!resumeId) return;
+    let current = true;
+    setResumeUnavailable('');
+    setRefusal(null);
+    setError('');
+    autoTrying.current = false;
+    setWizardState(prev => ({ ...prev, gateway: null, mediatorAccess: null }));
+    const resume = async () => {
+      try {
+        setPausing(true);
+        const id = encodeURIComponent(resumeId);
+        const [gateway, access] = await Promise.all([
+          apiClient.get(`/gateways/${id}`),
+          apiClient.get<MediatorAccess>(`/gateways/${id}/mediator-access`),
+        ]);
+        if (!current) return;
+        if (mediatorAccessExpired(access.data)) {
+          setResumeUnavailable(
+            `Its invitation expired on ${formatDateTime(access.data.expires_at, true)}. Delete this gateway on Connections and ask the inviting gateway for a new invitation.`
+          );
+          return;
+        }
+        setWizardState(prev => ({
+          ...prev,
+          name: gateway.data.name,
+          description: gateway.data.description,
+          gateway: gateway.data,
+          mediatorAccess: access.data,
+          currentStep: 'mediator-access',
+        }));
+      } catch (err: any) {
+        if (current) setResumeUnavailable(err.message || 'Failed to load the gateway.');
+      } finally {
+        if (current) setPausing(false);
+      }
+    };
+    resume();
+    return () => {
+      current = false;
+    };
+  }, [resumeId]);
+
+  // Mediator Access is listed only once the mediator has refused the DIDs, so a
+  // mediator that admits them looks like a wizard with no pause.
+  useEffect(() => {
+    if (wizardState.currentStep === 'mediator-access') setAccessStepShown(true);
+  }, [wizardState.currentStep]);
 
   const steps: { key: WizardStep; label: string }[] = [
     { key: 'enter-details', label: 'Enter Details' },
     { key: 'enter-link', label: 'Enter Connection Point Link' },
+    ...(accessStepShown || wizardState.currentStep === 'mediator-access'
+      ? [{ key: 'mediator-access' as WizardStep, label: 'Mediator Access' }]
+      : []),
     { key: 'connect', label: 'Connect' },
     { key: 'complete', label: 'Complete' },
   ];
@@ -68,9 +146,46 @@ const AddGatewayViaOOBWizardPage: React.FC = () => {
     nextStep();
   };
 
-  const handleOOBLinkEntered = (link: string, secret: string) => {
+  // Accepts the link up to the pause: the gateway mints its DIDs and waits for the
+  // mediator, then Connect tries them once before asking the user for anything.
+  const handleOOBLinkEntered = async (link: string, secret: string) => {
     setWizardState(prev => ({ ...prev, oobLink: link, secret }));
-    nextStep();
+    try {
+      setPausing(true);
+      setError('');
+      const response = await apiClient.post('/gateways/connect-via-oob', {
+        oob_url: link,
+        secret,
+        name: wizardState.name,
+        description: wizardState.description,
+        did_method: wizardState.didMethod || 'web',
+        await_mediator_access: true,
+      });
+      const access: MediatorAccess | undefined = response.data.mediator_access;
+      autoTrying.current = Boolean(access);
+      setWizardState(prev => ({
+        ...prev,
+        gateway: response.data.gateway,
+        mediatorAccess: access ?? null,
+        currentStep: access ? 'connect' : 'complete',
+      }));
+    } catch (err: any) {
+      setError(err.message || 'Failed to accept the connection point link.');
+    } finally {
+      setPausing(false);
+    }
+  };
+
+  const handleMediatorAccessConfirmed = () => {
+    autoTrying.current = false;
+    setRefusal(null);
+    goToStep('connect');
+  };
+
+  const handleRefused = (refused: MediatorAccessRefusal) => {
+    setRefusal(autoTrying.current ? null : refused);
+    autoTrying.current = false;
+    goToStep('mediator-access');
   };
 
   const handleConnected = (gateway: any) => {
@@ -94,6 +209,24 @@ const AddGatewayViaOOBWizardPage: React.FC = () => {
 
   // Render current step
   const renderStep = () => {
+    if (resumeUnavailable) {
+      return <ResumeUnavailableCard message={resumeUnavailable} onBack={handleCancel} />;
+    }
+    if (pausing) {
+      return (
+        <div className="card shadow">
+          <div className="card-body text-center py-5">
+            <div className="spinner-border text-primary mb-3" role="status">
+              <span className="visually-hidden"></span>
+            </div>
+            <p className="text-muted">
+              {resumeId ? 'Loading the gateway...' : 'Preparing the connection...'}
+            </p>
+          </div>
+        </div>
+      );
+    }
+
     switch (wizardState.currentStep) {
       case 'enter-details':
         return (
@@ -103,6 +236,8 @@ const AddGatewayViaOOBWizardPage: React.FC = () => {
             initialName={wizardState.name || ''}
             initialDescription={wizardState.description || ''}
             initialDidMethod={wizardState.didMethod}
+            didMethodSupport={didMethodSupport}
+            didMethodLoading={didMethodLoading}
           />
         );
       case 'enter-link':
@@ -115,16 +250,25 @@ const AddGatewayViaOOBWizardPage: React.FC = () => {
             initialSecret={wizardState.secret || ''}
           />
         );
+      case 'mediator-access':
+        return wizardState.mediatorAccess ? (
+          <MediatorAccessStep
+            dids={labelledDids(wizardState.mediatorAccess, ADD_GATEWAY_DID_LABELS)}
+            mediatorName={wizardState.mediatorAccess.mediator_name}
+            refusal={refusal}
+            continuing={false}
+            onContinue={handleMediatorAccessConfirmed}
+            onLater={handleCancel}
+          />
+        ) : null;
       case 'connect':
         return (
           <ConnectStep
+            gatewayId={wizardState.gateway?.id}
             oobLink={wizardState.oobLink || ''}
-            secret={wizardState.secret || ''}
-            name={wizardState.name || ''}
-            description={wizardState.description || ''}
-            didMethod={wizardState.didMethod}
+            onRefused={handleRefused}
             onConnected={handleConnected}
-            onBack={prevStep}
+            onBack={accessStepShown ? () => goToStep('mediator-access') : undefined}
             onCancel={handleCancel}
           />
         );
@@ -142,7 +286,7 @@ const AddGatewayViaOOBWizardPage: React.FC = () => {
   };
 
   return (
-    <div className="container-fluid">
+    <div className="container-fluid" data-testid="page-gateway-connect">
       <div className="mb-3">
         <button className="btn btn-sm btn-secondary" onClick={handleCancel}>
           <i className="fas fa-arrow-left"></i>

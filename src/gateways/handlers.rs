@@ -15,6 +15,7 @@ use crate::{
 use super::GatewayStore;
 use super::connection_points::ConnectionPointStore;
 use super::connection_points::ws_listener::{ConnectionPointListenerManager, ListenerInfo};
+use super::mediator_access::{ContinueError, DidRole, MediatorAccess, invitation_expiry};
 use super::surface_cache::GatewaySurfaceCache;
 use super::types::{Gateway, GatewayStatus, GatewayType};
 use crate::auth_manager::pat::{PatContext, PatResourceScope};
@@ -72,8 +73,8 @@ pub struct UpdateExposedChannelsRequest {
 /// Derive the effective status of a remote gateway from its connection points'
 /// persisted runtime health (status precedence).
 ///
-/// Precedence: explicit workflow / manual states (AwaitingApproval, Disabled,
-/// Pending) are preserved as-is; otherwise a live listener or a `Connected`
+/// Precedence: explicit workflow / manual states (AwaitingApproval,
+/// AwaitingMediatorAccess, Disabled, Pending) are preserved as-is; otherwise a live listener or a `Connected`
 /// connection point means Active, any connection point with recorded-but-
 /// unhealthy runtime means Failed, and no runtime information yet means Pending.
 /// This surfaces broken connectivity as `failed` rather than a misleading
@@ -87,7 +88,13 @@ fn effective_remote_gateway_status(
     use crate::comm::connection_health::ConnectionStatus;
 
     // Preserve explicit workflow / manual states.
-    if matches!(current, GatewayStatus::AwaitingApproval | GatewayStatus::Disabled | GatewayStatus::Pending) {
+    if matches!(
+        current,
+        GatewayStatus::AwaitingApproval
+            | GatewayStatus::AwaitingMediatorAccess
+            | GatewayStatus::Disabled
+            | GatewayStatus::Pending
+    ) {
         return current;
     }
 
@@ -302,6 +309,8 @@ pub async fn update_gateway<S: GatewayStore>(
     scope: Option<Extension<PatResourceScope>>,
     Json(req): Json<UpdateGatewayRequest>,
 ) -> Result<Json<Gateway>, (StatusCode, String)> {
+    // Waits for a Continue on this gateway, which would otherwise save its older copy over this update.
+    let _continuing = crate::gateways::mediator_access::lock(&id).await;
     let mut gateway = store
         .get(&id)
         .await
@@ -322,6 +331,15 @@ pub async fn update_gateway<S: GatewayStore>(
     }
     // DID cannot be changed after creation - ignore req.did
     if let Some(status) = req.status {
+        if status != gateway.status
+            && (status == GatewayStatus::AwaitingMediatorAccess
+                || gateway.status == GatewayStatus::AwaitingMediatorAccess)
+        {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "The status awaiting-mediator-access follows the pairing and cannot be set or changed here".to_string(),
+            ));
+        }
         gateway.status = status;
     }
 
@@ -552,6 +570,7 @@ pub async fn delete_gateway<S: GatewayStore, P: ConnectionPointStore>(
     if gateway.gateway_type == GatewayType::SelfGateway {
         return Err((StatusCode::FORBIDDEN, "Cannot delete self gateway".to_string()));
     }
+    let _continuing = crate::gateways::mediator_access::lock(&id).await;
 
     // Clone gateway for trigger before deletion
     let gateway_for_trigger = gateway.clone();
@@ -623,289 +642,70 @@ pub struct ConnectViaOOBRequest {
     pub description: String,
     #[serde(default)]
     pub did_method: Option<crate::gateways::connection_points::types::ConnectionPointDidMethod>,
+    /// Stop after minting the handshake DID and the permanent DID of the pairing, before
+    /// the first mediator call, so the inviter's mediator can admit both. The pairing
+    /// goes on with `POST /v1/gateways/{id}/continue`.
+    #[serde(default)]
+    pub await_mediator_access: bool,
 }
 
 /// Response for connecting to a gateway via OOB
 #[derive(Debug, Serialize)]
 pub struct ConnectViaOOBResponse {
     pub gateway: Gateway,
+    /// Present while the gateway waits for the inviter's mediator to admit its DIDs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mediator_access: Option<crate::gateways::mediator_access::MediatorAccess>,
 }
 
-/// Connect to a remote gateway using an OOB (Out-of-Band) invitation link
-pub async fn connect_via_oob<
-    S: GatewayStore + 'static,
-    P: ConnectionPointStore + 'static,
-    M: crate::mediators::MediatorStore,
->(
-    Extension(store): Extension<Arc<S>>,
-    Extension(cp_store): Extension<Arc<P>>,
-    Extension(_mediator_store): Extension<Arc<M>>,
-    Extension(_vc_issuer): Extension<Arc<crate::identity::VCIssuer>>,
-    Extension(bootstrap_config): Extension<Arc<crate::config::BootstrapConfig>>,
-    Extension(network_config): Extension<Arc<crate::config::NetworkConfig>>,
-    Extension(pending_store): Extension<Arc<crate::gateways::PendingConnectionStore>>,
-    Extension(listener_manager): Extension<Option<Arc<ConnectionPointListenerManager>>>,
-    #[cfg(feature = "didwebvh")] Extension(log_storage): Extension<
-        Option<std::sync::Arc<dyn crate::storage::DidLogStorage>>,
-    >,
-    #[cfg(feature = "didwebvh")] Extension(identity_store): Extension<
-        Option<std::sync::Arc<dyn crate::identity::didwebvh::DidWebVhIdentityStore>>,
-    >,
-    pat: Option<Extension<PatContext>>,
-    context: Option<Extension<PatTenantContext>>,
-    scope: Option<Extension<PatResourceScope>>,
-    Json(mut req): Json<ConnectViaOOBRequest>,
-) -> Result<Json<ConnectViaOOBResponse>, (StatusCode, String)> {
-    req.tenant_id = tenant_for_create(req.tenant_id.take(), pat.is_some(), tenant_context(&context))
-        .map_err(|message| (StatusCode::FORBIDDEN, message.to_string()))?;
-    let pending_gateway_id = uuid::Uuid::new_v4().to_string();
-    if !scope_allows_resource(
-        resource_scope(&scope),
-        tenant_context(&context),
-        ResourceKind::Gateways,
-        &pending_gateway_id,
-    ) {
-        return Err((StatusCode::FORBIDDEN, "Gateway is outside this token's permitted scope".into()));
-    }
-    let safe_oob_url = crate::url_validation::redact_url_for_logging(&req.oob_url);
+/// What the acceptor tells the inviter in its connection-setup message, and where it sends it.
+struct ConnectionSetup {
+    temporary_did: String,
+    secure_did: String,
+    inviter_temporary_did: String,
+    invitation_id: String,
+    secret: String,
+    their_mediator_did: String,
+}
 
-    // Enforce the appliance gateway limit before initiating an outbound connection.
-    if let Err(e) = crate::config::enforce_add("connections.gateways").await {
-        return Err((StatusCode::FORBIDDEN, e.message()));
-    }
+/// Builds the acceptor's connection-setup message, encrypts it for the inviter's temporary DID
+/// and sends it through the inviter's mediator, then shuts the client down.
+async fn send_connection_setup(
+    client: &mut DIDCommClient,
+    setup: ConnectionSetup,
+    listener_manager: &ConnectionPointListenerManager,
+) -> Result<(), (StatusCode, String)> {
+    use affinidi_messaging_didcomm::Message as DIDCommMessage;
+    use serde_json::json;
 
-    info!("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
-    info!("🔗 Starting OOB connection flow (ACCEPTOR role)");
-    info!("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
-    info!("  OOB URL: {}", safe_oob_url);
-    info!("  Gateway Name: {}", req.name);
-    info!("  Gateway Description: {}", req.description);
-    info!("  IMPORTANT: ACCEPTOR does not need a mediator configured");
-    info!("  Messages will be sent to inviter's mediator (from OOB URL)");
-    info!("");
-
-    if let Err(e) = crate::url_validation::validate_service_endpoint_url(&req.oob_url).await {
-        error!("❌ OOB URL blocked: {}", e);
-        return Err((StatusCode::BAD_REQUEST, format!("OOB URL blocked: {}", e)));
-    }
-
-    // The DIDComm client for the acceptor's temporary DID is built in Step 6,
-    // once that DID and its secrets have been generated. The OOB invitation is
-    // retrieved with a self-contained temporary client (Step 2).
-
-    // Step 2: Retrieve the OOB invitation
-    info!("📥 Step 2: Retrieving OOB invitation from URL...");
-    info!("  URL: {}", safe_oob_url);
-    let invitation_message = DIDCommClient::retrieve_oob_invite(&req.oob_url)
-        .await
-        .map_err(|e| {
-            error!("❌ Failed to retrieve OOB invitation: {}", e);
-            (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to retrieve OOB invitation: {}", e))
-        })?;
-
-    info!("✓ OOB invitation retrieved successfully");
-    info!("  Invitation ID: {}", invitation_message.id);
-    info!("  Invitation from: {:?}", invitation_message.from);
-    info!("  Invitation type: {}", invitation_message.typ);
-    info!("");
-
-    // Step 3: Extract inviter's temporary DID (used for handshake)
-    info!("🔍 Step 3: Extracting inviter's temporary DID...");
-    let inviter_temporary_did = invitation_message
-        .from
-        .ok_or_else(|| {
-            error!("❌ Invitation missing 'from' field");
-            (StatusCode::BAD_REQUEST, "Invitation missing 'from' field".to_string())
-        })?;
-
-    info!("✓ Inviter's temporary DID extracted: {}", inviter_temporary_did);
-    info!("");
-
-    // Check if already connected
-    info!("🔍 Step 4: Checking for existing gateway connection...");
-    if let Ok(Some(existing_gateway)) = store
-        .get_by_did(&inviter_temporary_did)
-        .await
-    {
-        if !gateway_allowed(&existing_gateway, &context, &scope) {
-            return Err((StatusCode::NOT_FOUND, "Gateway not found".to_string()));
-        }
-        info!("⚠️  Gateway already exists for DID {}", inviter_temporary_did);
-        info!("  Gateway ID: {}", existing_gateway.id);
-        info!("  Returning existing gateway instead of creating new connection");
-        return Ok(Json(ConnectViaOOBResponse { gateway: existing_gateway }));
-    }
-    info!("✓ No existing gateway found - proceeding with new connection");
-    info!("");
-
-    // Step 5: Extract inviter's mediator from OOB URL
-    info!("🔍 Step 5: Extracting inviter's mediator endpoint from OOB URL...");
-    let their_mediator_endpoint = req
-        .oob_url
-        .split("/oob")
-        .next()
-        .ok_or_else(|| {
-            error!("❌ Invalid OOB URL format - missing /oob path");
-            (StatusCode::BAD_REQUEST, "Invalid OOB URL format".to_string())
-        })?
-        .to_string();
-    info!("  Mediator endpoint: {}", crate::url_validation::redact_url_for_logging(&their_mediator_endpoint));
-
-    // Convert mediator endpoint to DID (replace / with : for did:web format)
-    // https://fabric-mediator-1.example.com/mediator/v1 -> did:web:fabric-mediator-1.example.com:mediator:v1:.well-known
-    let their_mediator_did = fetch_mediator_did_from_url(&their_mediator_endpoint)
-        .await
-        .map_err(|e| {
-            error!("❌ Failed to fetch inviter's mediator DID from URL: {}", e);
-            (StatusCode::BAD_REQUEST, format!("Failed to fetch inviter's mediator DID from URL: {}", e))
-        })?;
-
-    info!("✓ Inviter's mediator DID: {}", their_mediator_did);
-    info!("");
-
-    // Step 6: Create TWO DIDs for proper OOB flow
-    info!("🔑 Step 6: Creating temporary DID for handshake...");
-    info!("  DID #1: Temporary (ephemeral) - used only for initial handshake");
-
-    let temp_cp_id = uuid::Uuid::new_v4().to_string();
-    info!("  Temporary CP ID: {}", temp_cp_id);
-    info!("  Generating identity...");
-
-    let did_method = req
-        .did_method
-        .as_ref()
-        .unwrap_or(&crate::gateways::connection_points::types::ConnectionPointDidMethod::Web);
-
-    let (temporary_did, temp_secrets, _temp_doc) =
-        crate::gateways::connection_points::handlers::generate_connection_point_identity(
-            &temp_cp_id,
-            &network_config.did.domain,
-            std::path::Path::new(
-                &bootstrap_config
-                    .storage_paths
-                    .connection_points,
-            ),
-            &their_mediator_endpoint,
-            did_method,
-            #[cfg(feature = "didwebvh")]
-            log_storage.clone(),
-            #[cfg(feature = "didwebvh")]
-            identity_store.clone(),
-        )
-        .await
-        .map_err(|e| {
-            error!("❌ Failed to generate temporary DID: {}", e);
-            (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to generate temporary DID: {}", e))
-        })?;
-
-    info!("✓ Temporary DID created: {}", temporary_did);
-    info!("  Number of secrets: {}", temp_secrets.len());
-
-    // Build the DIDComm client for the acceptor's temporary DID (creates the ATM
-    // and profile; registration/authentication happens in Step 11). Its resolver
-    // cache holds the inviter's DID document for encryption (Step 9.5).
-    info!("  Building DIDComm client for temporary DID...");
-    let mut client = DIDCommClient::new(
-        temporary_did.clone(),
-        temp_secrets,
-        Some(their_mediator_did.clone()),
-        Some(format!("oob-acceptor-{}", temp_cp_id)),
-    )
-    .await
-    .map_err(|e| {
-        error!("❌ Failed to build DIDComm client: {}", e);
-        (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to build DIDComm client: {}", e))
-    })?;
+    // The ATM keeps background tasks alive after the client is dropped, so it
+    // is shut down on every return path.
     let shutdown = client.shutdown_guard();
-    info!("✓ DIDComm client built for temporary DID (can now sign/encrypt messages)");
-    info!("");
 
-    // Step 7: Create secure DID #2 (permanent connection)
-    info!("🔑 Step 7: Creating secure DID for permanent connection...");
-    info!("  DID #2: Secure (permanent) - used for actual connection after handshake");
-
-    let secure_cp_id = uuid::Uuid::new_v4().to_string();
-    info!("  Secure CP ID: {}", secure_cp_id);
-    info!("  Generating identity...");
-
-    let (secure_did, _secure_secrets, _secure_doc) =
-        crate::gateways::connection_points::handlers::generate_connection_point_identity(
-            &secure_cp_id,
-            &network_config.did.domain,
-            std::path::Path::new(
-                &bootstrap_config
-                    .storage_paths
-                    .connection_points,
-            ),
-            &their_mediator_endpoint,
-            did_method,
-            #[cfg(feature = "didwebvh")]
-            log_storage.clone(),
-            #[cfg(feature = "didwebvh")]
-            identity_store.clone(),
-        )
-        .await
-        .map_err(|e| {
-            error!("❌ Failed to generate secure DID: {}", e);
-            (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to generate secure DID: {}", e))
-        })?;
-
-    info!("✓ Secure DID created: {}", secure_did);
-    info!("");
-
-    // Step 8: Store pending connection state (so we can complete handshake when connection-accepted arrives)
-    info!("💾 Step 8: Storing pending connection state...");
-    // Note: We store the inviter's mediator DID (not ours, since we don't have one on ACCEPTOR side)
-    let pending_connection = crate::gateways::PendingOOBConnection {
-        id: invitation_message.id.clone(),
-        invitation_id: invitation_message.id.clone(),
-        our_temporary_did: temporary_did.clone(),
-        our_secure_did: secure_did.clone(),
-        their_temporary_did: inviter_temporary_did.clone(),
-        their_secure_did: None, // Will be set when we receive connection-accepted
-        mediator_did: their_mediator_did.clone(), // Store inviter's mediator
-        connection_point_id: String::new(), // No connection point needed for OOB
-        role: crate::gateways::ConnectionRole::Acceptor,
-        state: crate::gateways::ConnectionState::WaitingForResponse,
-        created_at: chrono::Utc::now(),
-        expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
-        secure_cp_id: Some(secure_cp_id.clone()),
-        temporary_cp_id: Some(temp_cp_id.clone()),
-    };
-
-    info!("  Pending connection details:");
-    info!("    ID: {}", pending_connection.id);
-    info!("    Our temporary DID: {}", pending_connection.our_temporary_did);
-    info!("    Our secure DID: {}", pending_connection.our_secure_did);
-    info!("    Their temporary DID: {}", pending_connection.their_temporary_did);
-    info!("    Mediator DID: {}", pending_connection.mediator_did);
-    info!("    Role: {:?}", pending_connection.role);
-    info!("    State: {:?}", pending_connection.state);
-
-    pending_store
-        .store(pending_connection)
-        .await;
-    info!("✓ Pending connection state stored");
-    info!("");
+    let ConnectionSetup {
+        temporary_did,
+        secure_did,
+        inviter_temporary_did,
+        invitation_id,
+        secret,
+        their_mediator_did,
+    } = setup;
 
     // Step 9: Build connection-setup message
     info!("📝 Step 9: Building connection-setup message...");
-
-    use affinidi_messaging_didcomm::Message as DIDCommMessage;
-    use serde_json::json;
 
     let connection_message = DIDCommMessage::build(
         uuid::Uuid::new_v4().to_string(),
         MessageType::ConnectionSetup.to_string(),
         json!({
             "channel_did": secure_did.clone(),
-            "secret": req.secret.clone()
+            "secret": secret.clone()
         }), // Send SECURE DID and secret for validation
     )
     .from(temporary_did.clone()) // Send FROM temporary DID
     .to(inviter_temporary_did.clone()) // Send TO their temporary DID
     .thid(uuid::Uuid::new_v4().to_string())
-    .pthid(invitation_message.id.clone())
+    .pthid(invitation_id.clone())
     .finalize();
 
     info!("✓ Connection-setup message built:");
@@ -923,10 +723,7 @@ pub async fn connect_via_oob<
     info!("  Note: This caches the DID so encryption succeeds even if gateway is temporarily offline");
 
     // Get DID cache from listener manager
-    let did_cache = listener_manager
-        .as_ref()
-        .ok_or_else(|| (StatusCode::INTERNAL_SERVER_ERROR, "Listener manager not available".to_string()))?
-        .get_did_cache();
+    let did_cache = listener_manager.get_did_cache();
 
     // Resolve the DID and cache it, also populate ATM's cache
     match did_cache
@@ -1060,6 +857,343 @@ pub async fn connect_via_oob<
     shutdown.shutdown().await;
     send_result?;
 
+    Ok(())
+}
+
+/// Connect to a remote gateway using an OOB (Out-of-Band) invitation link
+pub async fn connect_via_oob<
+    S: GatewayStore + 'static,
+    P: ConnectionPointStore + 'static,
+    M: crate::mediators::MediatorStore,
+>(
+    Extension(store): Extension<Arc<S>>,
+    Extension(cp_store): Extension<Arc<P>>,
+    Extension(mediator_store): Extension<Arc<M>>,
+    Extension(_vc_issuer): Extension<Arc<crate::identity::VCIssuer>>,
+    Extension(bootstrap_config): Extension<Arc<crate::config::BootstrapConfig>>,
+    Extension(network_config): Extension<Arc<crate::config::NetworkConfig>>,
+    Extension(pending_store): Extension<Arc<crate::gateways::PendingConnectionStore>>,
+    Extension(listener_manager): Extension<Option<Arc<ConnectionPointListenerManager>>>,
+    #[cfg(feature = "didwebvh")] Extension(log_storage): Extension<
+        Option<std::sync::Arc<dyn crate::storage::DidLogStorage>>,
+    >,
+    #[cfg(feature = "didwebvh")] Extension(identity_store): Extension<
+        Option<std::sync::Arc<dyn crate::identity::didwebvh::DidWebVhIdentityStore>>,
+    >,
+    pat: Option<Extension<PatContext>>,
+    context: Option<Extension<PatTenantContext>>,
+    scope: Option<Extension<PatResourceScope>>,
+    Json(mut req): Json<ConnectViaOOBRequest>,
+) -> Result<Json<ConnectViaOOBResponse>, crate::gateways::connection_points::did_reach::PairingError> {
+    req.tenant_id = tenant_for_create(req.tenant_id.take(), pat.is_some(), tenant_context(&context))
+        .map_err(|message| (StatusCode::FORBIDDEN, message.to_string()))?;
+    let pending_gateway_id = uuid::Uuid::new_v4().to_string();
+    if !scope_allows_resource(
+        resource_scope(&scope),
+        tenant_context(&context),
+        ResourceKind::Gateways,
+        &pending_gateway_id,
+    ) {
+        return Err((StatusCode::FORBIDDEN, "Gateway is outside this token's permitted scope".into()).into());
+    }
+    let safe_oob_url = crate::url_validation::redact_url_for_logging(&req.oob_url);
+
+    // Enforce the appliance gateway limit before initiating an outbound connection.
+    if let Err(e) = crate::config::enforce_add("connections.gateways").await {
+        return Err((StatusCode::FORBIDDEN, e.message()).into());
+    }
+
+    info!("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
+    info!("🔗 Starting OOB connection flow (ACCEPTOR role)");
+    info!("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
+    info!("  OOB URL: {}", safe_oob_url);
+    info!("  Gateway Name: {}", req.name);
+    info!("  Gateway Description: {}", req.description);
+    info!("  IMPORTANT: ACCEPTOR does not need a mediator configured");
+    info!("  Messages will be sent to inviter's mediator (from OOB URL)");
+    info!("");
+
+    if let Err(e) = crate::url_validation::validate_service_endpoint_url(&req.oob_url).await {
+        error!("❌ OOB URL blocked: {}", e);
+        return Err((StatusCode::BAD_REQUEST, format!("OOB URL blocked: {}", e)).into());
+    }
+
+    // The DIDComm client for the acceptor's temporary DID is built in Step 6,
+    // once that DID and its secrets have been generated. The OOB invitation is
+    // retrieved with a self-contained temporary client (Step 2).
+
+    // Step 2: Retrieve the OOB invitation
+    info!("📥 Step 2: Retrieving OOB invitation from URL...");
+    info!("  URL: {}", safe_oob_url);
+    let invitation_message = DIDCommClient::retrieve_oob_invite(&req.oob_url)
+        .await
+        .map_err(|e| {
+            error!("❌ Failed to retrieve OOB invitation: {}", e);
+            (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to retrieve OOB invitation: {}", e))
+        })?;
+
+    info!("✓ OOB invitation retrieved successfully");
+    info!("  Invitation ID: {}", invitation_message.id);
+    info!("  Invitation from: {:?}", invitation_message.from);
+    info!("  Invitation type: {}", invitation_message.typ);
+    info!("");
+
+    // Step 3: Extract inviter's temporary DID (used for handshake)
+    info!("🔍 Step 3: Extracting inviter's temporary DID...");
+    let inviter_temporary_did = invitation_message
+        .from
+        .ok_or_else(|| {
+            error!("❌ Invitation missing 'from' field");
+            (StatusCode::BAD_REQUEST, "Invitation missing 'from' field".to_string())
+        })?;
+
+    info!("✓ Inviter's temporary DID extracted: {}", inviter_temporary_did);
+    info!("");
+
+    // Check if already connected
+    info!("🔍 Step 4: Checking for existing gateway connection...");
+    if let Ok(Some(existing_gateway)) = store
+        .get_by_did(&inviter_temporary_did)
+        .await
+    {
+        if !gateway_allowed(&existing_gateway, &context, &scope) {
+            return Err((StatusCode::NOT_FOUND, "Gateway not found".to_string()).into());
+        }
+        info!("⚠️  Gateway already exists for DID {}", inviter_temporary_did);
+        info!("  Gateway ID: {}", existing_gateway.id);
+        info!("  Returning existing gateway instead of creating new connection");
+        let mediator_access = if existing_gateway.status == GatewayStatus::AwaitingMediatorAccess {
+            Some(paused_gateway_access(cp_store.as_ref(), mediator_store.as_ref(), &existing_gateway.id).await?)
+        } else {
+            None
+        };
+        return Ok(Json(ConnectViaOOBResponse {
+            gateway: existing_gateway,
+            mediator_access,
+        }));
+    }
+    info!("✓ No existing gateway found - proceeding with new connection");
+    info!("");
+
+    // Step 5: Extract inviter's mediator from OOB URL
+    info!("🔍 Step 5: Extracting inviter's mediator endpoint from OOB URL...");
+    let their_mediator_endpoint = req
+        .oob_url
+        .split("/oob")
+        .next()
+        .ok_or_else(|| {
+            error!("❌ Invalid OOB URL format - missing /oob path");
+            (StatusCode::BAD_REQUEST, "Invalid OOB URL format".to_string())
+        })?
+        .to_string();
+    info!("  Mediator endpoint: {}", crate::url_validation::redact_url_for_logging(&their_mediator_endpoint));
+
+    // Convert mediator endpoint to DID (replace / with : for did:web format)
+    // https://fabric-mediator-1.example.com/mediator/v1 -> did:web:fabric-mediator-1.example.com:mediator:v1:.well-known
+    let their_mediator_did = fetch_mediator_did_from_url(&their_mediator_endpoint)
+        .await
+        .map_err(|e| {
+            error!("❌ Failed to fetch inviter's mediator DID from URL: {}", e);
+            (StatusCode::BAD_REQUEST, format!("Failed to fetch inviter's mediator DID from URL: {}", e))
+        })?;
+
+    info!("✓ Inviter's mediator DID: {}", their_mediator_did);
+    info!("");
+
+    let did_method = req
+        .did_method
+        .clone()
+        .unwrap_or_default();
+    crate::gateways::connection_points::did_reach::check_did_method_reach(
+        &did_method,
+        &network_config.did.domain,
+        &[their_mediator_endpoint.as_str()],
+    )
+    .map_err(|refusal| {
+        warn!(
+            did_method = refusal.did_method,
+            did_host = %refusal.did_host,
+            mediator_host = refusal.mediator_host.as_deref().unwrap_or("any"),
+            "Refusing to accept an invitation whose mediator can't resolve this gateway's DIDs"
+        );
+        crate::gateways::connection_points::did_reach::PairingError::from(refusal)
+    })?;
+
+    // Step 6: Create TWO DIDs for proper OOB flow
+    info!("🔑 Step 6: Creating temporary DID for handshake...");
+    info!("  DID #1: Temporary (ephemeral) - used only for initial handshake");
+
+    let temp_cp_id = uuid::Uuid::new_v4().to_string();
+    info!("  Temporary CP ID: {}", temp_cp_id);
+    info!("  Generating identity...");
+
+    let (temporary_did, temp_secrets, _temp_doc) =
+        crate::gateways::connection_points::handlers::generate_connection_point_identity(
+            &temp_cp_id,
+            &network_config.did.domain,
+            std::path::Path::new(
+                &bootstrap_config
+                    .storage_paths
+                    .connection_points,
+            ),
+            &their_mediator_endpoint,
+            &did_method,
+            #[cfg(feature = "didwebvh")]
+            log_storage.clone(),
+            #[cfg(feature = "didwebvh")]
+            identity_store.clone(),
+        )
+        .await
+        .map_err(|e| {
+            error!("❌ Failed to generate temporary DID: {}", e);
+            (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to generate temporary DID: {}", e))
+        })?;
+
+    info!("✓ Temporary DID created: {}", temporary_did);
+    info!("  Number of secrets: {}", temp_secrets.len());
+
+    // Build the DIDComm client for the acceptor's temporary DID (creates the ATM
+    // and profile; registration/authentication happens in Step 11). Its resolver
+    // cache holds the inviter's DID document for encryption (Step 9.5).
+    info!("  Building DIDComm client for temporary DID...");
+    let mut client = DIDCommClient::new(
+        temporary_did.clone(),
+        temp_secrets,
+        Some(their_mediator_did.clone()),
+        Some(format!("oob-acceptor-{}", temp_cp_id)),
+    )
+    .await
+    .map_err(|e| {
+        error!("❌ Failed to build DIDComm client: {}", e);
+        (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to build DIDComm client: {}", e))
+    })?;
+    info!("✓ DIDComm client built for temporary DID (can now sign/encrypt messages)");
+    let shutdown = client.shutdown_guard();
+    info!("");
+
+    // Step 7: Create secure DID #2 (permanent connection)
+    info!("🔑 Step 7: Creating secure DID for permanent connection...");
+    info!("  DID #2: Secure (permanent) - used for actual connection after handshake");
+
+    let secure_cp_id = uuid::Uuid::new_v4().to_string();
+    info!("  Secure CP ID: {}", secure_cp_id);
+    info!("  Generating identity...");
+
+    let (secure_did, _secure_secrets, _secure_doc) =
+        crate::gateways::connection_points::handlers::generate_connection_point_identity(
+            &secure_cp_id,
+            &network_config.did.domain,
+            std::path::Path::new(
+                &bootstrap_config
+                    .storage_paths
+                    .connection_points,
+            ),
+            &their_mediator_endpoint,
+            &did_method,
+            #[cfg(feature = "didwebvh")]
+            log_storage.clone(),
+            #[cfg(feature = "didwebvh")]
+            identity_store.clone(),
+        )
+        .await
+        .map_err(|e| {
+            error!("❌ Failed to generate secure DID: {}", e);
+            (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to generate secure DID: {}", e))
+        })?;
+
+    info!("✓ Secure DID created: {}", secure_did);
+    info!("");
+
+    let now = chrono::Utc::now();
+    let invitation_expires_at = invitation_expiry(invitation_message.expires_time, now);
+
+    if req.await_mediator_access {
+        shutdown.shutdown().await;
+        let mediator_access = pause_acceptance(
+            store.as_ref(),
+            cp_store.as_ref(),
+            mediator_store.as_ref(),
+            PausedAcceptance {
+                request: &req,
+                gateway_id: &pending_gateway_id,
+                temporary_cp_id: &temp_cp_id,
+                secure_cp_id: &secure_cp_id,
+                temporary_did: &temporary_did,
+                secure_did: &secure_did,
+                inviter_temporary_did: &inviter_temporary_did,
+                invitation_id: &invitation_message.id,
+                their_mediator_did: &their_mediator_did,
+                did_method: &did_method,
+                expires_at: invitation_expires_at,
+            },
+        )
+        .await?;
+        let gateway = store
+            .get(&pending_gateway_id)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to get gateway: {}", e)))?
+            .ok_or_else(|| (StatusCode::INTERNAL_SERVER_ERROR, "Paused gateway was not stored".to_string()))?;
+        return Ok(Json(ConnectViaOOBResponse {
+            gateway,
+            mediator_access: Some(mediator_access),
+        }));
+    }
+
+    // Step 8: Store pending connection state (so we can complete handshake when connection-accepted arrives)
+    info!("💾 Step 8: Storing pending connection state...");
+    // Note: We store the inviter's mediator DID (not ours, since we don't have one on ACCEPTOR side)
+    let pending_connection = crate::gateways::PendingOOBConnection {
+        id: invitation_message.id.clone(),
+        invitation_id: invitation_message.id.clone(),
+        our_temporary_did: temporary_did.clone(),
+        our_secure_did: secure_did.clone(),
+        their_temporary_did: inviter_temporary_did.clone(),
+        their_secure_did: None, // Will be set when we receive connection-accepted
+        mediator_did: their_mediator_did.clone(), // Store inviter's mediator
+        connection_point_id: String::new(), // No connection point needed for OOB
+        role: crate::gateways::ConnectionRole::Acceptor,
+        state: crate::gateways::ConnectionState::WaitingForResponse,
+        created_at: chrono::Utc::now(),
+        expires_at: invitation_expires_at,
+        secure_cp_id: Some(secure_cp_id.clone()),
+        temporary_cp_id: Some(temp_cp_id.clone()),
+    };
+
+    info!("  Pending connection details:");
+    info!("    ID: {}", pending_connection.id);
+    info!("    Our temporary DID: {}", pending_connection.our_temporary_did);
+    info!("    Our secure DID: {}", pending_connection.our_secure_did);
+    info!("    Their temporary DID: {}", pending_connection.their_temporary_did);
+    info!("    Mediator DID: {}", pending_connection.mediator_did);
+    info!("    Role: {:?}", pending_connection.role);
+    info!("    State: {:?}", pending_connection.state);
+
+    pending_store
+        .store(pending_connection)
+        .await;
+    info!("✓ Pending connection state stored");
+    info!("");
+
+    let listener_mgr = listener_manager
+        .as_ref()
+        .ok_or_else(|| (StatusCode::INTERNAL_SERVER_ERROR, "Listener manager not available".to_string()))?
+        .clone();
+    // send_connection_setup shuts the client down itself.
+    shutdown.disarm();
+    send_connection_setup(
+        &mut client,
+        ConnectionSetup {
+            temporary_did: temporary_did.clone(),
+            secure_did: secure_did.clone(),
+            inviter_temporary_did: inviter_temporary_did.clone(),
+            invitation_id: invitation_message.id.clone(),
+            secret: req.secret.clone(),
+            their_mediator_did: their_mediator_did.clone(),
+        },
+        &listener_mgr,
+    )
+    .await?;
+
     info!("✓ Connection-setup sent successfully via WebSocket to inviter's mediator");
     info!("");
     info!("⏳ Step 12: Creating pending gateway and temporary connection point listener...");
@@ -1086,20 +1220,10 @@ pub async fn connect_via_oob<
 
     info!("  ✓ Pending gateway created with ID: {}", pending_gateway.id);
 
-    // Check if listener manager is available
-    let listener_mgr = listener_manager.ok_or_else(|| {
-        error!("❌ Listener manager not available");
-        (StatusCode::SERVICE_UNAVAILABLE, "Listener manager not available - cannot start listener".to_string())
-    })?;
-
-    // Calculate expiry time from config
-    let expiry_hours = bootstrap_config
-        .oob_connection
-        .pending_expiry_hours;
-    let expires_at = chrono::Utc::now() + chrono::Duration::hours(expiry_hours as i64);
+    let expires_at = invitation_expires_at;
 
     info!("  Creating temporary connection point for receiving connection-accepted...");
-    info!("  Expiry: {} hours from now ({})", expiry_hours, expires_at.format("%Y-%m-%d %H:%M:%S UTC"));
+    info!("  Expiry: when the invitation expires ({})", expires_at.format("%Y-%m-%d %H:%M:%S UTC"));
 
     // Create temporary connection point with expiry metadata
     // temp_cp_id (UUID) was set in Step 6 and matches the directory where keys were saved
@@ -1149,7 +1273,7 @@ pub async fn connect_via_oob<
         })?;
 
     info!("  ✓ WebSocket listener started for temporary DID");
-    info!("  Listener will automatically stop when connection-accepted is received or after {} hours", expiry_hours);
+    info!("  Listener will automatically stop when connection-accepted is received or the invitation expires");
     info!("");
 
     // Step 13: Return with pending gateway
@@ -1157,7 +1281,388 @@ pub async fn connect_via_oob<
     info!("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
     info!("");
 
-    Ok(Json(ConnectViaOOBResponse { gateway: pending_gateway }))
+    Ok(Json(ConnectViaOOBResponse {
+        gateway: pending_gateway,
+        mediator_access: None,
+    }))
+}
+
+/// What a pause of an acceptance stores: the gateway, its temporary connection point and the
+/// reserved permanent DID, all the DIDs minted and nothing sent.
+struct PausedAcceptance<'a> {
+    request: &'a ConnectViaOOBRequest,
+    gateway_id: &'a str,
+    temporary_cp_id: &'a str,
+    secure_cp_id: &'a str,
+    temporary_did: &'a str,
+    secure_did: &'a str,
+    inviter_temporary_did: &'a str,
+    invitation_id: &'a str,
+    their_mediator_did: &'a str,
+    did_method: &'a crate::gateways::connection_points::types::ConnectionPointDidMethod,
+    expires_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Stores the paused acceptance, before any call to the inviter's mediator: a gateway with
+/// status `awaiting-mediator-access` and a temporary connection point that holds the secret,
+/// the invitation and the reserved permanent DID until Continue sends the connection-setup.
+async fn pause_acceptance<S: GatewayStore, P: ConnectionPointStore, M: crate::mediators::MediatorStore>(
+    store: &S,
+    cp_store: &P,
+    mediator_store: &M,
+    paused: PausedAcceptance<'_>,
+) -> Result<MediatorAccess, (StatusCode, String)> {
+    use crate::gateways::connection_points::types::{ConnectionPointType, GatewayConnectionPoint, ReservedPermanent};
+
+    let mut temporary_point = GatewayConnectionPoint::new(
+        paused.gateway_id.to_string(),
+        paused
+            .their_mediator_did
+            .to_string(),
+        paused
+            .temporary_did
+            .to_string(),
+        format!("Temporary listener for pending gateway {}", &paused.gateway_id[..8]),
+        format!(
+            "Awaiting connection-accepted from {}",
+            &paused.inviter_temporary_did[paused
+                .inviter_temporary_did
+                .len()
+                .saturating_sub(12)..]
+        ),
+        String::new(),
+        paused.request.oob_url.clone(),
+        serde_json::json!({
+            "expires_at": paused.expires_at,
+            "pending_gateway_id": paused.gateway_id,
+            "inviter_temporary_did": paused.inviter_temporary_did,
+            "invitation_id": paused.invitation_id,
+        }),
+        Some(paused.expires_at),
+        ConnectionPointType::System,
+        paused.request.secret.clone(),
+    );
+    temporary_point.id = paused
+        .temporary_cp_id
+        .to_string();
+    temporary_point.did_method = paused.did_method.clone();
+    temporary_point.awaiting_mediator_access = true;
+    temporary_point.reserved_permanent = Some(ReservedPermanent {
+        cp_id: paused
+            .secure_cp_id
+            .to_string(),
+        did: paused.secure_did.to_string(),
+        mediator_id: paused
+            .their_mediator_did
+            .to_string(),
+        mediator_did: paused
+            .their_mediator_did
+            .to_string(),
+        consumed: false,
+    });
+
+    let mut gateway = Gateway::new(
+        paused.request.name.clone(),
+        paused
+            .request
+            .description
+            .clone(),
+        paused
+            .inviter_temporary_did
+            .to_string(),
+        GatewayType::Remote,
+    );
+    gateway.id = paused.gateway_id.to_string();
+    gateway.tenant_id = paused
+        .request
+        .tenant_id
+        .clone();
+    gateway.status = GatewayStatus::AwaitingMediatorAccess;
+
+    cp_store
+        .create(&temporary_point)
+        .await
+        .map_err(|e| {
+            error!("Failed to store the paused handshake: {}", e);
+            (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to create temporary connection point: {}", e))
+        })?;
+    if let Err(e) = store.create(&gateway).await {
+        error!("Failed to store the paused gateway: {}", e);
+        if let Err(cleanup) = cp_store
+            .delete(&temporary_point.id)
+            .await
+        {
+            warn!("Failed to remove the paused handshake of a gateway that was not stored: {}", cleanup);
+        }
+        return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to create pending gateway: {}", e)));
+    }
+    info!("Gateway {} saved, waiting for mediator access", gateway.id);
+
+    let name = crate::gateways::mediator_access::mediator_name(mediator_store, paused.their_mediator_did).await;
+    Ok(paused_acceptance_access(&temporary_point, &name))
+}
+
+/// The DIDs a paused acceptance waits for: its handshake DID and its permanent DID.
+fn paused_acceptance_access(
+    temporary_point: &crate::gateways::connection_points::types::GatewayConnectionPoint,
+    mediator_name: &str,
+) -> MediatorAccess {
+    let reserved = temporary_point
+        .reserved_permanent
+        .as_ref();
+    let mut dids = vec![(
+        DidRole::Temporary,
+        temporary_point
+            .connection_point_did
+            .clone(),
+    )];
+    if let Some(reserved) = reserved {
+        dids.push((DidRole::Permanent, reserved.did.clone()));
+    }
+    MediatorAccess::on_mediator(&temporary_point.mediator_id, mediator_name, dids, temporary_point.expires_at)
+}
+
+/// The temporary connection point of a paused acceptance, or why there is none.
+async fn paused_acceptance_point<P: ConnectionPointStore>(
+    cp_store: &P,
+    gateway_id: &str,
+) -> Result<crate::gateways::connection_points::types::GatewayConnectionPoint, (StatusCode, String)> {
+    cp_store
+        .list_by_gateway(gateway_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to list connection points: {}", e)))?
+        .into_iter()
+        .find(|point| point.is_temporary_point_of(gateway_id))
+        .ok_or_else(|| (StatusCode::CONFLICT, "The paused handshake of this gateway was not found".to_string()))
+}
+
+/// What the paused gateway `gateway_id` waits for.
+async fn paused_gateway_access<P: ConnectionPointStore, M: crate::mediators::MediatorStore>(
+    cp_store: &P,
+    mediator_store: &M,
+    gateway_id: &str,
+) -> Result<MediatorAccess, (StatusCode, String)> {
+    let point = paused_acceptance_point(cp_store, gateway_id).await?;
+    let name = crate::gateways::mediator_access::mediator_name(mediator_store, &point.mediator_id).await;
+    Ok(paused_acceptance_access(&point, &name))
+}
+
+/// What a paused gateway waits for, for the dashboard to show again.
+pub async fn get_gateway_mediator_access<
+    S: GatewayStore,
+    P: ConnectionPointStore,
+    M: crate::mediators::MediatorStore,
+>(
+    Extension(store): Extension<Arc<S>>,
+    Extension(cp_store): Extension<Arc<P>>,
+    Extension(mediator_store): Extension<Arc<M>>,
+    Path(id): Path<String>,
+    context: Option<Extension<PatTenantContext>>,
+    scope: Option<Extension<PatResourceScope>>,
+) -> Result<Json<MediatorAccess>, (StatusCode, String)> {
+    let gateway = store
+        .get(&id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to get gateway: {}", e)))?
+        .ok_or_else(|| (StatusCode::NOT_FOUND, "Gateway not found".to_string()))?;
+    if !gateway_allowed(&gateway, &context, &scope) {
+        return Err((StatusCode::NOT_FOUND, "Gateway not found".to_string()));
+    }
+    let not_waiting = || (StatusCode::NOT_FOUND, "Gateway is not waiting for mediator access".to_string());
+    if gateway.status != GatewayStatus::AwaitingMediatorAccess {
+        return Err(not_waiting());
+    }
+    paused_gateway_access(cp_store.as_ref(), mediator_store.as_ref(), &id)
+        .await
+        .map(Json)
+        .map_err(|_| not_waiting())
+}
+
+/// Response for continuing a paused gateway
+#[derive(Debug, Serialize)]
+pub struct ContinueGatewayResponse {
+    pub gateway: Gateway,
+}
+
+/// Continues a gateway paused for mediator access: once the inviter's mediator admits the
+/// handshake DID and the permanent DID, sends the connection-setup and starts waiting for
+/// the inviter's answer.
+///
+/// A Continue that sent the connection-setup but did not finish is finished on the next call
+/// without sending it again.
+pub async fn continue_gateway<S: GatewayStore + 'static, P: ConnectionPointStore + 'static>(
+    Extension(store): Extension<Arc<S>>,
+    Extension(cp_store): Extension<Arc<P>>,
+    Extension(pending_store): Extension<Arc<crate::gateways::PendingConnectionStore>>,
+    Extension(bootstrap_config): Extension<Arc<crate::config::BootstrapConfig>>,
+    Extension(network_config): Extension<Arc<crate::config::NetworkConfig>>,
+    Extension(listener_manager): Extension<Option<Arc<ConnectionPointListenerManager>>>,
+    Path(id): Path<String>,
+    context: Option<Extension<PatTenantContext>>,
+    scope: Option<Extension<PatResourceScope>>,
+) -> Result<Json<ContinueGatewayResponse>, ContinueError> {
+    use crate::gateways::mediator_access::{AwaitedDid, lock, require_admitted};
+
+    let load = || async {
+        let gateway = store
+            .get(&id)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to get gateway: {}", e)))?
+            .ok_or_else(|| (StatusCode::NOT_FOUND, "Gateway not found".to_string()))?;
+        if !gateway_allowed(&gateway, &context, &scope) {
+            return Err((StatusCode::FORBIDDEN, "Gateway is outside this token's permitted scope".to_string()));
+        }
+        Ok(gateway)
+    };
+    load().await?;
+    let _continuing = lock(&id).await;
+    let mut gateway = load().await?;
+    if gateway.status != GatewayStatus::AwaitingMediatorAccess {
+        return Ok(Json(ContinueGatewayResponse { gateway }));
+    }
+    let listener_manager = listener_manager.ok_or_else(|| {
+        (StatusCode::SERVICE_UNAVAILABLE, "Listener manager not available - cannot start listener".to_string())
+    })?;
+
+    let mut point = paused_acceptance_point(cp_store.as_ref(), &id).await?;
+    let reserved = point
+        .reserved_permanent
+        .clone()
+        .ok_or_else(|| {
+            (StatusCode::CONFLICT, "The paused handshake of this gateway has no permanent DID".to_string())
+        })?;
+    let now = chrono::Utc::now();
+    if point
+        .expires_at
+        .is_none_or(|expires_at| expires_at <= now)
+    {
+        return Err((
+            StatusCode::GONE,
+            "The invitation has expired; ask the inviting gateway for a new one".to_string(),
+        )
+            .into());
+    }
+    let invitation_id = point
+        .oob_message
+        .get("invitation_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| (StatusCode::CONFLICT, "The paused handshake of this gateway was not found".to_string()))?;
+    let inviter_temporary_did = point
+        .oob_message
+        .get("inviter_temporary_did")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| (StatusCode::CONFLICT, "The paused handshake of this gateway was not found".to_string()))?;
+    let their_mediator_did = point.mediator_id.clone();
+
+    if point.awaiting_mediator_access {
+        let storage_path = std::path::PathBuf::from(
+            &bootstrap_config
+                .storage_paths
+                .connection_points,
+        );
+        let load_keys = |key_id: String| {
+            let storage_path = storage_path.clone();
+            async move {
+                crate::gateways::connection_points::handlers::load_connection_point_secrets(&key_id, &storage_path)
+                    .await
+                    .map_err(|e| {
+                        error!("Failed to load the keys of {} for continue: {}", key_id, e);
+                        ContinueError::Failed(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "Failed to load the connection point keys".to_string(),
+                        )
+                    })
+            }
+        };
+        let temporary_secrets = load_keys(point.id.clone()).await?;
+        let permanent_secrets = load_keys(reserved.cp_id.clone()).await?;
+        let access = paused_acceptance_access(&point, &their_mediator_did);
+        for (awaited, secrets) in access
+            .dids
+            .iter()
+            .zip([temporary_secrets.clone(), permanent_secrets])
+        {
+            let awaited: &AwaitedDid = awaited;
+            require_admitted(awaited, secrets, None, &network_config.did.domain).await?;
+        }
+        info!("✓ The inviter's mediator admits both DIDs of gateway {}", id);
+
+        let temporary_did = point
+            .connection_point_did
+            .clone();
+        let mut client = DIDCommClient::new(
+            temporary_did.clone(),
+            temporary_secrets,
+            Some(their_mediator_did.clone()),
+            Some(format!("oob-acceptor-{}", point.id)),
+        )
+        .await
+        .map_err(|e| {
+            error!("Failed to build DIDComm client: {}", e);
+            (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to build DIDComm client: {}", e))
+        })?;
+
+        pending_store
+            .store(crate::gateways::PendingOOBConnection {
+                id: invitation_id.clone(),
+                invitation_id: invitation_id.clone(),
+                our_temporary_did: temporary_did.clone(),
+                our_secure_did: reserved.did.clone(),
+                their_temporary_did: inviter_temporary_did.clone(),
+                their_secure_did: None,
+                mediator_did: their_mediator_did.clone(),
+                connection_point_id: String::new(),
+                role: crate::gateways::ConnectionRole::Acceptor,
+                state: crate::gateways::ConnectionState::WaitingForResponse,
+                created_at: now,
+                expires_at: point
+                    .expires_at
+                    .unwrap_or(now),
+                secure_cp_id: Some(reserved.cp_id.clone()),
+                temporary_cp_id: Some(point.id.clone()),
+            })
+            .await;
+
+        send_connection_setup(
+            &mut client,
+            ConnectionSetup {
+                temporary_did,
+                secure_did: reserved.did.clone(),
+                inviter_temporary_did,
+                invitation_id,
+                secret: point.secret.clone(),
+                their_mediator_did: their_mediator_did.clone(),
+            },
+            &listener_manager,
+        )
+        .await?;
+
+        point.awaiting_mediator_access = false;
+        cp_store
+            .update(&point)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to update connection point: {}", e)))?;
+    }
+
+    // Start the listener before saving Pending: if it can't start, the gateway stays
+    // paused and the next Continue tries again.
+    listener_manager
+        .request_start_listener(point, their_mediator_did)
+        .map_err(|e| {
+            error!("Failed to start temporary listener: {}", e);
+            (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to start temporary listener: {}", e))
+        })?;
+
+    gateway.status = GatewayStatus::Pending;
+    gateway.updated_at = chrono::Utc::now();
+    store
+        .update(&gateway)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to update gateway: {}", e)))?;
+
+    Ok(Json(ContinueGatewayResponse { gateway }))
 }
 
 /// Response body for gateway ping
@@ -2755,5 +3260,439 @@ mod tests {
         );
         assert_eq!(dns.lookups(), 3, "both URL checks and the connect-time check must resolve the host");
         assert_eq!(upstream.requests(), 0);
+    }
+    mod pause {
+        use super::super::*;
+        use crate::gateways::connection_points::handlers::generate_connection_point_identity_peer;
+        use crate::gateways::connection_points::test_mediator;
+        use crate::gateways::connection_points::types::ConnectionPointDidMethod;
+        use crate::gateways::{FileSystemConnectionPointStore, FileSystemGatewayStore};
+        use crate::mediators::FileSystemMediatorStore;
+        use axum::routing::{get, post};
+        use axum::{Router, body::Body, http::Request};
+        use tower::ServiceExt;
+
+        const INVITER_MEDIATOR: &str = "did:web:inviter-mediator.mediator-access.example";
+
+        struct Fixture {
+            router: Router,
+            gateways: Arc<FileSystemGatewayStore>,
+            points: Arc<FileSystemConnectionPointStore>,
+            pending: Arc<crate::gateways::PendingConnectionStore>,
+            gateway_id: String,
+            temporary_did: String,
+            secure_did: String,
+            _dir: tempfile::TempDir,
+            _issuer_dir: tempfile::TempDir,
+        }
+
+        async fn fixture() -> Fixture {
+            let dir = tempfile::tempdir().unwrap();
+            let keys = dir.path().join("keys");
+            let gateways = Arc::new(
+                FileSystemGatewayStore::new(dir.path().join("gateways"), Some("did:web:self.example".to_string()))
+                    .await
+                    .unwrap(),
+            );
+            let points = Arc::new(
+                FileSystemConnectionPointStore::new(dir.path().join("points"))
+                    .await
+                    .unwrap(),
+            );
+            let mediators = Arc::new(
+                FileSystemMediatorStore::new(dir.path().join("mediators"))
+                    .await
+                    .unwrap(),
+            );
+            let pending = Arc::new(
+                crate::gateways::PendingConnectionStore::new(dir.path().join("pending"))
+                    .await
+                    .unwrap(),
+            );
+            let (vc_issuer, issuer_dir) = crate::identity::test_helpers::test_vc_issuer().await;
+            let manager = Arc::new(
+                ConnectionPointListenerManager::new(
+                    Arc::new(vc_issuer),
+                    Arc::new(
+                        crate::gateways::MessageStore::new(dir.path().join("messages"))
+                            .await
+                            .unwrap(),
+                    ),
+                    points.clone(),
+                    crate::gateways::did_cache::DIDCacheConfig {
+                        storage_path: dir
+                            .path()
+                            .join("did_cache")
+                            .to_string_lossy()
+                            .into_owned(),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap(),
+            );
+            let bootstrap: crate::config::BootstrapConfig = serde_json::from_value(serde_json::json!({
+                "tls": { "cert_path": "cert.pem", "key_path": "key.pem" },
+                "storage_paths": { "connection_points": keys.to_string_lossy() },
+            }))
+            .unwrap();
+            let network: crate::config::NetworkConfig = serde_json::from_value(serde_json::json!({
+                "did": { "domain": "localhost:8183" },
+                "webauthn": { "rp_id": "localhost", "external_origin": "https://localhost" },
+                "integration": { "types": [], "categories": [] },
+                "listeners": [],
+                "routes": {},
+            }))
+            .unwrap();
+
+            let gateway_id = uuid::Uuid::new_v4().to_string();
+            let temporary_cp_id = uuid::Uuid::new_v4().to_string();
+            let secure_cp_id = uuid::Uuid::new_v4().to_string();
+            let (temporary_did, _, _) =
+                generate_connection_point_identity_peer(&temporary_cp_id, &keys, "https://mediator.example")
+                    .await
+                    .unwrap();
+            let (secure_did, _, _) =
+                generate_connection_point_identity_peer(&secure_cp_id, &keys, "https://mediator.example")
+                    .await
+                    .unwrap();
+            test_mediator::install(INVITER_MEDIATOR, Err("unused".to_string()));
+            let request = ConnectViaOOBRequest {
+                tenant_id: None,
+                oob_url: "https://inviter.example/oob?_oobid=abc".to_string(),
+                secret: "a-secret-of-at-least-thirty-two-bytes".to_string(),
+                name: "Peer".to_string(),
+                description: String::new(),
+                did_method: None,
+                await_mediator_access: true,
+            };
+            pause_acceptance(
+                gateways.as_ref(),
+                points.as_ref(),
+                mediators.as_ref(),
+                PausedAcceptance {
+                    request: &request,
+                    gateway_id: &gateway_id,
+                    temporary_cp_id: &temporary_cp_id,
+                    secure_cp_id: &secure_cp_id,
+                    temporary_did: &temporary_did,
+                    secure_did: &secure_did,
+                    inviter_temporary_did: "did:peer:2.test-inviter",
+                    invitation_id: "invitation-1",
+                    their_mediator_did: INVITER_MEDIATOR,
+                    did_method: &ConnectionPointDidMethod::default(),
+                    expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
+                },
+            )
+            .await
+            .unwrap();
+
+            let router = Router::new()
+                .route("/v1/gateways/{id}", axum::routing::put(update_gateway::<FileSystemGatewayStore>))
+                .route(
+                    "/v1/gateways/{id}/continue",
+                    post(continue_gateway::<FileSystemGatewayStore, FileSystemConnectionPointStore>),
+                )
+                .route(
+                    "/v1/gateways/{id}/mediator-access",
+                    get(get_gateway_mediator_access::<
+                        FileSystemGatewayStore,
+                        FileSystemConnectionPointStore,
+                        FileSystemMediatorStore,
+                    >),
+                )
+                .layer(Extension(gateways.clone()))
+                .layer(Extension(points.clone()))
+                .layer(Extension(mediators))
+                .layer(Extension(pending.clone()))
+                .layer(Extension(Arc::new(bootstrap)))
+                .layer(Extension(Arc::new(network)))
+                .layer(Extension(Some(manager)))
+                .layer(Extension(None::<Arc<crate::integrations::FileSystemNotificationStore>>));
+            Fixture {
+                router,
+                gateways,
+                points,
+                pending,
+                gateway_id,
+                temporary_did,
+                secure_did,
+                _dir: dir,
+                _issuer_dir: issuer_dir,
+            }
+        }
+
+        async fn call(
+            router: &Router,
+            method: &str,
+            uri: &str,
+            body: Option<serde_json::Value>,
+        ) -> (StatusCode, serde_json::Value) {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            body.map(|body| body.to_string())
+                                .unwrap_or_default(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            (status, serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null))
+        }
+
+        #[tokio::test]
+        async fn a_paused_gateway_stores_the_flag_and_reservation_but_no_handshake() {
+            let f = fixture().await;
+
+            let gateway = f
+                .gateways
+                .get(&f.gateway_id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(gateway.status, GatewayStatus::AwaitingMediatorAccess);
+            let point = paused_acceptance_point(f.points.as_ref(), &f.gateway_id)
+                .await
+                .unwrap();
+            assert!(point.awaiting_mediator_access);
+            assert_eq!(
+                point
+                    .reserved_permanent
+                    .as_ref()
+                    .map(|reserved| reserved.did.as_str()),
+                Some(f.secure_did.as_str())
+            );
+            assert!(
+                f.pending
+                    .list_all()
+                    .await
+                    .is_empty(),
+                "nothing is sent, so there is no handshake yet"
+            );
+            assert_eq!(
+                effective_remote_gateway_status(gateway.status, false, &[point]),
+                GatewayStatus::AwaitingMediatorAccess,
+                "a paused gateway is listed as awaiting mediator access"
+            );
+        }
+
+        #[tokio::test]
+        async fn the_paused_gateway_names_its_temporary_then_permanent_did_and_a_repost_returns_the_same() {
+            let f = fixture().await;
+
+            let (status, access) =
+                call(&f.router, "GET", &format!("/v1/gateways/{}/mediator-access", f.gateway_id), None).await;
+
+            assert_eq!(status, StatusCode::OK, "{access}");
+            let roles: Vec<(&str, &str)> = access["dids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|did| (did["role"].as_str().unwrap(), did["did"].as_str().unwrap()))
+                .collect();
+            assert_eq!(roles, [("temporary", f.temporary_did.as_str()), ("permanent", f.secure_did.as_str())]);
+            assert_eq!(access["mediator_did"], INVITER_MEDIATOR);
+            assert!(
+                access["mediator_name"]
+                    .as_str()
+                    .is_some_and(|name| !name.is_empty())
+            );
+            let again = paused_gateway_access(
+                f.points.as_ref(),
+                &FileSystemMediatorStore::new(
+                    f._dir
+                        .path()
+                        .join("mediators"),
+                )
+                .await
+                .unwrap(),
+                &f.gateway_id,
+            )
+            .await
+            .unwrap();
+            assert_eq!(serde_json::to_value(again).unwrap(), access);
+        }
+
+        #[tokio::test]
+        async fn a_gateway_that_is_not_paused_has_no_mediator_access_to_show() {
+            let f = fixture().await;
+            let mut gateway = f
+                .gateways
+                .get(&f.gateway_id)
+                .await
+                .unwrap()
+                .unwrap();
+            gateway.status = GatewayStatus::Pending;
+            f.gateways
+                .update(&gateway)
+                .await
+                .unwrap();
+
+            let (status, _) =
+                call(&f.router, "GET", &format!("/v1/gateways/{}/mediator-access", f.gateway_id), None).await;
+            let (missing, _) = call(&f.router, "GET", "/v1/gateways/unknown/mediator-access", None).await;
+
+            assert_eq!((status, missing), (StatusCode::NOT_FOUND, StatusCode::NOT_FOUND));
+        }
+
+        #[tokio::test]
+        async fn continue_answers_502_when_the_mediator_cannot_resolve_a_did_and_keeps_the_pause() {
+            let f = fixture().await;
+            test_mediator::admit(&f.temporary_did);
+            test_mediator::unresolvable(&f.secure_did);
+
+            let response = f
+                .router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!("/v1/gateways/{}/continue", f.gateway_id))
+                        .header("content-type", "application/json")
+                        .body(Body::from("{}"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let message = String::from_utf8_lossy(&bytes);
+
+            assert_eq!(status, StatusCode::BAD_GATEWAY, "{message}");
+            assert!(message.starts_with(&format!("The mediator can't resolve {}", f.secure_did)), "{message}");
+            assert!(
+                message.ends_with("Check that the DID's host is reachable from the mediator."),
+                "a did:peer gets no did:peer advice: {message}"
+            );
+            assert_eq!(
+                f.gateways
+                    .get(&f.gateway_id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                GatewayStatus::AwaitingMediatorAccess
+            );
+            assert!(
+                f.pending
+                    .list_all()
+                    .await
+                    .is_empty()
+            );
+            test_mediator::admit(&f.secure_did);
+        }
+
+        #[tokio::test]
+        async fn continue_names_the_refused_did_and_keeps_the_pause() {
+            let f = fixture().await;
+            test_mediator::refuse(&f.secure_did);
+            test_mediator::admit(&f.temporary_did);
+
+            let (status, body) =
+                call(&f.router, "POST", &format!("/v1/gateways/{}/continue", f.gateway_id), None).await;
+
+            assert_eq!(status, StatusCode::CONFLICT, "{body}");
+            assert_eq!(body["code"], "mediator_access_refused");
+            assert_eq!(body["role"], "permanent");
+            assert_eq!(body["did"], f.secure_did.as_str());
+            assert_eq!(
+                f.gateways
+                    .get(&f.gateway_id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                GatewayStatus::AwaitingMediatorAccess
+            );
+            assert!(
+                f.pending
+                    .list_all()
+                    .await
+                    .is_empty()
+            );
+            test_mediator::admit(&f.secure_did);
+        }
+
+        #[tokio::test]
+        async fn continue_after_the_invitation_expired_answers_410() {
+            let f = fixture().await;
+            let mut point = paused_acceptance_point(f.points.as_ref(), &f.gateway_id)
+                .await
+                .unwrap();
+            point.expires_at = Some(chrono::Utc::now() - chrono::Duration::seconds(1));
+            f.points
+                .update(&point)
+                .await
+                .unwrap();
+
+            let (status, body) =
+                call(&f.router, "POST", &format!("/v1/gateways/{}/continue", f.gateway_id), None).await;
+
+            assert_eq!(status, StatusCode::GONE, "{body}");
+        }
+
+        #[tokio::test]
+        async fn continue_on_a_gateway_past_the_pause_returns_it_as_stored() {
+            let f = fixture().await;
+            let mut gateway = f
+                .gateways
+                .get(&f.gateway_id)
+                .await
+                .unwrap()
+                .unwrap();
+            gateway.status = GatewayStatus::Pending;
+            f.gateways
+                .update(&gateway)
+                .await
+                .unwrap();
+
+            let (status, body) =
+                call(&f.router, "POST", &format!("/v1/gateways/{}/continue", f.gateway_id), None).await;
+
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["gateway"]["status"], "pending");
+        }
+
+        #[tokio::test]
+        async fn edit_cannot_set_or_clear_awaiting_mediator_access() {
+            let f = fixture().await;
+            let uri = format!("/v1/gateways/{}", f.gateway_id);
+
+            let (cleared, _) = call(&f.router, "PUT", &uri, Some(serde_json::json!({ "status": "active" }))).await;
+            let (kept, body) = call(&f.router, "PUT", &uri, Some(serde_json::json!({ "name": "Renamed" }))).await;
+
+            assert_eq!(cleared, StatusCode::BAD_REQUEST);
+            assert_eq!(kept, StatusCode::OK, "{body}");
+            assert_eq!(body["status"], "awaiting-mediator-access");
+
+            let self_gateway = f
+                .gateways
+                .list_all()
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|gateway| gateway.gateway_type == GatewayType::SelfGateway)
+                .unwrap();
+            let (set, _) = call(
+                &f.router,
+                "PUT",
+                &format!("/v1/gateways/{}", self_gateway.id),
+                Some(serde_json::json!({ "status": "awaiting-mediator-access" })),
+            )
+            .await;
+            assert_eq!(set, StatusCode::BAD_REQUEST);
+        }
     }
 }

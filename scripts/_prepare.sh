@@ -318,6 +318,9 @@ then
       # resolves correctly when served through the proxy tunnel (HTTPS port).
       sedi "s|\"https://localhost:${https_port}\"|\"${gateway_url}\", \"https://localhost:${https_port}\"|g" "${target_dir}/config/agent-stream.json"
     else
+      # did.domain names the HTTP listener: a did:webvh on a localhost name is fetched
+      # over plain HTTP, so this is where a local mediator can resolve the DIDs.
+      sedi "s|\"domain\": \"YOUR_DOMAIN\"|\"domain\": \"localhost:${http_port}\"|g" "${target_dir}/config/agent-stream.json"
       # webauthn.rp_id must be a real domain (or "localhost") — leaving it as
       # the template placeholder fails effective_domain validation at startup.
       sedi "s|\"rp_id\": \"YOUR_DOMAIN\"|\"rp_id\": \"localhost\"|g" "${target_dir}/config/agent-stream.json"

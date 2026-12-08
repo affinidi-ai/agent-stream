@@ -191,6 +191,14 @@ The resource kinds are `secrets`, `certificates`, `api-keys`, `pipes`, `surfaces
 `pipe-templates`, `credential-providers`, `jwt-verification-strategies`,
 `oauth-identifiers`, `prompts`, `members`, and `teams`.
 
+A token scoped to resources reaches `POST /v1/gateways/{id}/continue` and
+`GET /v1/gateways/{id}/mediator-access` for the gateways it is scoped to, and
+`POST /v1/connection-points/{id}/continue` and `GET /v1/connection-points/{id}/mediator-access`
+for the connection points it is scoped to, the same as `approve` and `reconnect`.
+
+`GET /v1/connection-points/did-methods` names no resource, so a resource-scoped token reaches it
+when its role holds `gateways.view`.
+
 API key ids start with `askey_`, and keys created before the rename keep their `atgk_` id.
 An `api-keys` pattern written for the `atgk_` prefix also matches a newer key: a generated
 key id `askey_<uuid>` (32 lowercase hex characters) is checked as `atgk_<uuid>` as well, while

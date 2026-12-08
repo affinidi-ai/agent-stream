@@ -1,12 +1,20 @@
 import React from 'react';
 import { formatDateTime } from '../../utils/stringUtils';
 
+export type GatewayFormStatus =
+  | 'active'
+  | 'disabled'
+  | 'pending'
+  | 'awaiting-approval'
+  | 'awaiting-mediator-access'
+  | 'failed';
+
 interface GatewayForm {
   name: string;
   description: string;
   did: string;
   gateway_type: 'self' | 'remote';
-  status: 'active' | 'disabled';
+  status: GatewayFormStatus;
   exposed_channels?: string[];
 }
 
@@ -37,6 +45,8 @@ const OverviewTab: React.FC<OverviewTabProps> = ({
   handleDelete,
   onNavigate,
 }) => {
+  const waitingForMediator = form.status === 'awaiting-mediator-access';
+  const statusLocked = isSelfGateway || waitingForMediator || form.status === 'pending';
   return (
     <>
       {isSelfGateway && (
@@ -153,7 +163,7 @@ const OverviewTab: React.FC<OverviewTabProps> = ({
             <div className="mb-4">
               <div className="form-check">
                 <input
-                  disabled={isSelfGateway}
+                  disabled={statusLocked}
                   type="checkbox"
                   className="form-check-input"
                   id="status"
@@ -175,6 +185,14 @@ const OverviewTab: React.FC<OverviewTabProps> = ({
                     </span>
                   )}
 
+                  {waitingForMediator && (
+                    <span
+                      className="badge text-bg-warning ms-2"
+                      data-testid="gateway-editor-mediator-access-status"
+                    >
+                      Waiting for mediator access
+                    </span>
+                  )}
                   {form.status === 'disabled' && (
                     <span className="badge text-bg-warning ms-2">
                       <i className="fas fa-power-off"></i> DISABLED

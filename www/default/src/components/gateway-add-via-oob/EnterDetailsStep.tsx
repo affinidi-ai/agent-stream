@@ -1,11 +1,18 @@
 import React, { useState } from 'react';
+import DidMethodField from '../shared/DidMethodField';
+import { DidMethodSupport, effectiveDidMethod } from '../../utils/didMethods';
 
 interface EnterDetailsStepProps {
   onNext: (name: string, description: string, didMethod: string) => void;
   onCancel: () => void;
   initialName?: string;
   initialDescription?: string;
+  /** The DID method picked earlier; empty when none was, so the default applies. */
   initialDidMethod?: string;
+  /** Where this gateway's DIDs live; `null` when unknown. */
+  didMethodSupport?: DidMethodSupport | null;
+  /** `didMethodSupport` is still loading: no default yet, and Next waits for it. */
+  didMethodLoading?: boolean;
 }
 
 const EnterDetailsStep: React.FC<EnterDetailsStepProps> = ({
@@ -13,15 +20,25 @@ const EnterDetailsStep: React.FC<EnterDetailsStepProps> = ({
   onCancel,
   initialName = '',
   initialDescription = '',
-  initialDidMethod = 'web',
+  initialDidMethod = '',
+  didMethodSupport = null,
+  didMethodLoading = false,
 }) => {
   const [name, setName] = useState(initialName);
   const [description, setDescription] = useState(initialDescription);
-  const [didMethod, setDidMethod] = useState(initialDidMethod);
+  const [pickedDidMethod, setPickedDidMethod] = useState(initialDidMethod);
+  const didMethod = effectiveDidMethod(
+    pickedDidMethod,
+    didMethodSupport,
+    undefined,
+    didMethodLoading
+  );
   const [error, setError] = useState('');
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+
+    if (didMethodLoading) return;
 
     if (!name.trim()) {
       setError('Agent Stream name is required');
@@ -87,28 +104,26 @@ const EnterDetailsStep: React.FC<EnterDetailsStepProps> = ({
             </small>
           </div>
 
-          <div className="mb-3">
-            <label htmlFor="didMethod">DID Method</label>
-            <select
-              className="form-select"
-              id="didMethod"
-              value={didMethod}
-              onChange={e => setDidMethod(e.target.value)}
-            >
-              <option value="web">Web (did:web)</option>
-              <option value="webvh">WebVH (did:webvh)</option>
-              <option value="peer">Peer (did:peer)</option>
-            </select>
-            <small className="form-text text-muted">
-              The DID method used to generate the identity for this connection.
-            </small>
-          </div>
+          <DidMethodField
+            value={didMethod}
+            onChange={setPickedDidMethod}
+            support={didMethodSupport}
+            loading={didMethodLoading}
+            otherMediatorUnknown
+            help="The DID method used to generate the identity for this connection."
+            testId="wizard-oob-did-method-select"
+          />
 
           <div className="d-flex justify-content-between">
             <button type="button" className="btn btn-secondary" onClick={onCancel}>
               <i className="fas fa-times me-1"></i> Cancel
             </button>
-            <button type="submit" className="btn btn-primary">
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={didMethodLoading}
+              data-testid="wizard-next"
+            >
               Next <i className="fas fa-arrow-right ms-1"></i>
             </button>
           </div>

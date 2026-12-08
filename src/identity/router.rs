@@ -169,6 +169,16 @@ fn mediator_read_routes() -> Router {
         .route("/v1/mediators/{id}", scope_gate(get(handlers::get_mediator::<Store>), Feature::MediatorsView))
 }
 
+/// Checking whether a mediator admits this Agent Stream's own DID signs in with the
+/// mediator's stored keys, as a trust ping does, so it needs `mediators.edit`.
+fn mediator_access_routes(gate: &RbacGuard) -> Router {
+    use crate::mediators::{FileSystemMediatorStore as Store, handlers};
+    Router::new().route(
+        "/v1/mediators/{id}/check-access",
+        gate.gate(post(handlers::check_mediator_access::<Store>), Feature::MediatorsEdit),
+    )
+}
+
 /// Running a Surface makes model calls on its provider credentials and spends
 /// its budget, so both run routes need `pipes.execute`.
 fn create_pipe_execute_router<S>(gate: RbacGuard) -> Router<S>
@@ -278,14 +288,70 @@ fn connection_point_read_routes(gate: &RbacGuard) -> Router {
     let view = Feature::ConnectionPointsView;
     Router::new()
         .route("/v1/connection-points", gate.gate(get(handlers::list_connection_points::<Store>), view.clone()))
+        .route(
+            "/v1/connection-points/did-methods",
+            gate.gate(get(crate::gateways::connection_points::did_reach::get_did_methods), Feature::GatewaysView),
+        )
         .route("/v1/connection-points/{id}", gate.gate(get(handlers::get_connection_point::<Store>), view.clone()))
         .route(
             "/v1/connection-points/{id}/metrics",
             gate.gate(get(handlers::get_connection_point_metrics), view.clone()),
         )
         .route(
+            "/v1/connection-points/{id}/mediator-access",
+            gate.gate(
+                get(handlers::get_connection_point_mediator_access::<Store, crate::mediators::FileSystemMediatorStore>),
+                view.clone(),
+            ),
+        )
+        .route(
             "/v1/gateways/{gateway_id}/connection-points",
             gate.gate(get(handlers::list_gateway_connection_points::<Store>), view),
+        )
+}
+
+/// Continuing a paused connection point changes it, so it needs `connection_points.edit`.
+fn connection_point_continue_routes(gate: &RbacGuard) -> Router {
+    Router::new().route(
+        "/v1/connection-points/{id}/continue",
+        gate.gate(
+            post(
+                crate::gateways::connection_points::handlers::continue_connection_point::<
+                    crate::gateways::FileSystemConnectionPointStore,
+                    crate::mediators::FileSystemMediatorStore,
+                >,
+            ),
+            Feature::ConnectionPointsEdit,
+        ),
+    )
+}
+
+/// Continuing a paused gateway needs `gateways.edit`, as approving one does; reading
+/// the DIDs it waits on needs `gateways.view`.
+fn gateway_pause_routes(gate: &RbacGuard) -> Router {
+    Router::new()
+        .route(
+            "/v1/gateways/{id}/continue",
+            gate.gate(
+                post(
+                    crate::gateways::handlers::continue_gateway::<
+                        crate::gateways::FileSystemGatewayStore,
+                        crate::gateways::FileSystemConnectionPointStore,
+                    >,
+                ),
+                Feature::GatewaysEdit,
+            ),
+        )
+        .route(
+            "/v1/gateways/{id}/mediator-access",
+            gate.gate(
+                get(crate::gateways::handlers::get_gateway_mediator_access::<
+                    crate::gateways::FileSystemGatewayStore,
+                    crate::gateways::FileSystemConnectionPointStore,
+                    crate::mediators::FileSystemMediatorStore,
+                >),
+                Feature::GatewaysView,
+            ),
         )
 }
 
@@ -1361,6 +1427,7 @@ pub fn create_identity_api_router(
                         Feature::GatewaysEdit,
                     ),
                 )
+                .merge(gateway_pause_routes(&rbac_guard))
                 .layer(Extension(store.clone()))
                 .layer(Extension(cp_store.clone()))
                 .layer(Extension(med_store.clone()))
@@ -1507,6 +1574,7 @@ pub fn create_identity_api_router(
                         Feature::ConnectionPointsEdit,
                     ),
                 )
+                .merge(connection_point_continue_routes(&rbac_guard))
                 .layer(Extension(pub_store))
                 .layer(Extension(gw_store))
                 .layer(Extension(med_store))
@@ -1566,6 +1634,7 @@ pub fn create_identity_api_router(
                     Feature::MediatorsDelete,
                 ),
             )
+            .merge(mediator_access_routes(&rbac_guard))
             .route(
                 "/v1/mediators/{id}/trust-ping",
                 rbac_guard.gate(
@@ -2905,10 +2974,111 @@ mod pipe_connection_test_route_tests {
         }
     }
 
-    const CONNECTION_POINT_READS: [&str; 4] = [
+    const PAUSE_ROUTES: [(&str, &str, &str); 3] = [
+        ("POST", "/v1/connection-points/cp-1/continue", "connection_points.edit"),
+        ("POST", "/v1/gateways/gw-1/continue", "gateways.edit"),
+        ("GET", "/v1/gateways/gw-1/mediator-access", "gateways.view"),
+    ];
+
+    fn pause_routes(gate: &RbacGuard) -> Router {
+        connection_point_continue_routes(gate).merge(gateway_pause_routes(gate))
+    }
+
+    #[tokio::test]
+    async fn a_base_user_cannot_continue_a_paused_connection_point_or_gateway() {
+        for (method, path, _) in [PAUSE_ROUTES[0], PAUSE_ROUTES[1]] {
+            let status =
+                connection_point_route_status(pause_routes, UserRole::User, Default::default(), method, path, true)
+                    .await;
+            assert_eq!(status, axum::http::StatusCode::FORBIDDEN, "{method} {path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn each_pause_route_follows_its_permission() {
+        for (method, path, permission) in PAUSE_ROUTES {
+            let mut raised = crate::rbac::RbacConfig::default();
+            raised
+                .permissions
+                .insert(permission.to_string(), "administrator".to_string());
+            let denied =
+                connection_point_route_status(pause_routes, UserRole::PowerUser, raised, method, path, true).await;
+            assert_eq!(denied, axum::http::StatusCode::FORBIDDEN, "{method} {path} without {permission}");
+
+            let mut lowered = crate::rbac::RbacConfig::default();
+            lowered
+                .permissions
+                .insert(permission.to_string(), "user".to_string());
+            let allowed =
+                connection_point_route_status(pause_routes, UserRole::User, lowered, method, path, true).await;
+            assert!(passed_the_gate(allowed), "{method} {path} with {permission}: {allowed}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_pause_routes_need_a_session() {
+        for (method, path, _) in PAUSE_ROUTES {
+            let status = connection_point_route_status(
+                pause_routes,
+                UserRole::Administrator,
+                Default::default(),
+                method,
+                path,
+                false,
+            )
+            .await;
+            assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED, "{method} {path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_mediator_access_check_follows_mediators_edit() {
+        let path = "/v1/mediators/m-1/check-access";
+        let base = connection_point_route_status(
+            mediator_access_routes,
+            UserRole::User,
+            Default::default(),
+            "POST",
+            path,
+            true,
+        )
+        .await;
+        assert_eq!(base, axum::http::StatusCode::FORBIDDEN, "a base user cannot check");
+
+        let mut raised = crate::rbac::RbacConfig::default();
+        raised
+            .permissions
+            .insert("mediators.edit".to_string(), "administrator".to_string());
+        let denied =
+            connection_point_route_status(mediator_access_routes, UserRole::PowerUser, raised, "POST", path, true)
+                .await;
+        assert_eq!(denied, axum::http::StatusCode::FORBIDDEN);
+
+        let mut lowered = crate::rbac::RbacConfig::default();
+        lowered
+            .permissions
+            .insert("mediators.edit".to_string(), "user".to_string());
+        let allowed =
+            connection_point_route_status(mediator_access_routes, UserRole::User, lowered, "POST", path, true).await;
+        assert!(passed_the_gate(allowed), "{allowed}");
+
+        let signed_out = connection_point_route_status(
+            mediator_access_routes,
+            UserRole::Administrator,
+            Default::default(),
+            "POST",
+            path,
+            false,
+        )
+        .await;
+        assert_eq!(signed_out, axum::http::StatusCode::UNAUTHORIZED);
+    }
+
+    const CONNECTION_POINT_READS: [&str; 5] = [
         "/v1/connection-points",
         "/v1/connection-points/cp-1",
         "/v1/connection-points/cp-1/metrics",
+        "/v1/connection-points/cp-1/mediator-access",
         "/v1/gateways/gw-1/connection-points",
     ];
 
@@ -2919,6 +3089,72 @@ mod pipe_connection_test_route_tests {
         signed_in: bool,
     ) -> axum::http::StatusCode {
         connection_point_route_status(connection_point_read_routes, role, rbac, "GET", path, signed_in).await
+    }
+
+    const DID_METHODS_PATH: &str = "/v1/connection-points/did-methods";
+
+    #[tokio::test]
+    async fn the_did_methods_route_follows_gateways_view_not_connection_points_view() {
+        for role in [UserRole::User, UserRole::PowerUser, UserRole::Administrator] {
+            let status = read_status(role.clone(), crate::rbac::RbacConfig::default(), DID_METHODS_PATH, true).await;
+            assert!(passed_the_gate(status), "{role:?} GET {DID_METHODS_PATH}: {status}");
+        }
+
+        let mut gateways = crate::rbac::RbacConfig::default();
+        gateways
+            .permissions
+            .insert("gateways.view".to_string(), "administrator".to_string());
+        let refused = read_status(UserRole::User, gateways, DID_METHODS_PATH, true).await;
+        assert_eq!(refused, axum::http::StatusCode::FORBIDDEN);
+
+        let mut connection_points = crate::rbac::RbacConfig::default();
+        connection_points
+            .permissions
+            .insert("connection_points.view".to_string(), "administrator".to_string());
+        let allowed = read_status(UserRole::User, connection_points, DID_METHODS_PATH, true).await;
+        assert!(passed_the_gate(allowed), "{allowed}");
+    }
+
+    #[tokio::test]
+    async fn the_did_methods_route_needs_a_session() {
+        let status =
+            read_status(UserRole::Administrator, crate::rbac::RbacConfig::default(), DID_METHODS_PATH, false).await;
+        assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn the_did_methods_route_answers_instead_of_the_connection_point_id_route() {
+        let network: crate::config::NetworkConfig = serde_json::from_value(serde_json::json!({
+            "did": { "domain": "localhost:8183" },
+            "webauthn": { "rp_id": "localhost", "external_origin": "https://localhost" },
+            "integration": { "types": [], "categories": [] },
+            "listeners": [],
+            "routes": {},
+        }))
+        .unwrap();
+        let (guard, auth, token, _temp) = auth_for(UserRole::User, Default::default()).await;
+        let app = connection_point_read_routes(&guard)
+            .layer(Extension(Arc::new(network)))
+            .layer(middleware::from_fn_with_state(auth, require_session_auth));
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri(DID_METHODS_PATH)
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["did_host"], "localhost:8183");
+        assert_eq!(body["recommended"], "peer");
     }
 
     #[tokio::test]

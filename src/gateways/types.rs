@@ -22,6 +22,10 @@ pub enum GatewayStatus {
     Pending,
     #[serde(rename = "awaiting-approval")]
     AwaitingApproval,
+    /// Paused before the pairing's first mediator call until the mediator admits
+    /// this gateway's handshake and permanent DIDs.
+    #[serde(rename = "awaiting-mediator-access")]
+    AwaitingMediatorAccess,
     Disabled,
     Failed,
 }
@@ -135,6 +139,17 @@ pub struct Gateway {
 }
 
 impl Gateway {
+    /// A gateway paused for mediator access whose temporary connection point has
+    /// expired, or is gone, can no longer continue.
+    pub fn pause_has_lapsed(
+        &self,
+        temporary_point_expires_at: Option<chrono::DateTime<chrono::Utc>>,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> bool {
+        self.status == GatewayStatus::AwaitingMediatorAccess
+            && temporary_point_expires_at.is_none_or(|expires_at| expires_at <= now)
+    }
+
     pub fn new(
         name: String,
         description: String,
@@ -178,6 +193,29 @@ impl StorableEntity for Gateway {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn awaiting_mediator_access_serialises_with_hyphens() {
+        assert_eq!(serde_json::to_value(GatewayStatus::AwaitingMediatorAccess).unwrap(), "awaiting-mediator-access");
+        assert_eq!(
+            serde_json::from_value::<GatewayStatus>(serde_json::json!("awaiting-mediator-access")).unwrap(),
+            GatewayStatus::AwaitingMediatorAccess
+        );
+    }
+
+    #[test]
+    fn only_a_pause_whose_invitation_expired_has_lapsed() {
+        let now = chrono::Utc::now();
+        let mut paused =
+            Gateway::new("Remote".into(), String::new(), "did:web:remote.example".into(), GatewayType::Remote);
+        paused.status = GatewayStatus::AwaitingMediatorAccess;
+
+        assert!(!paused.pause_has_lapsed(Some(now + chrono::Duration::days(1)), now), "a pause lasts for days");
+        assert!(paused.pause_has_lapsed(Some(now - chrono::Duration::seconds(1)), now));
+        assert!(paused.pause_has_lapsed(None, now), "a pause without its temporary connection point cannot continue");
+        paused.status = GatewayStatus::Pending;
+        assert!(!paused.pause_has_lapsed(None, now));
+    }
 
     #[test]
     fn new_and_legacy_gateways_are_global() {

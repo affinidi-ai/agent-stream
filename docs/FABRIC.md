@@ -198,6 +198,10 @@ sequenceDiagram
 - the Mediator exists and the caller may reference it (`404`, `400`);
 - the appliance's `connections.connectionpoints` limit is not reached (`403`).
 
+With `await_mediator_access: true` the request stops before the first Mediator call. The
+response then carries `mediator_access` and no invitation. See
+[Pausing for mediator access](#pausing-for-mediator-access).
+
 After the Mediator stores the invitation, the inviter reads it back and records the
 invitation message's `id`. The acceptor names that `id` as the `pthid` of its
 `connection-setup`.
@@ -224,12 +228,16 @@ minute per point, and requires a parent thread id (`pthid`) and a non-empty secr
 only when the point is an enabled `user` point that has not expired and has not been
 redeemed, the `pthid` names the invitation, and the secret matches in constant time. A
 successful redemption increments `use_count`, so a second setup on the same invitation is
-refused. Any refusal drops the message without a reply.
+refused. When the invitation is gone, disabled, expired or already used, the inviter replies
+`connection-rejected` ("This invitation can't be used any more. Ask for a new one.") so the
+acceptor stops waiting, unless the sender is already waiting for approval. A wrong secret,
+a wrong thread id or a storage failure drops the message without a reply.
 
 The inviter then enforces its `connections.gateways` limit (a refusal sends
 `connection-rejected`), creates a gateway record with status `AwaitingApproval`, stores the
 pending approval, and raises a dashboard notification. The approval must happen within
-`[oob_connection] pending_expiry_hours` (default 1).
+`[oob_connection] pending_expiry_hours` (default 1). That window is unchanged by the
+invitation's own lifetime.
 
 ### Human approval
 
@@ -256,8 +264,11 @@ and optional `did_method` and `tenant_id` ([`src/gateways/handlers.rs`](../src/g
 SSRF-guarded fetch, refuses an invitation whose `expires_time` has passed, creates a
 temporary DID and a secure DID, and sends `connection-setup` through the inviter's Mediator.
 The new gateway record has status `Pending`. A temporary `system` Connection Point, which
-expires after `[oob_connection] pending_expiry_hours`, receives the reply; its first
-listener waits up to five minutes for `connection-accepted`. On its arrival the acceptor creates an `oobacceptor`
+expires when the invitation does (at most seven days; seven days when the invitation names
+no expiry), receives the reply, and the acceptor waits for `connection-accepted` until
+then. If the temporary point records no expiry, `[oob_connection] pending_expiry_hours`
+applies. A restart keeps a `Pending` gateway while its invitation is unexpired and removes
+it afterwards. On its arrival the acceptor creates an `oobacceptor`
 Connection Point that accepts only the inviter's `channel_did`, and the gateway becomes
 `Active` once that point's listener has started, whether or not the start succeeded. Once `connection-accepted` has been deleted from the Mediator, the temporary point,
 its listener and its keys are removed, so later traffic to the inviter uses the
@@ -266,11 +277,157 @@ its listener and its keys are removed, so later traffic to the inviter uses the
 ### Gateway status
 
 `GatewayStatus` ([`src/gateways/types.rs`](../src/gateways/types.rs)) is `active`,
-`pending`, `awaiting-approval`, `disabled` or `failed`. `pending`, `awaiting-approval` and
-`disabled` are workflow states and are reported as stored. For any other remote gateway, the
+`pending`, `awaiting-approval`, `awaiting-mediator-access`, `disabled` or `failed`.
+`pending`, `awaiting-approval`, `awaiting-mediator-access` and `disabled` are workflow states and are reported as stored. For any other remote gateway, the
 list and get APIs report `active` when a listener for it is running or a Connection Point's
 persisted `runtime_status` is `connected`, `failed` when a point has an unhealthy runtime
 status, and `pending` when none has a status yet.
+
+### Pausing for mediator access
+
+A Mediator that runs `explicit_allow` admits only the DIDs its administrator lists. Pairing
+would fail on the first Mediator call, so both flows can stop before it, show the DIDs to
+admit, and carry on once the administrator has listed them. Nothing reaches the Mediator
+while paused.
+
+| Flow | Request | DIDs awaited, in order |
+| --- | --- | --- |
+| Create Connection Point | `POST /api/v1/connection-points` with `await_mediator_access: true` | `connection_point`, `permanent` |
+| Add Gateway via OOB | `POST /api/v1/gateways/connect-via-oob` with `await_mediator_access: true` | `temporary`, `permanent` |
+
+The create response is `{connection_point, mediator_access}`, and the connect response is
+`{gateway, mediator_access}`. The point or gateway is stored with no invitation and no
+listener. A paused point has `awaiting_mediator_access` set and a `reserved_permanent`
+record; a paused gateway has status `awaiting-mediator-access`. Both DIDs are minted at
+once and their keys are stored, so a restart keeps the same DIDs, and the permanent DID
+the pause reserved is the one used at setup and at approval. Posting the same invitation
+link again while its gateway is paused returns the pause rather than a second gateway.
+
+`mediator_access` is `{mediator_did, mediator_name, dids, expires_at?}`, where each entry of
+`dids` is `{role, did, mediator_did, mediator_name}` and `role` is `connection_point`,
+`temporary` or `permanent`. `mediator_name` is the stored Mediator's name, else its DID.
+`GET /api/v1/connection-points/{id}/mediator-access` and
+`GET /api/v1/gateways/{id}/mediator-access` return it again (`404` when the point or
+gateway is missing, out of scope or not paused).
+
+`POST /api/v1/connection-points/{id}/continue` and `POST /api/v1/gateways/{id}/continue`
+check, one DID at a time, whether the Mediator admits it:
+
+| Status | When |
+| --- | --- |
+| `200` | Every DID is admitted. The point opens (its response carries the `secret` once, on this transition) or the gateway becomes `pending`. Repeating the call on one that is past the pause returns it as stored, without the secret |
+| `409` | The Mediator refuses a DID: `{code: "mediator_access_refused", role, did, mediator_did, message}`. The pause stays, and the call can be repeated once the DID is admitted |
+| `410` | The invitation has expired |
+| `502` | The check could not be made (a timeout or a transport failure), which is not a refusal; or the Mediator cannot resolve a DID (`The mediator can't resolve {did}: …`), see [DID methods on a local DID domain](#did-methods-on-a-local-did-domain). The pause stays |
+| `404` | Missing, out of scope, or (for a point) not one the caller created |
+
+A refusal is a `403` from the Mediator's authentication or an ACL denial. A `403` whose problem
+code is `e.p.message.unpack` and whose message says it lacks the public key of the sender is not
+a refusal: the Mediator could not fetch the DID's document, and admitting the DID would not help. Edit cannot set
+or clear `awaiting-mediator-access` (`PUT /api/v1/gateways/{id}` answers `400`). Continue
+needs `connection_points.edit` or `gateways.edit` (as approve does), and reading the DIDs
+needs `connection_points.view` or `gateways.view`.
+
+A paused pairing lasts until its invitation expires. At startup, a pause whose temporary
+point has expired or is gone is removed with its points and keys, and one still valid is
+kept; the orphan cleanup keeps the key directory a pause reserved, and refuses to run when
+any stored point cannot be read.
+
+### Pausing a Mediator you add
+
+Adding a Mediator that runs `explicit_allow` pauses the same way, for the one DID Agent
+Stream signs in with on it: the Mediator's own `did:peer` (`our_did`), minted when the record
+is created. Nothing signs in with this instance's issuer DID, which the Mediator would
+refuse as unknown.
+
+`POST /api/v1/mediators/{id}/check-access` signs in to the Mediator with its stored `our_did`
+and records the answer on the Mediator (`awaiting_mediator_access`, `false` when the field
+is absent from an older record):
+
+| Status | When |
+| --- | --- |
+| `200` | The Mediator admits `our_did`. The response is the Mediator, with `awaiting_mediator_access` cleared |
+| `409` | The Mediator refuses it: `{code: "mediator_access_refused", role: "mediator", did, mediator_did, message}`. `awaiting_mediator_access` is set, and the call can be repeated once the DID is admitted |
+| `502` | The check could not be made (a timeout or a transport failure), which is not a refusal. `awaiting_mediator_access` is left as it was |
+| `500` | The record has no `our_did` of its own; recreate the Mediator |
+| `403`, `404` | Out of scope, or missing |
+
+A refusal is classified as for a Connection Point: a `403` from the Mediator's authentication
+or an ACL denial. The dashboard's Add Mediator wizard creates the Mediator, then calls
+this at once. An admitting Mediator goes straight to Complete. A refusal shows the DID to add
+(Mediator Access step), and **Continue Later** keeps the Mediator marked as waiting. Mediators
+lists a waiting Mediator as **Waiting for mediator access** with **Continue**, which reopens
+the step with the same DID. `POST /api/v1/mediators/{id}/trust-ping` on a waiting Mediator
+checks first: a refusal answers `200` with `success: false` and
+`waiting_for_mediator_access: true`, not an error. `GET /api/v1/mediators` and `/{id}` carry
+`awaiting_mediator_access`. The call needs `mediators.edit`.
+
+`POST /api/v1/mediators/check-auth` no longer signs in. It resolves and validates the supplied
+DID document and answers the endpoint it names, because any DID the caller could sign in
+with is unknown to a Mediator that admits only listed DIDs.
+
+### Account ACL
+
+When this appliance creates or updates its account on a Mediator, the ACL it sends names
+only `accessListMode` and `anonReceive`, so the Mediator's own defaults decide every other
+flag.
+
+### DID methods on a local DID domain
+
+A `did:web` or `did:webvh` names the host its DID document is served from, the `did.domain`.
+The Mediator fetches that document to authenticate the DID, so the method only works when the
+Mediator can reach that host. A `did:peer` carries its keys inside the DID and needs no fetch.
+Locality is decided by name only; no DNS lookup is made.
+
+| `did.domain` host | Counts as | Effect |
+| --- | --- | --- |
+| `localhost`, `*.localhost`, `127.0.0.0/8`, `::1`, `0.0.0.0`, `::` | Loopback | Only a Mediator on this machine can reach it |
+| An RFC 1918, link-local or unique-local address, `100.64.0.0/10`, a `*.local` name | Local, not loopback | A hosted Mediator usually cannot reach it; one on the same network might |
+| Anything else | Public | Never refused |
+
+Creating a Connection Point (`POST /api/v1/connection-points`) and accepting an invitation
+(`POST /api/v1/gateways/connect-via-oob`) check the requested `did_method` against the
+Mediator's endpoint before any DID, key or record is written, and answer `400` with
+`{code: "did_method_unreachable", did_method, did_host, mediator_host, message}` when:
+
+- the method is `web` or `webvh`, the `did.domain` is loopback and the Mediator's endpoint is
+  not local (`mediator_host` names it); or
+- the method is `web` and the `did.domain` is a `localhost` or `*.localhost` name
+  (`mediator_host` is `null`), whatever the Mediator. A `did:web` is always fetched over
+  HTTPS, while a local instance's `did.domain` names its plain-HTTP listener.
+
+A local Mediator with `did:webvh`, a `did:web` on a loopback address, and any method on a local
+but not loopback domain are not refused; whether the Mediator then resolves the DID is not
+checked here. On accepting an invitation, the inviter's Mediator is the one checked, taken from
+the invitation link.
+
+`GET /api/v1/connection-points/did-methods` (`gateways.view`) returns where the DIDs live, for
+the dashboard to preselect a method:
+
+| Field | Meaning |
+| --- | --- |
+| `did_host` | The `did.domain` |
+| `did_host_is_local` | Loopback, or local as in the table |
+| `did_host_is_loopback` | Loopback |
+| `did_web_unresolvable` | A `localhost` or `*.localhost` name: a `did:web` cannot resolve there with any Mediator |
+| `recommended` | `peer` when `did_host_is_local`, else `web` |
+
+The API default for `did_method` stays `web`. Each item of the Mediator list
+(`GET /api/v1/mediators`, `/{id}` and `/compatible`) carries `endpoint_is_local`: whether the
+first HTTP(S) endpoint of the stored DID document is on this machine or a private network
+(`false` when it cannot be read).
+
+#### Which scheme a DID is fetched with
+
+A `did:web` is always fetched over `https`. This appliance resolves a `did:webvh` over `https`
+too. `scripts/_prepare.sh` sets `did.domain` of a local instance with no public URL to
+`localhost:<http_port>`, the HTTP listener, so its `did:peer` default needs no fetch at all.
+Callback URLs that a browser or provider must reach over HTTPS (the credential delegation and
+OAuth callbacks) use `https://{did.domain}`, except on a `localhost` or `*.localhost` domain,
+where they use the inbound HTTPS `external_urls` entry on that host when one is configured.
+
+At startup, a `did.domain` that is still `YOUR_DOMAIN` or is an IP address is logged once as a
+warning: a `did:webvh` needs a host name.
 
 ## Mediators
 
@@ -284,7 +441,8 @@ the record is created, and its secrets.
 | `GET`, `POST /v1/mediators` | List, or create from `name`, `description`, `did` and an optional `did_document` (limit `connections.mediators`) |
 | `GET`, `PUT`, `DELETE /v1/mediators/{id}` | Read, update (`name`, `description`, `did`, `status`), or delete |
 | `POST /v1/mediators/{id}/trust-ping` | Send a DIDComm trust ping and wait up to 5 seconds |
-| `POST /v1/mediators/check-auth` | Check that a DID document is usable for authentication |
+| `POST /v1/mediators/{id}/check-access` | Check that the Mediator admits `our_did`, and record the pause |
+| `POST /v1/mediators/check-auth` | Validate a DID document and find the endpoint it names, without signing in |
 | `GET /v1/mediators/compatible` | Mediators the caller may use |
 
 ### Transport validation
@@ -328,11 +486,12 @@ OOB invitations, Mediator DID documents, `did:webvh` logs and witness files are 
 runs a DIDComm Mediator in Docker under `envs/mediator/` and prints its DID;
 `make mediator-down` stops it. Pairing two appliances through it has these requirements:
 
-- The Mediator refuses `did:web` DIDs on a `localhost` host, which is what an appliance
-  reached at `localhost:<port>` gives its Connection Points by default. Pair local
-  appliances with `did_method: "peer"`, set on both the invitation
-  (`POST /api/v1/connection-points`) and `connect-via-oob`, or run the appliances and the
-  Mediator behind public hostnames.
+- A `did:web` on a `localhost` host cannot resolve, and a hosted Mediator cannot fetch any
+  `did:web` or `did:webvh` from an appliance on `localhost`; both are refused with `400
+  did_method_unreachable` (see [DID methods on a local DID domain](#did-methods-on-a-local-did-domain)).
+  Pair local appliances with `did_method: "peer"`, set on both the invitation
+  (`POST /api/v1/connection-points`) and `connect-via-oob`, which the dashboard preselects, or
+  run the appliances and the Mediator behind public hostnames.
 - Register the Mediator with the `did:webvh` DID that `make mediator-up` prints. Its
   `did:web` form is refused.
 - A Mediator on `localhost` serves plaintext endpoints, which the appliance accepts only

@@ -134,6 +134,31 @@ pub struct GatewayConnectionPoint {
     /// until the listener records its first state. Omitted from JSON when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_status: Option<crate::comm::connection_health::ConnectionRuntimeStatus>,
+
+    /// Set while the connection point waits for its mediator to admit its DIDs.
+    /// Such a point has no listener and, on the inviter side, no invitation yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awaiting_mediator_access: bool,
+
+    /// The permanent connection point minted ahead of the pairing, so its DID can
+    /// be admitted on the mediator before the pairing needs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserved_permanent: Option<ReservedPermanent>,
+}
+
+/// A permanent connection point whose keys are on disk but whose record is stored
+/// only when the pairing completes.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReservedPermanent {
+    pub cp_id: String,
+    pub did: String,
+    /// The mediator the permanent connection point is homed on.
+    pub mediator_id: String,
+    pub mediator_did: String,
+    /// Set when the pairing stored the permanent connection point, which then owns
+    /// the keys: deleting the reserving record no longer removes them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub consumed: bool,
 }
 
 fn default_enabled() -> bool {
@@ -145,6 +170,18 @@ fn default_cp_type() -> ConnectionPointType {
 }
 
 impl GatewayConnectionPoint {
+    /// Whether this is the temporary connection point of the pending gateway
+    /// `gateway_id`: the one a paused or pending acceptance rebuilds from.
+    pub fn is_temporary_point_of(
+        &self,
+        gateway_id: &str,
+    ) -> bool {
+        self.oob_message
+            .get("pending_gateway_id")
+            .and_then(serde_json::Value::as_str)
+            == Some(gateway_id)
+    }
+
     pub fn new(
         gateway_id: String,
         mediator_id: String,
@@ -182,6 +219,8 @@ impl GatewayConnectionPoint {
             enabled: true,
             did_method: ConnectionPointDidMethod::default(),
             runtime_status: None,
+            awaiting_mediator_access: false,
+            reserved_permanent: None,
         }
     }
 
@@ -218,6 +257,8 @@ impl GatewayConnectionPoint {
             enabled: true,
             did_method: ConnectionPointDidMethod::default(),
             runtime_status: None,
+            awaiting_mediator_access: false,
+            reserved_permanent: None,
         }
     }
 }
@@ -262,6 +303,52 @@ mod tests {
             ConnectionPointType::User,
             secret.to_string(),
         )
+    }
+
+    #[test]
+    fn the_temporary_point_is_the_one_naming_the_pending_gateway() {
+        let mut point = invitation("");
+        point.oob_message = serde_json::json!({ "pending_gateway_id": "gw-1" });
+        assert!(point.is_temporary_point_of("gw-1"));
+        assert!(!point.is_temporary_point_of("gw-2"));
+        assert!(!invitation("").is_temporary_point_of("gw-1"));
+    }
+
+    #[test]
+    fn a_record_stored_before_the_pause_existed_reads_back_unpaused() {
+        let mut json = serde_json::to_value(invitation("a-secret-of-at-least-thirty-two-bytes")).unwrap();
+        let object = json.as_object_mut().unwrap();
+        assert!(!object.contains_key("awaiting_mediator_access"), "false is omitted");
+        assert!(!object.contains_key("reserved_permanent"), "absent is omitted");
+
+        let read: GatewayConnectionPoint = serde_json::from_value(json).unwrap();
+        assert!(!read.awaiting_mediator_access);
+        assert_eq!(read.reserved_permanent, None);
+    }
+
+    #[test]
+    fn a_paused_record_keeps_its_flag_and_reservation() {
+        let mut paused = invitation("a-secret-of-at-least-thirty-two-bytes");
+        paused.awaiting_mediator_access = true;
+        paused.reserved_permanent = Some(ReservedPermanent {
+            cp_id: "cp-permanent".to_string(),
+            did: "did:peer:2.test-permanent".to_string(),
+            mediator_id: "med-1".to_string(),
+            mediator_did: "did:web:mediator.example".to_string(),
+            consumed: false,
+        });
+
+        let json = serde_json::to_value(&paused).unwrap();
+        assert_eq!(json["awaiting_mediator_access"], true);
+        assert!(
+            json["reserved_permanent"]
+                .get("consumed")
+                .is_none(),
+            "false is omitted"
+        );
+        let read: GatewayConnectionPoint = serde_json::from_value(json).unwrap();
+        assert!(read.awaiting_mediator_access);
+        assert_eq!(read.reserved_permanent, paused.reserved_permanent);
     }
 
     #[test]

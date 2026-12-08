@@ -340,7 +340,72 @@ pub struct RouteCategory {
     pub fallback: bool,
 }
 
+/// The host of a DID domain (`host[:port]`), without its brackets or port.
+fn did_domain_host(domain: &str) -> Option<url::Host<String>> {
+    Url::parse(&format!("http://{}", domain.trim_end_matches('/')))
+        .ok()?
+        .host()
+        .map(|host| host.to_owned())
+}
+
 impl NetworkConfig {
+    /// The `https` base URL for callbacks a browser or provider reaches, such as the
+    /// credential delegation and OAuth callbacks, which must be HTTPS. It is
+    /// `https://{did.domain}`, except on a `localhost` or `*.localhost` DID domain,
+    /// which names the HTTP listener there: then it is the inbound HTTPS external URL
+    /// on that host, when one is configured.
+    pub fn https_base_url(&self) -> String {
+        let domain = self
+            .did
+            .domain
+            .trim_end_matches('/');
+        let fallback = format!("https://{domain}");
+        let Some(url::Host::Domain(host)) = did_domain_host(domain) else {
+            return fallback;
+        };
+        if !crate::url_validation::is_loopback_host_name(&host) {
+            return fallback;
+        }
+        self.listeners
+            .iter()
+            .filter(|listener| listener.listener_type == "inbound")
+            .flat_map(|listener| listener.external_urls.iter())
+            .filter_map(|external_url| Url::parse(external_url).ok())
+            .find(|url| {
+                url.scheme() == "https"
+                    && url
+                        .host_str()
+                        .is_some_and(|candidate| {
+                            candidate
+                                .trim_end_matches('.')
+                                .eq_ignore_ascii_case(host.trim_end_matches('.'))
+                        })
+            })
+            .map(|url| match url.port() {
+                Some(port) => format!("https://{host}:{port}"),
+                None => format!("https://{host}"),
+            })
+            .unwrap_or(fallback)
+    }
+
+    /// The DID domain's host when it is an IP address. A did:webvh needs a host name,
+    /// so DIDs of that method can't be resolved there.
+    pub fn did_domain_ip_address(&self) -> Option<String> {
+        match did_domain_host(&self.did.domain)? {
+            url::Host::Ipv4(address) => Some(address.to_string()),
+            url::Host::Ipv6(address) => Some(address.to_string()),
+            url::Host::Domain(_) => None,
+        }
+    }
+
+    /// Whether `did.domain` is still the `YOUR_DOMAIN` placeholder of the example
+    /// configuration, so a did:web or did:webvh names a host nobody can resolve.
+    pub fn did_domain_is_placeholder(&self) -> bool {
+        self.did
+            .domain
+            .contains("YOUR_DOMAIN")
+    }
+
     /// Load network configuration from a JSON file
     pub fn load_from_file(path: &str) -> anyhow::Result<Self> {
         let contents = std::fs::read_to_string(path)?;
@@ -348,7 +413,29 @@ impl NetworkConfig {
         config.validate_listeners()?;
         config.validate_terms()?;
         config.validate_llm_catalog()?;
+        config.warn_about_did_domain();
         Ok(config)
+    }
+
+    /// Warns once per process: the configuration is loaded again on every reload.
+    fn warn_about_did_domain(&self) {
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        if self.did_domain_is_placeholder() {
+            WARNED.call_once(|| {
+                tracing::warn!(
+                    "did.domain is still the YOUR_DOMAIN placeholder, so a did:web or did:webvh names a host nobody \
+                     can resolve. Set it to the host (and port) this appliance's DID documents are served from, or \
+                     use did:peer."
+                );
+            });
+        } else if let Some(address) = self.did_domain_ip_address() {
+            WARNED.call_once(|| {
+                tracing::warn!(
+                    "did.domain is the IP address {address}, but a did:webvh needs a host name, so its DIDs can't be \
+                     resolved. Use a host name, such as localhost or a name in your network's DNS, or use did:peer."
+                );
+            });
+        }
     }
 
     fn validate_llm_catalog(&self) -> anyhow::Result<()> {
@@ -597,6 +684,68 @@ mod url_mapping_tests {
             "routes": {},
         });
         serde_json::from_value(cfg).expect("test network config should deserialize")
+    }
+
+    #[test]
+    fn https_base_url_uses_the_https_listener_on_a_localhost_domain() {
+        let mut cfg = cfg_with_listeners(serde_json::json!([
+            { "id": "http-listener", "name": "http", "bind_address": "0.0.0.0", "port": 8080, "protocol": "http",
+              "external_urls": ["http://localhost:8080"], "listener_type": "inbound" },
+            { "id": "https-listener", "name": "https", "bind_address": "0.0.0.0", "port": 8443, "protocol": "https",
+              "external_urls": ["http://localhost:8080", "https://localhost:8443"], "listener_type": "inbound" }
+        ]));
+        cfg.did.domain = "localhost:8080".to_string();
+        assert_eq!(cfg.https_base_url(), "https://localhost:8443");
+
+        cfg.did.domain = "localhost".to_string();
+        assert_eq!(cfg.https_base_url(), "https://localhost:8443");
+
+        cfg.did.domain = "gw.example.com".to_string();
+        assert_eq!(cfg.https_base_url(), "https://gw.example.com");
+
+        cfg.did.domain = "127.0.0.1:8080".to_string();
+        assert_eq!(cfg.https_base_url(), "https://127.0.0.1:8080");
+    }
+
+    #[test]
+    fn https_base_url_falls_back_to_the_did_domain() {
+        let mut cfg = cfg_with_listeners(serde_json::json!([
+            { "id": "http", "name": "http", "bind_address": "0.0.0.0", "port": 8080, "protocol": "http",
+              "external_urls": ["http://localhost:8080"], "listener_type": "inbound" },
+            { "id": "out", "name": "out", "bind_address": "0.0.0.0", "port": 9000, "protocol": "https",
+              "external_urls": ["https://localhost:9000"], "listener_type": "outbound" }
+        ]));
+        cfg.did.domain = "localhost:8080".to_string();
+        assert_eq!(cfg.https_base_url(), "https://localhost:8080");
+    }
+
+    #[test]
+    fn did_domain_ip_address_reports_only_address_hosts() {
+        let mut cfg = cfg_with_listeners(serde_json::json!([]));
+        for (domain, address) in [
+            ("127.0.0.1:8080", Some("127.0.0.1")),
+            ("192.168.1.2:8080", Some("192.168.1.2")),
+            ("[::1]:8443", Some("::1")),
+            ("localhost:8080", None),
+            ("gw.example.com", None),
+        ] {
+            cfg.did.domain = domain.to_string();
+            assert_eq!(
+                cfg.did_domain_ip_address()
+                    .as_deref(),
+                address,
+                "{domain}"
+            );
+        }
+    }
+
+    #[test]
+    fn did_domain_placeholder_is_detected() {
+        let mut cfg = cfg_with_listeners(serde_json::json!([]));
+        cfg.did.domain = "YOUR_DOMAIN".to_string();
+        assert!(cfg.did_domain_is_placeholder());
+        cfg.did.domain = "localhost:8080".to_string();
+        assert!(!cfg.did_domain_is_placeholder());
     }
 
     #[test]

@@ -201,6 +201,59 @@ buttons, empty states, list/table, page shell) and a new-page recipe, see
     page encodes the route's user id in every API path and shows the delete button only for
     the user it loaded.
 
+16. **Mediator access step.** A new Connection Point (`CreateGatewayConnectionPointWizardPage`)
+    and an Add Gateway via Connection Point link (`AddGatewayViaOOBWizardPage`) are created
+    paused (`await_mediator_access: true`), then continued at once
+    (`POST /connection-points/{id}/continue`, `POST /gateways/{id}/continue`). A mediator that
+    admits the new DIDs goes straight on, and the **Mediator Access** step
+    (`components/shared/MediatorAccessStep.tsx`, `wizard-step-mediator-access`) never shows
+    and never appears in the step bar. Only a `409` with code `mediator_access_refused`
+    (`mediatorAccessRefusal` in `utils/mediatorAccess.ts`, read from `ApiError.code` and
+    `ApiError.body`) shows it, with the DIDs to add to the mediator's allow list: **Copy All DIDs
+    as a Bundle** (one DID per line), then a copy button per DID, **Continue Later** and
+    **Test Connection**, both right-aligned. The automatic first refusal shows no refusal
+    message; a refusal after **Test Connection** names the refused DID
+    (`mediator-access-refused`). Another failure of the first try shows **Try Again**
+    (`first-try-retry-button` on the Connection Point wizard, the Connect step's retry on Add
+    Gateway), never the step. Connections shows **Waiting for mediator access** and **Continue**
+    for a paused gateway (`awaiting-mediator-access`) or Connection Point
+    (`awaiting_mediator_access`); **Continue** opens the wizard with `?resume=<id>`, which
+    shows the step at once with the same DIDs and does not call Continue first. A resume that
+    cannot continue (load failure, already continued, or expired invitation) shows
+    `ResumeUnavailableCard` with **Back to Connections**. An expired paused Connection Point
+    shows `EXPIRED` and no **Continue**; a paused gateway row does not open its details page
+    and a paused gateway's **Gateway Enabled** stays locked. DIDs and mediator names reach the
+    DOM as text only, and the copy buttons copy text only.
+
+    **Adding a mediator** (`AddMediatorWizardPage`) uses the same step for one DID, the
+    mediator's own did:peer (`our_did`, role `mediator`, labelled "Agent Stream's DID
+    for this mediator", `MEDIATOR_DID_LABELS`). The wizard creates the mediator, then calls
+    `POST /mediators/{id}/check-access` (`checkMediatorAccess` in `utils/mediatorAccess.ts`).
+    Admitted goes straight to Complete, and **Mediator Access** never shows and never
+    appears in the step bar. Only a `409 mediator_access_refused` shows it, without a
+    refusal message the first time and naming the DID after **Test Connection**. Any other
+    failure of the first try shows `wizard-step-first-try-failed` ("Mediator Saved, Not
+    Checked Yet") with **Try Again** and **Continue Later**, never the step. The Resolve
+    step no longer signs in: `POST /mediators/check-auth` only finds the endpoint, so it
+    says "Endpoint Found!" or "No Usable Endpoint!". Mediators shows **Waiting for mediator
+    access** (`mediators-awaiting-access-<id>`) and **Continue** (`mediators-continue-button-<id>`,
+    which opens `/mediators/wizard?resume=<id>` at the step with the same DID and checks only
+    on **Test Connection**) for a mediator with `awaiting_mediator_access`. Re-checking a
+    mediator, on its details row and in `MediatorDetailsModal`, shows the waiting state for a
+    refusal and "Authentication Check Failed!" for anything else, never "Authentication
+    Incompatible"; a trust ping answered `waiting_for_mediator_access` shows a warning
+    notice, not an error. The re-check needs `mediators.edit`, so it does not run without it.
+17. **DID method field.** Both wizards use `components/shared/DidMethodField.tsx` and
+    `utils/didMethods.ts`. `useDidMethodSupport` reads
+    `GET /connection-points/did-methods` once (10 second cap); until it answers no method is
+    set and **Next** stays disabled, and a failed request falls back to Web. The default is the
+    `recommended` method. With a hosted mediator (`endpoint_is_local` false) on a loopback DID
+    domain, Web and WebVH are disabled, the reason is shown next to **DID Method**
+    (`aria-describedby`), and a picked Web or WebVH switches to Peer. On a private domain a
+    softer hint shows while Web or WebVH is selected. With `did_web_unresolvable`, Web is
+    disabled. Add Gateway does not know the inviter's mediator, so Web and WebVH stay enabled
+    there, with the hint.
+
 ## Surface builder
 
 The canvas is the source of truth for every element below. Each block is written on save

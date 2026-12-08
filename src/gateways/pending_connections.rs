@@ -178,6 +178,20 @@ impl PendingConnectionStore {
             .flatten()
     }
 
+    /// Whether a connection-setup from `their_temporary_did` waits for approval: the
+    /// acceptor that redeemed an invitation, whose repeated setup is not refused.
+    pub async fn awaits_approval_from(
+        &self,
+        their_temporary_did: &str,
+    ) -> bool {
+        self.approval_connections
+            .list_all()
+            .await
+            .unwrap_or_default()
+            .iter()
+            .any(|approval| approval.their_temporary_did == their_temporary_did)
+    }
+
     /// Remove pending approval connection
     pub async fn remove_approval(
         &self,
@@ -368,6 +382,29 @@ mod tests {
             created_at: Utc::now(),
             expires_at,
         }
+    }
+
+    #[tokio::test]
+    async fn a_setup_waiting_for_approval_is_recognised_by_its_sender() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = PendingConnectionStore::new(directory.path().to_path_buf())
+            .await
+            .unwrap();
+        store
+            .store_approval(&pending(None))
+            .await
+            .unwrap();
+
+        assert!(
+            store
+                .awaits_approval_from("did:example:theirs-temp")
+                .await
+        );
+        assert!(
+            !store
+                .awaits_approval_from("did:example:someone-else")
+                .await
+        );
     }
 
     #[tokio::test]
