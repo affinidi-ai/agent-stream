@@ -345,9 +345,22 @@ local providers in `custom_llm.json`, which a refresh never touches.
   record without it reads as `manual`. Every change logs a `WARN`
   `security_audit` event `llm_catalog_update_mode` with `actor_id`,
   `previous_mode` and `update_mode` ([OBSERVABILITY.md](OBSERVABILITY.md)).
-  Switching to automatic installs nothing at once; the next daily check
-  does. The request waits for a running refresh, so an automatic install
-  that has not written anything yet sees a switch to manual and stops.
+  The request waits for a running refresh, so an automatic install that has
+  not written anything yet sees a switch to manual and stops. A switch from
+  manual to automatic with a publication pending installs it at once, in the
+  background, through the daily check's guarded install: the same retirement
+  guard, `security_audit` event and notices. A publication the guard refuses
+  stays pending.
+- `GET /api/v1/llm-providers/refresh/review` downloads the pending
+  publication with the checks an install applies, without installing it, and
+  answers `version`, `version_id`, `providers` (per provider, the models it
+  adds and whether the provider is `installed` and `switched_on`),
+  `new_model_count` (new models of switched-on providers only; an install
+  adds the others disabled), `removed_models` (installed models it newly
+  marks deprecated or retired) and `affected_pipes` (the Surfaces the caller
+  may list that use them). Each publication is downloaded once. It answers
+  `404` while nothing is pending, `400` without `refresh_url`, and `502`
+  when the source serves a catalog that fails the checks.
 - The URL is validated at startup (`LlmCatalogConfig::validate` in
   [`src/config/network.rs`](../src/config/network.rs)): it must be absolute,
   carry no credentials, use https and point at a public host. A plain http or
@@ -586,9 +599,11 @@ check within five minutes.
   retirement guard. If the stored mode cannot be read, the check counts it as
   manual.
 - In automatic mode the pending publication is installed at once through the
-  refresh path above, with all its checks and merge rules. Before it writes
-  anything, the install reads the mode again; if it was switched to manual,
-  the install stops, is counted as `manual_mode`, and the publication is
+  refresh path above, with all its checks and merge rules. A switch from
+  manual to automatic runs the same install for a publication already
+  pending, without waiting for the next check. Before it writes anything,
+  the install reads the mode again; if it was switched to manual, the
+  install stops, is counted as `manual_mode`, and the publication is
   announced as in manual mode.
 - Before an automatic install writes anything, the retirement guard runs on the downloaded
   catalog ([`src/llm_catalog/guards.rs`](../src/llm_catalog/guards.rs)): the
@@ -686,7 +701,8 @@ and the dashboard shows the **Models** page only to holders of
 | `PUT /api/v1/llm-providers/custom` | Replace the custom document | `llm_catalog.edit` |
 | `GET /api/v1/llm-providers/refresh` | Whether refresh is configured, whether a backup can be restored, the installed and pending publications, the last check and the update mode | `llm_catalog.edit` |
 | `POST /api/v1/llm-providers/refresh` | Install from `refresh_url` now, without the automatic install's retirement guard | `llm_catalog.edit` |
-| `PUT /api/v1/llm-providers/refresh/mode` | Set the update mode, `manual` or `automatic` | `llm_catalog.edit` |
+| `PUT /api/v1/llm-providers/refresh/mode` | Set the update mode, `manual` or `automatic`; a switch to automatic installs a pending publication behind the retirement guard | `llm_catalog.edit` |
+| `GET /api/v1/llm-providers/refresh/review` | What the pending publication adds, deprecates and retires, and the Surfaces it affects | `llm_catalog.edit` |
 | `POST /api/v1/llm-providers/refresh/rollback` | Restore the backup | `llm_catalog.edit` |
 | `POST /api/v1/llm-providers/refresh/reset` | Lower the accepted publication sequence | `llm_catalog.edit` |
 

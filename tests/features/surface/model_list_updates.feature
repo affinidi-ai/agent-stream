@@ -20,6 +20,12 @@ Feature: Model list updates
     And poweruser "pat" is notified that model list "1.0.4" was installed
     And user "uma" is notified that model list "1.0.4" was installed
 
+  Scenario: Switching to automatic updates installs the waiting model list
+    Given Affinidi Well publishes model lists for the appliance
+    And model list "1.0.4" adding model "gpt-5-mini" waits to be installed
+    When model list updates are switched to automatic
+    Then model list "1.0.4" is installed with model "gpt-5-mini"
+
   Scenario: Automatic model list updates stay on after a restart
     Given Affinidi Well publishes model lists for the appliance
     And model list updates are automatic

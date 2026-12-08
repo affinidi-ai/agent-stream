@@ -297,6 +297,11 @@ impl CatalogRefresher {
         }
     }
 
+    /// Whether downloads may reach a plain http or private-network mirror.
+    pub(crate) fn allows_insecure_source(&self) -> bool {
+        self.allow_insecure_source
+    }
+
     pub(crate) async fn refresh(
         &self,
         catalog: &LlmProviderCatalog,

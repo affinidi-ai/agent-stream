@@ -1,0 +1,22 @@
+branch: feat/catalog-update-review
+changes:
+  added:
+    - timestamp: '2026-12-08T00:00:00.000Z'
+      title: Review what a pending model list adds, deprecates and retires
+      description: >-
+        GET /api/v1/llm-providers/refresh/review downloads the pending publication without installing
+        it and lists the models it adds per provider, the installed models it newly deprecates or
+        retires, and the Surfaces the caller may list that use them. It needs llm_catalog.edit and
+        answers 404 while nothing is pending, so a catalog editor can judge an install before running it.
+  changed:
+    - timestamp: '2026-12-08T00:00:00.000Z'
+      title: Install a pending model list when updates switch to automatic
+      description: >-
+        Switching PUT /api/v1/llm-providers/refresh/mode from manual to automatic now installs a
+        publication already pending at once, in the background, behind the same retirement guard as
+        the daily check. A publication the guard refuses stays pending and catalog editors get the
+        usual held-back notice.
+  fixed: []
+  removed: []
+  security: []
+  breaking: []

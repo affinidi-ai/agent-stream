@@ -14,12 +14,18 @@ use tracing::info;
 
 use super::install::PostInstall;
 use super::refresh::{
-    CatalogRefresher, RefreshFailure, RefreshFailureKind, RefreshOutcome, installed_publication, pending_publication,
-    reset_sequence, rollback_catalog,
+    CatalogManifest, CatalogRefresher, RefreshFailure, RefreshFailureKind, RefreshOutcome, installed_publication,
+    pending_publication, reset_sequence, rollback_catalog,
 };
-use super::review::{UpdateMode, read_record, set_update_mode};
+use super::review::{
+    RemovedModel, UpdateMode, counted_new_models, fetch_published, lifecycle_providers, new_models, read_record,
+    removed_models, set_update_mode,
+};
 use super::store::{CatalogError, LlmProviderCatalog};
+use super::update_check::install_pending;
 use crate::auth_manager::middleware::AuthGuardOk;
+use crate::auth_manager::pat::PatResourceScope;
+use crate::tenancy::PatTenantContext;
 
 #[derive(Clone)]
 pub struct LlmCatalogState {
@@ -29,7 +35,12 @@ pub struct LlmCatalogState {
     pub(crate) refresher: Option<Arc<CatalogRefresher>>,
     /// The steps after an install, shared with the daily check.
     pub(crate) post_install: Arc<PostInstall>,
+    /// The providers of the last pending publication reviewed, so a review
+    /// downloads each publication once.
+    pub(crate) reviewed: Arc<tokio::sync::Mutex<Option<ReviewedPublication>>>,
 }
+
+pub(crate) type ReviewedPublication = (CatalogManifest, Arc<Vec<Value>>);
 
 const STORAGE_ERROR: &str = "The LLM catalog could not be read or written. See the server log.";
 
@@ -233,6 +244,100 @@ pub struct UpdateModeRequest {
     update_mode: UpdateMode,
 }
 
+async fn published_providers(
+    state: &LlmCatalogState,
+    refresher: &CatalogRefresher,
+    pending: &CatalogManifest,
+) -> Result<Arc<Vec<Value>>, RefreshFailure> {
+    let mut reviewed = state.reviewed.lock().await;
+    if let Some((manifest, providers)) = reviewed.as_ref()
+        && manifest == pending
+    {
+        return Ok(providers.clone());
+    }
+    let providers = Arc::new(fetch_published(pending, refresher.allows_insecure_source()).await?);
+    *reviewed = Some((pending.clone(), providers.clone()));
+    Ok(providers)
+}
+
+/// The Surfaces the caller may list that use one of the `removed` models.
+async fn affected_by(
+    state: &LlmCatalogState,
+    removed: &[RemovedModel],
+    context: Option<&PatTenantContext>,
+    scope: Option<&PatResourceScope>,
+) -> Vec<crate::pipes::model_lifecycle::AffectedPipe> {
+    let Some(pipe_store) = state
+        .post_install
+        .pipe_store
+        .as_ref()
+    else {
+        return Vec::new();
+    };
+    if removed.is_empty() {
+        return Vec::new();
+    }
+    let pipes = crate::pipes::model_usage::visible_pipes(pipe_store.list().await, context, scope);
+    let index = crate::pipes::model_usage::scan(&pipes);
+    crate::pipes::model_lifecycle::affected_pipes(&index, &lifecycle_providers(removed)).pipes
+}
+
+/// GET /api/v1/llm-providers/refresh/review
+///
+/// Download the pending publication without installing it and list, per
+/// provider, the models it adds and whether the provider is switched on.
+/// `new_model_count` counts only switched-on providers: an install adds the
+/// models of the others disabled. `removed_models` lists the installed models
+/// the publication newly marks deprecated or retired, and `affected_pipes`
+/// the Surfaces the caller may list that use them. Answers `404` while no
+/// publication is pending.
+pub async fn review_update(
+    State(state): State<LlmCatalogState>,
+    context: Option<Extension<PatTenantContext>>,
+    scope: Option<Extension<PatResourceScope>>,
+) -> impl IntoResponse {
+    let Some(refresher) = state.refresher.clone() else {
+        return no_refresh_source();
+    };
+    let Some(pending) = pending_publication(&state.catalog) else {
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "No model list update is pending." })))
+            .into_response();
+    };
+    let published = match published_providers(&state, &refresher, &pending).await {
+        Ok(published) => published,
+        Err(failure) => return refresh_failure_response(failure),
+    };
+    let stored = match state.catalog.list_providers() {
+        Ok(stored) => stored,
+        Err(e) => return catalog_error_response(e),
+    };
+    let providers = new_models(&stored, &published);
+    let removed = removed_models(&stored, &published);
+    let affected = affected_by(
+        &state,
+        &removed,
+        context
+            .as_ref()
+            .map(|Extension(context)| context),
+        scope
+            .as_ref()
+            .map(|Extension(scope)| scope),
+    )
+    .await;
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "version": pending.version,
+            "version_id": pending.version_id,
+            "new_model_count": counted_new_models(&providers),
+            "providers": providers,
+            "removed_models": removed,
+            "affected_pipes": affected,
+        })),
+    )
+        .into_response()
+}
+
 /// PUT /api/v1/llm-providers/refresh/mode
 ///
 /// Store whether the daily check installs a newer publication itself
@@ -240,15 +345,18 @@ pub struct UpdateModeRequest {
 /// refresh status. A body without a known `update_mode` answers `400`, as does
 /// an appliance without a refresh source. Waits for a running refresh, so an
 /// automatic install that has not written yet sees the new mode. Every change
-/// is a `security_audit` event with the caller and the old and new mode.
+/// is a `security_audit` event with the caller and the old and new mode. A
+/// switch from manual to automatic installs a pending publication at once,
+/// behind the guard of the daily check, in the background, so a caller that
+/// disconnects cannot cancel it.
 pub async fn set_refresh_mode(
     State(state): State<LlmCatalogState>,
     caller: Option<Extension<AuthGuardOk>>,
     request: Result<Json<UpdateModeRequest>, JsonRejection>,
 ) -> axum::response::Response {
-    if state.refresher.is_none() {
+    let Some(refresher) = state.refresher.clone() else {
         return no_refresh_source();
-    }
+    };
     let Ok(Json(request)) = request else {
         return (
             StatusCode::BAD_REQUEST,
@@ -279,6 +387,12 @@ pub async fn set_refresh_mode(
                 update_mode = request.update_mode.as_str(),
                 "Built-in LLM catalog update mode changed"
             );
+            if previous == UpdateMode::Manual && request.update_mode == UpdateMode::Automatic {
+                let post_install = state.post_install.clone();
+                tokio::spawn(async move {
+                    install_pending(&refresher, &post_install).await;
+                });
+            }
             (StatusCode::OK, Json(status_body(&state))).into_response()
         }
         Err(e) => catalog_error_response(e),
@@ -474,6 +588,14 @@ mod tests {
         directory: &tempfile::TempDir,
         refresh_url: Option<&str>,
     ) -> LlmCatalogState {
+        state_with_pipes(directory, refresh_url, None).await
+    }
+
+    async fn state_with_pipes(
+        directory: &tempfile::TempDir,
+        refresh_url: Option<&str>,
+        pipe_store: Option<Arc<crate::pipes::FileSystemPipeStore>>,
+    ) -> LlmCatalogState {
         let path = |name: &str| {
             directory
                 .path()
@@ -493,10 +615,236 @@ mod tests {
                         .unwrap(),
                 ),
                 rbac: Arc::new(RbacConfig::default()),
-                pipe_store: None,
+                pipe_store,
             }),
             catalog,
+            reviewed: Arc::default(),
         }
+    }
+
+    async fn review(
+        state: &LlmCatalogState,
+        context: Option<PatTenantContext>,
+    ) -> (StatusCode, Value) {
+        let response = review_update(State(state.clone()), context.map(Extension), None)
+            .await
+            .into_response();
+        (response.status(), body(response).await)
+    }
+
+    /// Record the publication `well` serves as pending.
+    async fn check(state: &LlmCatalogState) {
+        state
+            .refresher
+            .as_ref()
+            .unwrap()
+            .check_for_update(&state.catalog)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_the_review_lists_new_and_deprecated_models_and_the_affected_surfaces() {
+        use crate::llm_catalog::update_check::tests::{Well, pipes_using_gpt_4o};
+        let well = Well::start().await;
+        let _allowed = well.allow();
+        well.publish_document(
+            2,
+            &json!({ "providers": [{
+                "enum_value": "openai",
+                "name": "OpenAI",
+                "default_base_url": "https://api.openai.com/v1",
+                "models": [
+                    { "name": "gpt-4o", "value": "gpt-4o", "status": "deprecated", "retires_at": "2027-01-15T00:00:00Z", "replacement": "gpt-5" },
+                    { "name": "gpt-5", "value": "gpt-5" },
+                ],
+            }] }),
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let pipes = tempfile::tempdir().unwrap();
+        let state =
+            state_with_pipes(&directory, Some(&well.manifest_url()), Some(pipes_using_gpt_4o(&pipes).await)).await;
+        check(&state).await;
+
+        let (status, answer) = review(&state, None).await;
+
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["version"], "1.0.2");
+        assert_eq!(answer["version_id"], "agent-stream:2");
+        assert_eq!(answer["new_model_count"], 1);
+        assert_eq!(
+            answer["providers"],
+            json!([{
+                "enum_value": "openai",
+                "name": "OPENAI",
+                "installed": true,
+                "switched_on": true,
+                "models": [{ "value": "gpt-5", "name": "gpt-5" }],
+            }])
+        );
+        assert_eq!(
+            answer["removed_models"],
+            json!([{
+                "provider": "openai",
+                "provider_name": "OPENAI",
+                "value": "gpt-4o",
+                "name": "gpt-4o name",
+                "status": "deprecated",
+                "retires_at": "2027-01-15T00:00:00Z",
+                "replacement": "gpt-5",
+            }])
+        );
+        assert_eq!(answer["affected_pipes"][0]["pipe_id"], "alpha");
+        assert_eq!(
+            answer["affected_pipes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(status_of(&state).await["installed_version"], Value::Null, "the review installs nothing");
+    }
+
+    #[tokio::test]
+    async fn test_the_review_lists_only_affected_surfaces_the_caller_may_list() {
+        use crate::llm_catalog::update_check::tests::{Well, gpt_4o_retiring_soon};
+        let well = Well::start().await;
+        let _allowed = well.allow();
+        well.publish_models(2, gpt_4o_retiring_soon());
+        let directory = tempfile::tempdir().unwrap();
+        let pipes_directory = tempfile::tempdir().unwrap();
+        let pipe_store = crate::pipes::FileSystemPipeStore::new(
+            pipes_directory
+                .path()
+                .to_string_lossy()
+                .into_owned(),
+        )
+        .await
+        .unwrap();
+        for (id, tenant) in [("own", "tenant-a"), ("foreign", "tenant-b")] {
+            let mut pipe = crate::llm_catalog::guards::tests::surface_using(id, "gpt-4o");
+            pipe.tenant_id = Some(tenant.to_string());
+            pipe_store
+                .save(pipe)
+                .await
+                .unwrap();
+        }
+        let state = state_with_pipes(&directory, Some(&well.manifest_url()), Some(Arc::new(pipe_store))).await;
+        check(&state).await;
+        let pipe_ids = |answer: &Value| -> Vec<String> {
+            let mut ids: Vec<String> = answer["affected_pipes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|pipe| {
+                    pipe["pipe_id"]
+                        .as_str()
+                        .unwrap()
+                        .to_string()
+                })
+                .collect();
+            ids.sort();
+            ids
+        };
+
+        let (status, appliance) = review(&state, None).await;
+        let (_, scoped) = review(
+            &state,
+            Some(PatTenantContext {
+                token_id: "token-a".to_string(),
+                tenant_id: "tenant-a".to_string(),
+            }),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK, "{appliance}");
+        assert_eq!(pipe_ids(&appliance), vec!["foreign".to_string(), "own".to_string()]);
+        assert_eq!(pipe_ids(&scoped), vec!["own".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn test_the_review_answers_not_found_while_nothing_is_pending() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(&directory, Some(MANIFEST_URL)).await;
+        write_publications(&state.catalog, Some(&manifest(1, "https://well.example/c1.json", b"1")), None, false);
+
+        let (status, answer) = review(&state, None).await;
+
+        assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
+        assert_eq!(answer["error"], "No model list update is pending.");
+    }
+
+    #[tokio::test]
+    async fn test_without_a_refresh_source_there_is_no_review() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(&directory, None).await;
+        write_publications(&state.catalog, None, Some(&manifest(2, "https://well.example/c2.json", b"2")), false);
+
+        assert_eq!(review(&state, None).await.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn test_a_review_the_source_refuses_is_a_bad_gateway() {
+        use crate::llm_catalog::update_check::tests::Well;
+        let well = Well::start().await;
+        let _allowed = well.allow();
+        well.publish(2, 0.001);
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(&directory, Some(&well.manifest_url())).await;
+        let catalog_url = well
+            .manifest_url()
+            .replace("current.json", "catalogues/2.json");
+        write_publications(&state.catalog, None, Some(&manifest(2, &catalog_url, b"not the served catalog")), false);
+
+        let (status, answer) = review(&state, None).await;
+
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{answer}");
+    }
+
+    #[tokio::test]
+    async fn test_a_manual_install_of_a_list_retiring_a_used_model_succeeds() {
+        use crate::llm_catalog::update_check::tests::{Well, gpt_4o_retiring_soon, pipes_using_gpt_4o};
+        let well = Well::start().await;
+        let _allowed = well.allow();
+        well.publish_models(2, gpt_4o_retiring_soon());
+        let directory = tempfile::tempdir().unwrap();
+        let pipes = tempfile::tempdir().unwrap();
+        let state =
+            state_with_pipes(&directory, Some(&well.manifest_url()), Some(pipes_using_gpt_4o(&pipes).await)).await;
+        check(&state).await;
+        let (_, drawer) = review(&state, None).await;
+        assert_eq!(drawer["affected_pipes"][0]["pipe_id"], "alpha");
+
+        let response = refresh_builtin(State(state.clone()))
+            .await
+            .into_response();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body(response).await["outcome"], "updated");
+        let status = status_of(&state).await;
+        assert_eq!(status["installed_version"], "1.0.2");
+        assert_eq!(status["pending"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn test_a_switch_to_automatic_installs_the_pending_publication() {
+        use crate::llm_catalog::update_check::tests::Well;
+        let well = Well::start().await;
+        let _allowed = well.allow();
+        well.publish(2, 0.001);
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(&directory, Some(&well.manifest_url())).await;
+        check(&state).await;
+
+        let (status, answer) = put_mode(&state, r#"{"update_mode":"automatic"}"#).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while status_of(&state).await["installed_version"] != "1.0.2" {
+            assert!(tokio::time::Instant::now() < deadline, "the pending publication was not installed");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(status_of(&state).await["pending"], Value::Null);
     }
 
     async fn status_of(state: &LlmCatalogState) -> Value {

@@ -12,8 +12,9 @@
 //! Without a newer publication nothing is installed, so a rollback holds until
 //! the next publication. A guard refusal or a failed install leaves `llm.json`
 //! unchanged and notifies the holders of `llm_catalog.edit`; the next daily
-//! check tries again. Every install and guard refusal is a `security_audit`
-//! event.
+//! check tries again. A switch to automatic mode installs a pending
+//! publication at once, through the same guarded path. Every install and guard
+//! refusal is a `security_audit` event.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,7 +25,7 @@ use tracing::warn;
 use super::guards::{self, GuardRefusal, HoldReason};
 use super::install::PostInstall;
 use super::notifications::UpdateNotice;
-use super::refresh::{CatalogManifest, CatalogRefresher, RefreshFailureKind, RefreshOutcome};
+use super::refresh::{CatalogManifest, CatalogRefresher, RefreshFailureKind, RefreshOutcome, pending_publication};
 use super::review::{AnnouncedPublication, UpdateMode, read_record, record_announced, record_check};
 use super::store::LlmProviderCatalog;
 use crate::auth_manager::middleware::RbacGuard;
@@ -174,35 +175,6 @@ impl UpdateCheckTask {
         }
     }
 
-    /// Give catalog editors the `available` notice for `pending`, once per
-    /// publication: a publication the review record names as announced gets
-    /// none, so a deleted notice is not given again. The record names it only
-    /// once a notice was given.
-    async fn announce(
-        &self,
-        pending: CatalogManifest,
-    ) -> AutoInstall {
-        let catalog = &self.post_install.catalog;
-        let publication_sequence = pending.publication_sequence;
-        let publication = AnnouncedPublication {
-            publication_sequence,
-            version_id: pending.version_id.clone(),
-        };
-        let recorded = read_record(catalog).is_ok_and(|record| record.announced.as_ref() == Some(&publication));
-        let announced = !recorded
-            && self
-                .post_install
-                .notify(&UpdateNotice::available(pending))
-                .await;
-        if announced && let Err(e) = record_announced(catalog, publication) {
-            warn!(error = %e, "Model list announcement could not be recorded");
-        }
-        AutoInstall::Waiting {
-            publication_sequence,
-            announced,
-        }
-    }
-
     /// Check the manifest for a publication newer than the accepted one. In
     /// manual mode tell catalog editors about it; in automatic mode install
     /// it. A failed check is logged and counted by the check itself.
@@ -222,55 +194,105 @@ impl UpdateCheckTask {
             return AutoInstall::Nothing;
         };
         if update_mode(catalog) == UpdateMode::Manual {
-            return self.announce(pending).await;
+            return announce(&self.post_install, pending).await;
         }
-        let usage = self
-            .post_install
-            .usage()
+        install_guarded(&self.refresher, &self.post_install, pending).await
+    }
+}
+
+/// Give catalog editors the `available` notice for `pending`, once per
+/// publication: a publication the review record names as announced gets
+/// none, so a deleted notice is not given again. The record names it only
+/// once a notice was given.
+async fn announce(
+    post_install: &PostInstall,
+    pending: CatalogManifest,
+) -> AutoInstall {
+    let catalog = &post_install.catalog;
+    let publication_sequence = pending.publication_sequence;
+    let publication = AnnouncedPublication {
+        publication_sequence,
+        version_id: pending.version_id.clone(),
+    };
+    let recorded = read_record(catalog).is_ok_and(|record| record.announced.as_ref() == Some(&publication));
+    let announced = !recorded
+        && post_install
+            .notify(&UpdateNotice::available(pending))
             .await;
-        let guard = |stored: &[Value], published: &[Value]| -> Result<(), GuardRefusal> {
-            install_guard(catalog, stored, published, &usage, chrono::Utc::now())
-        };
-        match self
-            .refresher
-            .refresh_guarded(catalog, &guard)
-            .await
-        {
-            Ok(outcome) => {
-                let installed = match &outcome {
-                    RefreshOutcome::Updated { manifest, .. } => {
-                        audit("installed", manifest);
-                        AutoInstall::Installed {
-                            publication_sequence: manifest.publication_sequence,
-                        }
+    if announced && let Err(e) = record_announced(catalog, publication) {
+        warn!(error = %e, "Model list announcement could not be recorded");
+    }
+    AutoInstall::Waiting {
+        publication_sequence,
+        announced,
+    }
+}
+
+/// Install the newest publication behind [`install_guard`], then run the
+/// [`PostInstall`] steps. `pending` is the publication the last check found,
+/// named in the failure notice. A switch to manual before the install writes
+/// announces the publication instead. A guard refusal or a failed install
+/// leaves `llm.json` unchanged and notifies the holders of `llm_catalog.edit`.
+async fn install_guarded(
+    refresher: &CatalogRefresher,
+    post_install: &PostInstall,
+    pending: CatalogManifest,
+) -> AutoInstall {
+    let catalog = &post_install.catalog;
+    let usage = post_install.usage().await;
+    let guard = |stored: &[Value], published: &[Value]| -> Result<(), GuardRefusal> {
+        install_guard(catalog, stored, published, &usage, chrono::Utc::now())
+    };
+    match refresher
+        .refresh_guarded(catalog, &guard)
+        .await
+    {
+        Ok(outcome) => {
+            let installed = match &outcome {
+                RefreshOutcome::Updated { manifest, .. } => {
+                    audit("installed", manifest);
+                    AutoInstall::Installed {
+                        publication_sequence: manifest.publication_sequence,
                     }
-                    RefreshOutcome::Unchanged { .. } => AutoInstall::Nothing,
-                };
-                self.post_install
-                    .run(&outcome, true)
-                    .await;
-                installed
-            }
-            Err(failure) => match failure.held_back {
-                Some(held_back) if held_back.refusal.reason == HoldReason::ManualMode => {
-                    self.announce(held_back.manifest)
-                        .await
                 }
-                Some(held_back) => {
-                    audit("retirement_guard", &held_back.manifest);
-                    self.post_install
-                        .notify(&UpdateNotice::held_back(held_back.manifest.clone(), &held_back.refusal))
-                        .await;
-                    AutoInstall::HeldBack(held_back.refusal.reason)
-                }
-                None => {
-                    self.post_install
-                        .notify(&UpdateNotice::failed(pending, failure.kind))
-                        .await;
-                    AutoInstall::Failed(failure.kind)
-                }
-            },
+                RefreshOutcome::Unchanged { .. } => AutoInstall::Nothing,
+            };
+            post_install
+                .run(&outcome, true)
+                .await;
+            installed
         }
+        Err(failure) => match failure.held_back {
+            Some(held_back) if held_back.refusal.reason == HoldReason::ManualMode => {
+                announce(post_install, held_back.manifest).await
+            }
+            Some(held_back) => {
+                audit("retirement_guard", &held_back.manifest);
+                post_install
+                    .notify(&UpdateNotice::held_back(held_back.manifest.clone(), &held_back.refusal))
+                    .await;
+                AutoInstall::HeldBack(held_back.refusal.reason)
+            }
+            None => {
+                post_install
+                    .notify(&UpdateNotice::failed(pending, failure.kind))
+                    .await;
+                AutoInstall::Failed(failure.kind)
+            }
+        },
+    }
+}
+
+/// After a switch to automatic mode, install the publication a check recorded
+/// as pending, through the same guarded path as the daily check. Installs
+/// nothing when no publication is pending.
+pub(crate) async fn install_pending(
+    refresher: &CatalogRefresher,
+    post_install: &PostInstall,
+) -> AutoInstall {
+    match pending_publication(&post_install.catalog) {
+        Some(pending) => install_guarded(refresher, post_install, pending).await,
+        None => AutoInstall::Nothing,
     }
 }
 
@@ -387,14 +409,37 @@ pub(crate) mod tests {
             sequence: u64,
             input_price: f64,
         ) {
-            let bytes = serde_json::to_vec(&json!({ "providers": [{
-                "enum_value": "openai",
-                "name": "OpenAI",
-                "default_base_url": "https://api.openai.com/v1",
-                "models": [{ "name": "gpt-4o", "value": "gpt-4o", "cost_per_1k_input": input_price }]
-            }] }))
-            .unwrap();
-            self.publish_manifest(json!({
+            self.publish_models(
+                sequence,
+                json!([{ "name": "gpt-4o", "value": "gpt-4o", "cost_per_1k_input": input_price }]),
+            );
+        }
+
+        /// Publish an OpenAI provider holding `models`.
+        pub(crate) fn publish_models(
+            &self,
+            sequence: u64,
+            models: Value,
+        ) -> CatalogManifest {
+            self.publish_document(
+                sequence,
+                &json!({ "providers": [{
+                    "enum_value": "openai",
+                    "name": "OpenAI",
+                    "default_base_url": "https://api.openai.com/v1",
+                    "models": models
+                }] }),
+            )
+        }
+
+        /// Serve `document` as publication `sequence` and return its manifest.
+        pub(crate) fn publish_document(
+            &self,
+            sequence: u64,
+            document: &Value,
+        ) -> CatalogManifest {
+            let bytes = serde_json::to_vec(document).unwrap();
+            let manifest = json!({
                 "schema_version": 1,
                 "publication_sequence": sequence,
                 "version_id": format!("agent-stream:{sequence}"),
@@ -403,12 +448,41 @@ pub(crate) mod tests {
                 "sha256": hex::encode(Sha256::digest(&bytes)),
                 "size_bytes": bytes.len(),
                 "published_at": "2026-11-19T00:00:00Z",
-            }));
+            });
+            self.publish_manifest(manifest.clone());
             self.files
                 .lock()
                 .unwrap()
                 .insert(format!("catalogues/{sequence}.json"), bytes);
+            serde_json::from_value(manifest).unwrap()
         }
+    }
+
+    /// An OpenAI model `gpt-4o` that retires three days from now.
+    pub(crate) fn gpt_4o_retiring_soon() -> Value {
+        json!([{
+            "name": "gpt-4o",
+            "value": "gpt-4o",
+            "status": "deprecated",
+            "retires_at": chrono::Utc::now() + chrono::Duration::days(3),
+        }])
+    }
+
+    /// A Surface store holding one Surface that uses `gpt-4o`.
+    pub(crate) async fn pipes_using_gpt_4o(directory: &tempfile::TempDir) -> Arc<FileSystemPipeStore> {
+        let store = FileSystemPipeStore::new(
+            directory
+                .path()
+                .to_string_lossy()
+                .into_owned(),
+        )
+        .await
+        .unwrap();
+        store
+            .save(crate::llm_catalog::guards::tests::surface_using("alpha", "gpt-4o"))
+            .await
+            .unwrap();
+        Arc::new(store)
     }
 
     fn catalog(directory: &tempfile::TempDir) -> Arc<LlmProviderCatalog> {
@@ -759,6 +833,77 @@ pub(crate) mod tests {
 
         assert!(matches!(task.check_once().await, AutoInstall::Waiting { publication_sequence: 2, .. }));
         assert_eq!(input_price(&task), None);
+    }
+
+    #[tokio::test]
+    async fn test_a_switch_to_automatic_installs_the_pending_publication() {
+        let well = Well::start().await;
+        let _allowed = well.allow();
+        well.publish(2, 0.001);
+        let directory = tempfile::tempdir().unwrap();
+        let (task, _users) = task(&well, &directory, UpdateMode::Manual).await;
+        task.check_once().await;
+        set_update_mode(&task.post_install.catalog, UpdateMode::Automatic).unwrap();
+
+        let (installed, events) = security_audit_events(install_pending(&task.refresher, &task.post_install)).await;
+
+        assert_eq!(installed, AutoInstall::Installed { publication_sequence: 2 });
+        assert_eq!(input_price(&task), Some(0.001));
+        assert_eq!(pending_publication(&task.post_install.catalog), None);
+        assert_eq!(outcomes(&task, "admin").await, vec!["1.0.2:available", "1.0.2:installed"]);
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0]["outcome"], "installed");
+        assert_eq!(events[0]["actor_id"], AUTO_INSTALL_ACTOR);
+    }
+
+    #[tokio::test]
+    async fn test_a_switch_to_automatic_holds_back_a_pending_publication_the_guard_refuses() {
+        let well = Well::start().await;
+        let _allowed = well.allow();
+        well.publish_models(2, gpt_4o_retiring_soon());
+        let directory = tempfile::tempdir().unwrap();
+        let pipes = tempfile::tempdir().unwrap();
+        let (mut task, _users) = task(&well, &directory, UpdateMode::Manual).await;
+        task.post_install.pipe_store = Some(pipes_using_gpt_4o(&pipes).await);
+        task.check_once().await;
+        set_update_mode(&task.post_install.catalog, UpdateMode::Automatic).unwrap();
+
+        let (held, events) = security_audit_events(install_pending(&task.refresher, &task.post_install)).await;
+
+        assert_eq!(held, AutoInstall::HeldBack(HoldReason::Retirement));
+        let models = task
+            .post_install
+            .catalog
+            .list_providers()
+            .unwrap();
+        assert_eq!(models[0]["models"][0].get("status"), None, "llm.json should be unchanged");
+        assert_eq!(
+            pending_publication(&task.post_install.catalog).map(|pending| pending.publication_sequence),
+            Some(2)
+        );
+        assert_eq!(outcomes(&task, "admin").await, vec!["1.0.2:available", "1.0.2:held_back"]);
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0]["outcome"], "retirement_guard");
+    }
+
+    #[tokio::test]
+    async fn test_a_switch_to_automatic_with_nothing_pending_installs_nothing() {
+        let well = Well::start().await;
+        let _allowed = well.allow();
+        well.publish(2, 0.001);
+        let directory = tempfile::tempdir().unwrap();
+        let (task, _users) = task(&well, &directory, UpdateMode::Automatic).await;
+
+        let (nothing, events) = security_audit_events(install_pending(&task.refresher, &task.post_install)).await;
+
+        assert_eq!(nothing, AutoInstall::Nothing);
+        assert_eq!(input_price(&task), None);
+        assert!(events.is_empty(), "{events:?}");
+        assert!(
+            outcomes(&task, "admin")
+                .await
+                .is_empty()
+        );
     }
 
     #[tokio::test]
