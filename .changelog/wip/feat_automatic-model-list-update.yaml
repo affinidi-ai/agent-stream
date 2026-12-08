@@ -13,12 +13,13 @@ changes:
         reset attempt, refused or not, is a security_audit event llm_catalog_sequence_reset with the
         caller.
     - timestamp: '2026-11-30T09:00:00.000Z'
-      title: ⭐ Install newer model lists automatically
+      title: ⭐ Check for newer model lists daily
       description: >-
         When llm_catalog.refresh_url is set, which Atlas-managed appliances do by default, the Active
-        instance checks the manifest a few minutes after startup and then daily, and installs a
-        publication newer than the accepted one, so appliances no longer wait for an install click;
-        a rollback holds until the next publication. A guard holds back a publication that retires a
+        instance checks the manifest a few minutes after startup and then daily for a publication
+        newer than the accepted one. In automatic update mode it installs it; in manual mode, the
+        default, it waits for a catalog editor to install it. A rollback holds until the next
+        publication. In automatic mode, a guard holds back a publication that retires a
         model a Surface uses less than 14 days after the install, leaving llm.json unchanged; price
         changes never hold one back, and POST /api/v1/llm-providers/refresh skips the guard. Every
         approved user is notified of each install, and users who hold pipes.view are told which
@@ -216,7 +217,8 @@ changes:
     - timestamp: '2026-11-30T12:00:00.000Z'
       title: Remove Refresh Builtin Models from the Models page
       description: >-
-        The dashboard no longer runs a refresh: newer model lists install automatically, and
+        The Models page no longer has a Refresh Builtin Models button. In manual update mode a
+        catalog editor installs a waiting model list from its review (Update available), and
         POST /api/v1/llm-providers/refresh is unchanged for operators. The dashboard has no rollback
         button; POST /api/v1/llm-providers/refresh/rollback is unchanged.
   security:
