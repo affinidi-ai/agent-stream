@@ -21,6 +21,8 @@ pub(crate) enum HoldReason {
     Retirement,
     /// The update mode was switched to manual before the install wrote anything.
     ManualMode,
+    /// The source now serves a publication other than the one being installed.
+    Superseded,
 }
 
 impl HoldReason {
@@ -28,6 +30,7 @@ impl HoldReason {
         match self {
             Self::Retirement => "retirement",
             Self::ManualMode => "manual_mode",
+            Self::Superseded => "superseded",
         }
     }
 }

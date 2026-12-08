@@ -125,8 +125,7 @@ fn affinidi_well_publishes_model_lists(world: &mut SurfaceWorld) {
     world.model_list_source = true;
 }
 
-#[given("model list updates are automatic")]
-async fn model_list_updates_are_automatic(world: &mut SurfaceWorld) {
+async fn switch_model_list_updates_to_automatic(world: &mut SurfaceWorld) {
     world.ensure_operator().await;
     let response = world
         .admin_client()
@@ -136,19 +135,47 @@ async fn model_list_updates_are_automatic(world: &mut SurfaceWorld) {
     assert_eq!(response.body["update_mode"], "automatic", "the refresh status should report automatic updates");
 }
 
-#[when(expr = "Affinidi Well publishes model list {string} adding model {string}")]
-async fn affinidi_well_publishes_model_list(
+#[given("model list updates are automatic")]
+async fn model_list_updates_are_automatic(world: &mut SurfaceWorld) {
+    switch_model_list_updates_to_automatic(world).await;
+}
+
+#[when("model list updates are switched to automatic")]
+async fn model_list_updates_are_switched_to_automatic(world: &mut SurfaceWorld) {
+    switch_model_list_updates_to_automatic(world).await;
+}
+
+async fn publish_model_list(
     world: &mut SurfaceWorld,
-    version: String,
-    model: String,
+    version: &str,
+    model: &str,
 ) {
     world.ensure_operator().await;
     world
         .affinidi_well
         .as_ref()
         .expect("Affinidi Well should be running")
-        .publish_model_list(&version, &MockAffinidiWell::model_list_catalogue(&[&model]))
+        .publish_model_list(version, &MockAffinidiWell::model_list_catalogue(&[model]))
         .await;
+}
+
+#[when(expr = "Affinidi Well publishes model list {string} adding model {string}")]
+async fn affinidi_well_publishes_model_list(
+    world: &mut SurfaceWorld,
+    version: String,
+    model: String,
+) {
+    publish_model_list(world, &version, &model).await;
+}
+
+#[given(expr = "model list {string} adding model {string} waits to be installed")]
+async fn model_list_adding_model_waits(
+    world: &mut SurfaceWorld,
+    version: String,
+    model: String,
+) {
+    publish_model_list(world, &version, &model).await;
+    wait_for_status(world, "/pending/version", &version).await;
 }
 
 #[then(expr = "model list {string} is installed with model {string}")]
