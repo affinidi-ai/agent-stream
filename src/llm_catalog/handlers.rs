@@ -65,7 +65,7 @@ fn catalog_error_response(err: CatalogError) -> axum::response::Response {
 /// A refusal caused by what the refresh source served (or what its host
 /// resolves to) is a bad gateway; one caused by the stored catalog is a
 /// conflict. A storage failure is already logged with its detail by
-/// [`CatalogRefresher::refresh`].
+/// [`CatalogRefresher::refresh_guarded`].
 fn refresh_failure_response(failure: RefreshFailure) -> axum::response::Response {
     let (status, message) = match failure.kind {
         RefreshFailureKind::Storage => (StatusCode::INTERNAL_SERVER_ERROR, STORAGE_ERROR.to_string()),

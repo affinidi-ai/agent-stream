@@ -312,6 +312,7 @@ impl CatalogRefresher {
         self.allow_insecure_source
     }
 
+    #[cfg(test)]
     pub(crate) async fn refresh(
         &self,
         catalog: &LlmProviderCatalog,
