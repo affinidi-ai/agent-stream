@@ -4,9 +4,10 @@
 //! retired, and the local edits to built-in models the install replaces.
 //!
 //! `llm_catalog_review.json`, next to `llm.json`, records when the last update
-//! check succeeded and the update mode: whether the daily check installs a
-//! newer publication itself or waits for a catalog editor. The model catalog is
-//! appliance-wide, so the record is too.
+//! check succeeded, the update mode (whether the daily check installs a newer
+//! publication itself or waits for a catalog editor), and the last publication
+//! the check announced to catalog editors. The model catalog is appliance-wide,
+//! so the record is too.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -51,6 +52,15 @@ pub(crate) struct ReviewRecord {
     pub last_checked_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub update_mode: UpdateMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub announced: Option<AnnouncedPublication>,
+}
+
+/// A publication the daily check gave its `available` notice for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct AnnouncedPublication {
+    pub publication_sequence: u64,
+    pub version_id: String,
 }
 
 fn record_path(catalog: &LlmProviderCatalog) -> PathBuf {
@@ -102,6 +112,13 @@ pub(crate) fn set_update_mode(
     mode: UpdateMode,
 ) -> Result<UpdateMode, CatalogError> {
     update_record(catalog, |record| record.update_mode = mode).map(|previous| previous.update_mode)
+}
+
+pub(crate) fn record_announced(
+    catalog: &LlmProviderCatalog,
+    publication: AnnouncedPublication,
+) -> Result<(), CatalogError> {
+    update_record(catalog, |record| record.announced = Some(publication)).map(|_| ())
 }
 
 pub(super) fn text<'a>(
@@ -379,6 +396,34 @@ pub(crate) mod tests {
             ReviewRecord {
                 last_checked_at: Some(at),
                 update_mode: UpdateMode::Manual,
+                announced: None,
+            }
+        );
+    }
+
+    #[test]
+    fn test_an_announced_publication_is_recorded_beside_the_mode_and_last_check() {
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = catalog(&directory);
+        let at: DateTime<Utc> = "2026-12-01T08:00:00Z"
+            .parse()
+            .unwrap();
+        record_check(&catalog, at).unwrap();
+        set_update_mode(&catalog, UpdateMode::Automatic).unwrap();
+        let publication = |sequence: u64| AnnouncedPublication {
+            publication_sequence: sequence,
+            version_id: format!("agent-stream:{sequence}"),
+        };
+
+        record_announced(&catalog, publication(2)).unwrap();
+        record_announced(&catalog, publication(3)).unwrap();
+
+        assert_eq!(
+            read_record(&catalog).unwrap(),
+            ReviewRecord {
+                last_checked_at: Some(at),
+                update_mode: UpdateMode::Automatic,
+                announced: Some(publication(3)),
             }
         );
     }
@@ -418,6 +463,7 @@ pub(crate) mod tests {
             ReviewRecord {
                 last_checked_at: Some(at),
                 update_mode: UpdateMode::Automatic,
+                announced: None,
             }
         );
         assert_eq!(set_update_mode(&reloaded, UpdateMode::Manual).unwrap(), UpdateMode::Automatic);
@@ -447,6 +493,16 @@ pub(crate) mod tests {
         assert!(matches!(read_record(&catalog), Err(CatalogError::Io(_))));
         assert!(record_check(&catalog, Utc::now()).is_err());
         assert!(set_update_mode(&catalog, UpdateMode::Automatic).is_err());
+        assert!(
+            record_announced(
+                &catalog,
+                AnnouncedPublication {
+                    publication_sequence: 2,
+                    version_id: "agent-stream:2".to_string(),
+                }
+            )
+            .is_err()
+        );
     }
 
     #[test]

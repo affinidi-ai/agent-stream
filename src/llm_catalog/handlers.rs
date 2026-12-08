@@ -56,7 +56,9 @@ fn catalog_error_response(err: CatalogError) -> axum::response::Response {
 fn refresh_failure_response(failure: RefreshFailure) -> axum::response::Response {
     let (status, message) = match failure.kind {
         RefreshFailureKind::Storage => (StatusCode::INTERNAL_SERVER_ERROR, STORAGE_ERROR.to_string()),
-        RefreshFailureKind::Conflict | RefreshFailureKind::RetirementGuard => (StatusCode::CONFLICT, failure.message),
+        RefreshFailureKind::Conflict | RefreshFailureKind::RetirementGuard | RefreshFailureKind::ManualMode => {
+            (StatusCode::CONFLICT, failure.message)
+        }
         RefreshFailureKind::Transport
         | RefreshFailureKind::Validation
         | RefreshFailureKind::Rollback
@@ -236,8 +238,9 @@ pub struct UpdateModeRequest {
 /// Store whether the daily check installs a newer publication itself
 /// (`automatic`) or waits for a catalog editor (`manual`), and answer the new
 /// refresh status. A body without a known `update_mode` answers `400`, as does
-/// an appliance without a refresh source. Every change is a `security_audit`
-/// event with the caller and the old and new mode.
+/// an appliance without a refresh source. Waits for a running refresh, so an
+/// automatic install that has not written yet sees the new mode. Every change
+/// is a `security_audit` event with the caller and the old and new mode.
 pub async fn set_refresh_mode(
     State(state): State<LlmCatalogState>,
     caller: Option<Extension<AuthGuardOk>>,
@@ -257,7 +260,15 @@ pub async fn set_refresh_mode(
         .as_ref()
         .map(|Extension(AuthGuardOk(user_id))| user_id.as_str())
         .unwrap_or("unknown");
-    match set_update_mode(&state.catalog, request.update_mode) {
+    let changed = {
+        let _refresh = state
+            .catalog
+            .refresh_lock()
+            .lock()
+            .await;
+        set_update_mode(&state.catalog, request.update_mode)
+    };
+    match changed {
         Ok(previous) => {
             tracing::warn!(
                 target: "security_audit",

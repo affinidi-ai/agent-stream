@@ -132,7 +132,7 @@ capabilities, parameters and request profile. The catalog feeds:
 | `llm.json.bak` beside it | The built-in catalog before the last refresh that changed it. Written by a refresh (an install that changes nothing keeps the existing backup), restored by a rollback. |
 | `llm_catalog_refresh.json` beside it | The refresh record: the accepted publication, its `ETag`, every `version_id` seen and the SHA-256 of the installed `llm.json`. It can hold a signed catalog URL, so each write leaves it, and `llm.json`, readable and writable by the appliance's user only (mode `0600`). Removing it resets rollback protection; see [Refreshing the built-in catalog](#refreshing-the-built-in-catalog). |
 | `llm_catalog_published.json` beside it | The catalog the last install downloaded, as published, used to tell local edits to built-in models from the publication's own values. |
-| `llm_catalog_review.json` beside it | When the last update check succeeded. |
+| `llm_catalog_review.json` beside it | When the last update check succeeded, the update mode, and the last publication announced to catalog editors. |
 | `model_lifecycle_notices.json` beside it | The [lifecycle notices](MODEL_LIFECYCLE.md) already sent, per Surface, model and stage, so none repeats. |
 
 `LlmProviderCatalog` reads both from disk through a cache keyed on the two
@@ -346,7 +346,8 @@ local providers in `custom_llm.json`, which a refresh never touches.
   `security_audit` event `llm_catalog_update_mode` with `actor_id`,
   `previous_mode` and `update_mode` ([OBSERVABILITY.md](OBSERVABILITY.md)).
   Switching to automatic installs nothing at once; the next daily check
-  does.
+  does. The request waits for a running refresh, so an automatic install
+  that has not written anything yet sees a switch to manual and stops.
 - The URL is validated at startup (`LlmCatalogConfig::validate` in
   [`src/config/network.rs`](../src/config/network.rs)): it must be absolute,
   carry no credentials, use https and point at a public host. A plain http or
@@ -491,7 +492,7 @@ local providers in `custom_llm.json`, which a refresh never touches.
   `agent_stream_llm_catalog_refresh_total` by `result` (`updated`,
   `unchanged`, `transport_failure`, `validation_failure`,
   `rollback_rejection`, `hash_mismatch`, `storage_failure`, `conflict`, and
-  for the automatic install `retirement_guard`);
+  for the automatic install `retirement_guard` and `manual_mode`);
   `agent_stream_llm_catalog_publication_sequence` is the accepted sequence.
   A refusal caused by what the source served, or by what its host resolves
   to, answers `502` with the reason; `hash_mismatch` and `rollback_rejection`
@@ -578,12 +579,17 @@ check within five minutes.
 - In manual mode the pending publication gives each holder of
   `llm_catalog.edit` an `available` notice, once per publication: a later
   check that finds the same publication gives none, and a newer one gives
-  its own. Nothing is installed until a catalog editor runs
+  its own. The announced publication (`publication_sequence` and
+  `version_id`) is recorded as `announced` in `llm_catalog_review.json`, so
+  a notice a user deleted is not given again. Nothing is installed until a catalog editor runs
   `POST /api/v1/llm-providers/refresh`, which installs without the
   retirement guard. If the stored mode cannot be read, the check counts it as
   manual.
 - In automatic mode the pending publication is installed at once through the
-  refresh path above, with all its checks and merge rules.
+  refresh path above, with all its checks and merge rules. Before it writes
+  anything, the install reads the mode again; if it was switched to manual,
+  the install stops, is counted as `manual_mode`, and the publication is
+  announced as in manual mode.
 - Before an automatic install writes anything, the retirement guard runs on the downloaded
   catalog ([`src/llm_catalog/guards.rs`](../src/llm_catalog/guards.rs)): the
   install is held back when a model an existing Surface uses becomes retired,
@@ -616,12 +622,13 @@ check within five minutes.
   `published_at` and `models`; no URL or hash from the manifest. Each user gets
   one per publication (`publication_sequence` and `version_id`, so a new
   publication after a sequence reset gets its own) and outcome; a user who
-  deleted one gets it again on the next check that gives it.
+  deleted one gets it again on the next check that gives it, except an
+  `available` notice, which the check gives once per publication.
 
   | `outcome` | Recipients | Content |
   | --- | --- | --- |
   | `installed` | Every approved, not deleted dashboard user | Title "Model catalog updated to v{version}"; text "Model catalog v{version}, published {date}, was installed automatically." ("was installed." for `POST /api/v1/llm-providers/refresh`). `models`: installed models the list newly marks deprecated or retired. For holders of `pipes.view`, when Surfaces use one of those models, the text adds "Surfaces on this appliance are unchanged and still working.", says action is needed, and asks the user to choose another model before the retirement date without suggesting one. Models are listed earliest `retires_at` first. With one Surface, the text names it, the model and the date. With up to 5 Surfaces, it names the Surfaces using each model and that model's date. With more, it gives a Surface count and date for the first 3 models, then how many more models are retiring. `link` is `/llm`, the LLM Surfaces list. When no Surface is affected, the text adds "No Surface on this appliance is affected. No action needed." and carries no `link`. Holders of `llm_catalog.edit` also get `overwritten` (`provider`, `model`, `field`): local edits to built-in models the install replaced. |
-  | `available` | Approved, not deleted holders of `llm_catalog.edit` | Manual mode only. Title "New model list {version} available"; the text says the list is not installed until a catalog editor installs it from Models > Built-in Models, and that Surfaces keep their configured models. |
+  | `available` | Approved, not deleted holders of `llm_catalog.edit` | Manual mode only. Title "New model list {version} available"; the text says the list is not installed until a catalog editor installs it with `POST /api/v1/llm-providers/refresh`, and that Surfaces keep their configured models. |
   | `held_back` | Approved, not deleted holders of `llm_catalog.edit` | `reason` (`retirement`), `models` that tripped the guard and `surfaces`. |
   | `failed` | Approved, not deleted holders of `llm_catalog.edit` | The text names what stopped the install. |
 

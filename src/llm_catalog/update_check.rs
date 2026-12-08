@@ -25,11 +25,12 @@ use super::guards::{self, GuardRefusal, HoldReason};
 use super::install::PostInstall;
 use super::notifications::UpdateNotice;
 use super::refresh::{CatalogManifest, CatalogRefresher, RefreshFailureKind, RefreshOutcome};
-use super::review::{UpdateMode, read_record, record_check};
+use super::review::{AnnouncedPublication, UpdateMode, read_record, record_announced, record_check};
 use super::store::LlmProviderCatalog;
 use crate::auth_manager::middleware::RbacGuard;
 use crate::integrations::FileSystemNotificationStore;
 use crate::pipes::FileSystemPipeStore;
+use crate::pipes::model_usage::ModelUsageIndex;
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const CHECK_JITTER: Duration = Duration::from_secs(60 * 60);
@@ -100,6 +101,37 @@ fn audit(
     );
 }
 
+/// The stored update mode. An unreadable record counts as manual, so the
+/// check never installs on a mode it cannot read.
+fn update_mode(catalog: &LlmProviderCatalog) -> UpdateMode {
+    read_record(catalog)
+        .map(|record| record.update_mode)
+        .unwrap_or_else(|e| {
+            warn!(error = %e, "Model list update mode cannot be read; the check installs nothing");
+            UpdateMode::Manual
+        })
+}
+
+/// The guard of an automatic install. It runs under the refresh lock before
+/// anything is written, so it reads the update mode again: a switch to manual
+/// during the check holds the install back. Then the retirement guard runs.
+fn install_guard(
+    catalog: &LlmProviderCatalog,
+    stored: &[Value],
+    published: &[Value],
+    usage: &ModelUsageIndex,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(), GuardRefusal> {
+    if update_mode(catalog) == UpdateMode::Manual {
+        return Err(GuardRefusal {
+            reason: HoldReason::ManualMode,
+            models: Vec::new(),
+            surfaces: Vec::new(),
+        });
+    }
+    guards::check(stored, published, usage, now)
+}
+
 pub(crate) struct UpdateCheckTask {
     refresher: CatalogRefresher,
     post_install: PostInstall,
@@ -142,15 +174,33 @@ impl UpdateCheckTask {
         }
     }
 
-    /// The stored update mode. An unreadable record counts as manual, so the
-    /// check never installs on a mode it cannot read.
-    fn update_mode(&self) -> UpdateMode {
-        read_record(&self.post_install.catalog)
-            .map(|record| record.update_mode)
-            .unwrap_or_else(|e| {
-                warn!(error = %e, "Model list update mode cannot be read; the check installs nothing");
-                UpdateMode::Manual
-            })
+    /// Give catalog editors the `available` notice for `pending`, once per
+    /// publication: a publication the review record names as announced gets
+    /// none, so a deleted notice is not given again. The record names it only
+    /// once a notice was given.
+    async fn announce(
+        &self,
+        pending: CatalogManifest,
+    ) -> AutoInstall {
+        let catalog = &self.post_install.catalog;
+        let publication_sequence = pending.publication_sequence;
+        let publication = AnnouncedPublication {
+            publication_sequence,
+            version_id: pending.version_id.clone(),
+        };
+        let recorded = read_record(catalog).is_ok_and(|record| record.announced.as_ref() == Some(&publication));
+        let announced = !recorded
+            && self
+                .post_install
+                .notify(&UpdateNotice::available(pending))
+                .await;
+        if announced && let Err(e) = record_announced(catalog, publication) {
+            warn!(error = %e, "Model list announcement could not be recorded");
+        }
+        AutoInstall::Waiting {
+            publication_sequence,
+            announced,
+        }
     }
 
     /// Check the manifest for a publication newer than the accepted one. In
@@ -171,23 +221,15 @@ impl UpdateCheckTask {
         let Some(pending) = check.pending else {
             return AutoInstall::Nothing;
         };
-        if self.update_mode() == UpdateMode::Manual {
-            let publication_sequence = pending.publication_sequence;
-            let announced = self
-                .post_install
-                .notify(&UpdateNotice::available(pending))
-                .await;
-            return AutoInstall::Waiting {
-                publication_sequence,
-                announced,
-            };
+        if update_mode(catalog) == UpdateMode::Manual {
+            return self.announce(pending).await;
         }
         let usage = self
             .post_install
             .usage()
             .await;
         let guard = |stored: &[Value], published: &[Value]| -> Result<(), GuardRefusal> {
-            guards::check(stored, published, &usage, chrono::Utc::now())
+            install_guard(catalog, stored, published, &usage, chrono::Utc::now())
         };
         match self
             .refresher
@@ -210,11 +252,12 @@ impl UpdateCheckTask {
                 installed
             }
             Err(failure) => match failure.held_back {
+                Some(held_back) if held_back.refusal.reason == HoldReason::ManualMode => {
+                    self.announce(held_back.manifest)
+                        .await
+                }
                 Some(held_back) => {
-                    let label = match held_back.refusal.reason {
-                        HoldReason::Retirement => "retirement_guard",
-                    };
-                    audit(label, &held_back.manifest);
+                    audit("retirement_guard", &held_back.manifest);
                     self.post_install
                         .notify(&UpdateNotice::held_back(held_back.manifest.clone(), &held_back.refusal))
                         .await;
@@ -586,6 +629,117 @@ pub(crate) mod tests {
             }
         );
         assert_eq!(outcomes(&task, "admin").await, vec!["1.0.2:available", "1.0.3:available"]);
+        assert_eq!(input_price(&task), None);
+    }
+
+    #[tokio::test]
+    async fn test_a_deleted_available_notice_is_not_given_again_for_the_same_publication() {
+        let well = Well::start().await;
+        let _allowed = well.allow();
+        well.publish(2, 0.001);
+        let directory = tempfile::tempdir().unwrap();
+        let (task, _users) = task(&well, &directory, UpdateMode::Manual).await;
+        task.check_once().await;
+        let store = task
+            .post_install
+            .notifications
+            .as_ref()
+            .unwrap();
+        for notice in store
+            .list_for_user("admin", false)
+            .await
+            .unwrap()
+        {
+            store
+                .delete("admin", &notice.id)
+                .await
+                .unwrap();
+        }
+
+        assert_eq!(
+            task.check_once().await,
+            AutoInstall::Waiting {
+                publication_sequence: 2,
+                announced: false,
+            }
+        );
+        assert!(
+            outcomes(&task, "admin")
+                .await
+                .is_empty(),
+            "a deleted notice stays deleted"
+        );
+
+        well.publish(3, 0.002);
+        assert_eq!(
+            task.check_once().await,
+            AutoInstall::Waiting {
+                publication_sequence: 3,
+                announced: true,
+            }
+        );
+        assert_eq!(outcomes(&task, "admin").await, vec!["1.0.3:available"]);
+        assert_eq!(
+            read_record(&task.post_install.catalog)
+                .unwrap()
+                .announced,
+            Some(AnnouncedPublication {
+                publication_sequence: 3,
+                version_id: "agent-stream:3".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn test_the_install_guard_holds_back_once_the_mode_is_manual() {
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = catalog(&directory);
+        let usage = ModelUsageIndex::default();
+        let now = chrono::Utc::now();
+
+        set_update_mode(&catalog, UpdateMode::Automatic).unwrap();
+        assert_eq!(install_guard(&catalog, &[], &[], &usage, now), Ok(()));
+
+        set_update_mode(&catalog, UpdateMode::Manual).unwrap();
+        assert_eq!(
+            install_guard(&catalog, &[], &[], &usage, now),
+            Err(GuardRefusal {
+                reason: HoldReason::ManualMode,
+                models: Vec::new(),
+                surfaces: Vec::new(),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn test_a_switch_to_manual_before_the_write_installs_nothing() {
+        let well = Well::start().await;
+        let _allowed = well.allow();
+        well.publish(2, 0.001);
+        let directory = tempfile::tempdir().unwrap();
+        let (task, _users) = task(&well, &directory, UpdateMode::Automatic).await;
+        let catalog = &task.post_install.catalog;
+        let usage = ModelUsageIndex::default();
+        let switch_then_guard = |stored: &[Value], published: &[Value]| -> Result<(), GuardRefusal> {
+            set_update_mode(catalog, UpdateMode::Manual).unwrap();
+            install_guard(catalog, stored, published, &usage, chrono::Utc::now())
+        };
+
+        let failure = task
+            .refresher
+            .refresh_guarded(catalog, &switch_then_guard)
+            .await
+            .unwrap_err();
+
+        assert_eq!(failure.kind, RefreshFailureKind::ManualMode);
+        assert_eq!(
+            failure
+                .held_back
+                .map(|held_back| held_back
+                    .manifest
+                    .publication_sequence),
+            Some(2)
+        );
         assert_eq!(input_price(&task), None);
     }
 

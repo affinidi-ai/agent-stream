@@ -337,6 +337,7 @@ fn failure_text(kind: RefreshFailureKind) -> &'static str {
         RefreshFailureKind::Storage => "the appliance could not read or write its model list",
         RefreshFailureKind::Conflict => "the stored model list stops the install",
         RefreshFailureKind::RetirementGuard => "a guard held it back",
+        RefreshFailureKind::ManualMode => "the update mode was switched to manual",
     }
 }
 
@@ -405,7 +406,7 @@ fn message(
         UpdateOutcome::Available => (
             format!("New model list {version} available"),
             format!(
-                "Model list {version}, published {published}, is available. It is not installed until you install it from Models > Built-in Models. Installing it may deprecate, retire or change models your Surfaces use; Surfaces keep their configured models."
+                "Model list {version}, published {published}, is available. It is not installed until you install it with POST /api/v1/llm-providers/refresh. Installing it may deprecate, retire or change models your Surfaces use; Surfaces keep their configured models."
             ),
         ),
         UpdateOutcome::Installed => {
@@ -836,7 +837,7 @@ pub(crate) mod tests {
         assert_eq!(notices[0].title, "New model list 1.0.6 available");
         assert_eq!(
             notices[0].message,
-            "Model list 1.0.6, published 2026-11-19, is available. It is not installed until you install it from Models > Built-in Models. Installing it may deprecate, retire or change models your Surfaces use; Surfaces keep their configured models."
+            "Model list 1.0.6, published 2026-11-19, is available. It is not installed until you install it with POST /api/v1/llm-providers/refresh. Installing it may deprecate, retire or change models your Surfaces use; Surfaces keep their configured models."
         );
         assert_eq!(notices[0].metadata["outcome"], "available");
         assert_eq!(notices[0].metadata["version_id"], "agent-stream:6");
