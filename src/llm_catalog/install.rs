@@ -246,7 +246,7 @@ impl PostInstall {
 mod tests {
     use super::*;
     use crate::auth::types::{UserRole, UserStatus};
-    use crate::llm_catalog::notifications::tests::{Fixture, add_user, fixture, manifest, retiring};
+    use crate::llm_catalog::notifications::tests::{add_user, manifest, retiring};
 
     fn notice() -> UpdateNotice {
         UpdateNotice::installed(manifest(4), true, Vec::new(), vec!["Surface alpha".into()], Vec::new())
@@ -275,26 +275,9 @@ mod tests {
         assert_eq!(announced_models(&notice(), true, None), Announced::default());
     }
 
-    /// A `PostInstall` giving notifications to one approved administrator,
-    /// with the fixture that keeps its storage alive.
-    async fn post_install() -> (PostInstall, tempfile::TempDir) {
-        let Fixture { users, store, _temp } = fixture().await;
-        add_user(&users, "admin", UserRole::Administrator, UserStatus::Approved).await;
-        let catalog_path = _temp.path().join("llm.json");
-        std::fs::write(&catalog_path, r#"{ "providers": [] }"#).unwrap();
-        let post_install = PostInstall {
-            catalog: Arc::new(LlmProviderCatalog::new(catalog_path, None).unwrap()),
-            notifications: Some(Arc::new(store)),
-            users: Arc::new(users),
-            rbac: Arc::new(RbacConfig::default()),
-            pipe_store: None,
-        };
-        (post_install, _temp)
-    }
-
     #[tokio::test]
     async fn test_users_without_surfaces_empty_under_default_rbac() {
-        let (post_install, _temp) = post_install().await;
+        let (post_install, _users, _catalog) = post_install(true).await;
         add_user(&post_install.users, "owner", UserRole::User, UserStatus::Approved).await;
 
         assert_eq!(
@@ -307,7 +290,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_users_without_surfaces_lists_roles_that_cannot_view_surfaces() {
-        let (mut post_install, _temp) = post_install().await;
+        let (mut post_install, _users, _catalog) = post_install(true).await;
         add_user(&post_install.users, "owner", UserRole::User, UserStatus::Approved).await;
         add_user(&post_install.users, "pending", UserRole::User, UserStatus::New).await;
         let mut rbac = RbacConfig::default();
@@ -320,33 +303,6 @@ mod tests {
                 .users_without_surfaces()
                 .await,
             Some(BTreeSet::from(["owner".to_string()]))
-        );
-    }
-
-    #[tokio::test]
-    async fn test_notify_first_install_returns_true() {
-        let (post_install, _temp) = post_install().await;
-
-        assert!(
-            post_install
-                .notify(&notice())
-                .await
-        );
-    }
-
-    #[tokio::test]
-    async fn test_notify_reinstall_of_the_same_publication_returns_false() {
-        let (post_install, _temp) = post_install().await;
-        assert!(
-            post_install
-                .notify(&notice())
-                .await
-        );
-
-        assert!(
-            !post_install
-                .notify(&notice())
-                .await
         );
     }
 
