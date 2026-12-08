@@ -37,43 +37,44 @@ export const CHIP_LIMIT = 12;
 /** Removed models listed before "Show all". */
 export const REMOVED_LIMIT = 5;
 
-const ProviderGroup: React.FC<{ provider: ReviewProvider }> = ({ provider }) => {
+const ModelChips: React.FC<{ provider: ReviewProvider }> = ({ provider }) => {
   const [showAll, setShowAll] = useState(false);
   const hidden = provider.models.length - CHIP_LIMIT;
   const models = showAll || hidden <= 0 ? provider.models : provider.models.slice(0, CHIP_LIMIT);
   return (
-    <div
-      className="llm-update-group"
-      data-testid={`llm-update-provider-row-${provider.enum_value}`}
-    >
-      <div className="llm-update-group-header">
-        <span>{provider.name}</span>
-        <span className="badge rounded-pill text-bg-primary">+{provider.models.length}</span>
-      </div>
-      <ul className="llm-update-chips" aria-label={`${provider.name} new models`}>
-        {models.map(model => (
-          <li key={model.value} className="llm-update-chip" title={model.name}>
-            {model.value}
-            <span className="llm-update-chip-tag">New</span>
-          </li>
-        ))}
-        {hidden > 0 && (
-          <li>
-            <button
-              type="button"
-              className="llm-update-chip-more"
-              aria-expanded={showAll}
-              onClick={() => setShowAll(value => !value)}
-              data-testid={`llm-update-provider-toggle-${provider.enum_value}`}
-            >
-              {showAll ? 'Show fewer' : `and ${hidden} more`}
-            </button>
-          </li>
-        )}
-      </ul>
-    </div>
+    <ul className="llm-update-chips" aria-label={`${provider.name} new models`}>
+      {models.map(model => (
+        <li key={model.value} className="llm-update-chip" title={model.name}>
+          {model.value}
+          <span className="llm-update-chip-tag">New</span>
+        </li>
+      ))}
+      {hidden > 0 && (
+        <li>
+          <button
+            type="button"
+            className="llm-update-chip-more"
+            aria-expanded={showAll}
+            onClick={() => setShowAll(value => !value)}
+            data-testid={`llm-update-provider-toggle-${provider.enum_value}`}
+          >
+            {showAll ? 'Show fewer' : `and ${hidden} more`}
+          </button>
+        </li>
+      )}
+    </ul>
   );
 };
+
+const ProviderGroup: React.FC<{ provider: ReviewProvider }> = ({ provider }) => (
+  <div className="llm-update-group" data-testid={`llm-update-provider-row-${provider.enum_value}`}>
+    <div className="llm-update-group-header">
+      <span>{provider.name}</span>
+      <span className="badge rounded-pill text-bg-primary">+{provider.models.length}</span>
+    </div>
+    <ModelChips provider={provider} />
+  </div>
+);
 
 const SummaryTile: React.FC<{ value: number; label: string; testId: string }> = ({
   value,
@@ -355,6 +356,7 @@ const ModelListReviewDrawer: React.FC<Props> = ({
                           {provider.models.length === 1 ? 'model' : 'models'}
                         </span>
                       </div>
+                      <ModelChips provider={provider} />
                       <small className="text-muted">
                         Arrives disabled. An admin can enable it from its provider page.
                       </small>

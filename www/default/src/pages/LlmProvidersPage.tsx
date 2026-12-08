@@ -20,6 +20,7 @@ import {
   AUTO_INSTALL_POLLS,
   AUTO_INSTALL_POLL_MS,
   STALE_REVIEW_TEXT,
+  STATUS_POLL_MS,
   catalogVersionText,
   showUpdateButton,
   type PendingPublication,
@@ -131,14 +132,20 @@ const LlmProvidersPage: React.FC = () => {
     loadRefreshStatus();
   }, [loadProviders, loadCustomProviders, loadRefreshStatus]);
 
+  useEffect(() => {
+    if (!canUpdate || autoInstall) return;
+    const timer = window.setInterval(loadRefreshStatus, STATUS_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [canUpdate, autoInstall, loadRefreshStatus]);
+
   const pendingVersionId = status?.pending?.version_id ?? null;
   useEffect(() => {
     pendingRef.current = pendingVersionId;
     setReview(null);
-    if (updateShown && pendingVersionId) {
+    if (drawerOpen && updateShown && pendingVersionId) {
       loadReview(pendingVersionId);
     }
-  }, [updateShown, pendingVersionId, loadReview]);
+  }, [drawerOpen, updateShown, pendingVersionId, loadReview]);
 
   // After a switch to automatic, the backend installs the pending list in the background:
   // follow it until the list is installed or held back, then reload the providers.
@@ -222,7 +229,9 @@ const LlmProvidersPage: React.FC = () => {
     setInstallError(null);
     setRefreshMsg(null);
     try {
-      const res = await apiClient.post<RefreshResponse>('/llm-providers/refresh');
+      const res = await apiClient.post<RefreshResponse>('/llm-providers/refresh', {
+        version_id: review?.version_id ?? pendingVersionId,
+      });
       setRefreshMsg(refreshMessage(res.data));
       setPreviousVersion(status?.installed_version ?? null);
       setInstalledReview(review?.version === res.data.version ? review : null);
@@ -232,6 +241,7 @@ const LlmProvidersPage: React.FC = () => {
       await Promise.all([loadProviders(), loadRefreshStatus()]);
     } catch (e) {
       setInstallError(e instanceof Error ? apiErrorText(e.message) : 'Failed to update model list');
+      loadRefreshStatus();
     } finally {
       setUpdating(false);
     }
@@ -356,6 +366,7 @@ const LlmProvidersPage: React.FC = () => {
                     type="button"
                     className="btn-close"
                     aria-label="Dismiss"
+                    data-testid="llm-refresh-dismiss-button"
                     onClick={() => setRefreshMsg(null)}
                   ></button>
                 </div>

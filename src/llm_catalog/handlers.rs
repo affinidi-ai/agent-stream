@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tracing::info;
 
+use super::guards::{GuardRefusal, HoldReason};
 use super::install::PostInstall;
 use super::refresh::{
     CatalogManifest, CatalogRefresher, RefreshFailure, RefreshFailureKind, RefreshOutcome, installed_publication,
@@ -465,6 +466,12 @@ pub async fn set_refresh_mode(
     }
 }
 
+/// The publication a caller reviewed before installing.
+#[derive(Deserialize)]
+pub struct RefreshRequest {
+    version_id: String,
+}
+
 /// POST /api/v1/llm-providers/refresh
 ///
 /// Read the manifest at `llm_catalog.refresh_url`, download the catalog it
@@ -474,14 +481,43 @@ pub async fn set_refresh_mode(
 /// retirement guard of the daily check does not apply, so an operator can
 /// install a publication they held back. After an accepted publication the
 /// [`PostInstall`] steps run in the background, so a caller that disconnects
-/// cannot cancel them once `llm.json` is replaced.
-pub async fn refresh_builtin(State(state): State<LlmCatalogState>) -> impl IntoResponse {
+/// cannot cancel them once `llm.json` is replaced. A body naming the reviewed
+/// `version_id` refuses, with `409`, a source now serving another publication;
+/// a body that names none is a `400`. Without a body any publication installs.
+pub async fn refresh_builtin(
+    State(state): State<LlmCatalogState>,
+    request: axum::body::Bytes,
+) -> impl IntoResponse {
     let Some(refresher) = state.refresher.clone() else {
         return no_refresh_source();
     };
+    let reviewed = if request.is_empty() {
+        None
+    } else {
+        match serde_json::from_slice::<RefreshRequest>(&request) {
+            Ok(request) => Some(request.version_id),
+            Err(_) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": "`version_id` must be a string." })),
+                )
+                    .into_response();
+            }
+        }
+    };
+    let guard = |candidate: &CatalogManifest, _: &[Value], _: &[Value]| -> Result<(), GuardRefusal> {
+        match &reviewed {
+            Some(version_id) if *version_id != candidate.version_id => Err(GuardRefusal {
+                reason: HoldReason::Superseded,
+                models: Vec::new(),
+                surfaces: Vec::new(),
+            }),
+            _ => Ok(()),
+        }
+    };
 
     let result = refresher
-        .refresh(&state.catalog)
+        .refresh_guarded(&state.catalog, &guard)
         .await;
     if let Ok(outcome) = &result {
         let post_install = state.post_install.clone();
@@ -1036,7 +1072,7 @@ mod tests {
         let (_, drawer) = review(&state, None).await;
         assert_eq!(drawer["affected_pipes"][0]["pipe_id"], "alpha");
 
-        let response = refresh_builtin(State(state.clone()))
+        let response = refresh_builtin(State(state.clone()), axum::body::Bytes::new())
             .await
             .into_response();
 
@@ -1209,7 +1245,7 @@ mod tests {
             .unwrap();
         assert_eq!(status_of(&state).await["pending"]["version"], "1.0.2");
 
-        let response = refresh_builtin(State(state.clone()))
+        let response = refresh_builtin(State(state.clone()), axum::body::Bytes::new())
             .await
             .into_response();
 
@@ -1225,10 +1261,68 @@ mod tests {
         let state = state(&directory, None).await;
 
         assert_eq!(status_of(&state).await["available"], false);
-        let response = refresh_builtin(State(state))
+        let response = refresh_builtin(State(state), axum::body::Bytes::new())
             .await
             .into_response();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    async fn install_reviewed(
+        state: &LlmCatalogState,
+        payload: &'static str,
+    ) -> (StatusCode, Value) {
+        let response = refresh_builtin(State(state.clone()), axum::body::Bytes::from_static(payload.as_bytes()))
+            .await
+            .into_response();
+        let status = response.status();
+        (status, body(response).await)
+    }
+
+    #[tokio::test]
+    async fn test_an_install_of_the_reviewed_publication_succeeds() {
+        use crate::llm_catalog::update_check::tests::Well;
+        let well = Well::start().await;
+        let _allowed = well.allow();
+        well.publish(2, 0.001);
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(&directory, Some(&well.manifest_url())).await;
+        check(&state).await;
+
+        let (status, answer) = install_reviewed(&state, r#"{"version_id":"agent-stream:2"}"#).await;
+
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["outcome"], "updated");
+        assert_eq!(status_of(&state).await["installed_version"], "1.0.2");
+    }
+
+    #[tokio::test]
+    async fn test_an_install_refuses_a_publication_other_than_the_reviewed_one() {
+        use crate::llm_catalog::update_check::tests::Well;
+        let well = Well::start().await;
+        let _allowed = well.allow();
+        well.publish(2, 0.001);
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(&directory, Some(&well.manifest_url())).await;
+        check(&state).await;
+        let before = status_of(&state).await["installed_version"].clone();
+        well.publish(3, 0.002);
+
+        let (status, answer) = install_reviewed(&state, r#"{"version_id":"agent-stream:2"}"#).await;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+        assert_eq!(answer["error"], "the source now serves publication 3, not the pending one");
+        assert_eq!(status_of(&state).await["installed_version"], before);
+    }
+
+    #[tokio::test]
+    async fn test_an_install_body_without_a_version_id_is_a_bad_request() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(&directory, Some(MANIFEST_URL)).await;
+
+        for payload in ["{}", r#"{"version_id":2}"#, "not json"] {
+            let (status, answer) = install_reviewed(&state, payload).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}: {answer}");
+        }
     }
 
     #[tokio::test]

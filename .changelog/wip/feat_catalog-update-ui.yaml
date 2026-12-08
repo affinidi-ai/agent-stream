@@ -4,16 +4,25 @@ changes:
     - timestamp: '2026-12-08T00:00:00.000Z'
       title: Choose manual or automatic model list updates on the Models page
       description: >-
-        Models > Built-in Models shows holders of llm_catalog.edit a Model list updates strip with a
-        Manual or Automatic choice for the appliance's update mode, hidden when no refresh URL is set. The appliance checks daily, and
-        installs wait for a catalog editor unless the mode is automatic.
+        Models > Built-in Models shows holders of llm_catalog.edit an Automatically apply model list
+        strip with a Manual or Automatic choice for the appliance's update mode and one description
+        for both, hidden when no refresh URL is set. The appliance checks daily, and installs wait
+        for a catalog editor unless the mode is automatic.
     - timestamp: '2026-12-08T00:00:00.000Z'
       title: Review and install a pending model list from the dashboard
       description: >-
-        In manual mode, a pending model list shows Update available on Models > Built-in Models. It
-        opens a review of the models the list adds, deprecates and retires and the Surfaces that use
-        them, and installs the list on request. The "New model list available" notification links
-        catalog editors to that page.
+        In manual mode, a pending model list shows Update available on Models > Built-in Models,
+        also when it is found while the page is open. It opens a review, reloaded each time it
+        opens, of the models the list adds, deprecates and retires, the models of new providers,
+        and the Surfaces that use them, and installs the list on request. The "New model list
+        available" notification links catalog editors to that page.
+    - timestamp: '2026-12-08T14:00:00.000Z'
+      title: Install only the reviewed model list with POST /llm-providers/refresh
+      description: >-
+        POST /api/v1/llm-providers/refresh accepts an optional body naming the reviewed version_id.
+        When the source now serves another publication, the refresh answers 409 and installs
+        nothing, so the dashboard never installs a list the editor did not review. A refresh
+        without a body installs as before.
   changed: []
   fixed:
     - timestamp: '2026-12-08T00:00:00.000Z'

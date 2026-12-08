@@ -46,6 +46,8 @@ export interface UpdateReview {
 /** Status polls after a switch to automatic, and the gap between them. */
 export const AUTO_INSTALL_POLLS = 10;
 export const AUTO_INSTALL_POLL_MS = 3000;
+/** How often an open Models page reloads the refresh status to pick up a new pending list. */
+export const STATUS_POLL_MS = 60_000;
 
 export const STALE_REVIEW_TEXT =
   'The waiting model list changed while you were reviewing it. Its review reloads shortly.';

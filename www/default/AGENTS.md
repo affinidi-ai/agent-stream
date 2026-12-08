@@ -438,7 +438,9 @@ The Built-In card shows holders of `llm_catalog.edit`, while `GET /llm-providers
 answers `available: true`:
 
 - in its header, the installed model list and when it was last checked, as a relative time
-  (`llm-catalog-version`);
+  (`llm-catalog-version`). The page reloads the status every `STATUS_POLL_MS` (60 s) while it
+  is open, except while it follows an automatic install, so a list found pending later shows
+  **Update available** without a reload;
 - above the table, the **Automatically apply model list** strip (`UpdateModeStrip.tsx`,
   `llm-update-mode`): one description for both modes (`llm-update-mode-description`,
   `UPDATE_MODE_DESCRIPTION`) and inline **Manual** / **Automatic** radios (`form-check-inline`, as on
@@ -453,8 +455,9 @@ answers `available: true`:
   primary **Update available · {version}** button (`llm-update-available-button`, download
   icon). It opens the review drawer (`llm-update-drawer`,
   `ModelListReviewDrawer.tsx`, a react-bootstrap `Offcanvas` from the right,
-  `min(720px, 100vw)` wide) built from `GET /llm-providers/refresh/review`. The review is
-  cleared whenever `pending.version_id` changes; a review whose `version_id` is not the
+  `min(720px, 100vw)` wide) built from `GET /llm-providers/refresh/review`. The review loads
+  each time the drawer opens, so reopening it shows current Surfaces and retries a failed
+  review. It is cleared whenever the drawer closes or `pending.version_id` changes; a review whose `version_id` is not the
   pending one is dropped, shows `STALE_REVIEW_TEXT` and reloads the status, so Install stays
   disabled until the matching review arrives:
   - Four summary tiles: new models for your providers (`llm-update-count`), new providers
@@ -463,7 +466,8 @@ answers `available: true`:
   - New models per switched-on provider (`llm-update-provider-row-<enum>`, chips styled in
     `ModelListReviewDrawer.css`, first `CHIP_LIMIT` (12) then **and N more**
     (`llm-update-provider-toggle-<enum>`)), new models of switched-off providers folded in
-    `llm-update-not-used`, and new providers, which arrive disabled.
+    `llm-update-not-used`, and new providers, which arrive disabled and list their models as
+    the same chips.
   - **Being removed** (`llm-update-removed`, rows `llm-update-removed-row-<provider>-<model>`,
     first `REMOVED_LIMIT` (5) then **Show all N** (`llm-update-removed-toggle`)).
   - **Affected Surfaces** (`llm-update-affected`), grouped by model, each Surface with
@@ -471,9 +475,11 @@ answers `available: true`:
     `llm-update-affected-none`.
   - The footer shows `INSTALL_NOTE`, **Not now** (`llm-update-not-now-button`) and **Install
     model list {version}** (`llm-refresh-update`), which calls `POST /llm-providers/refresh`
-    without a confirm dialog and skips the retirement guard. An install error stays in the
-    drawer (`llm-install-error`); on success the drawer closes, `refreshMessage` shows in the
-    card (`llm-refresh-msg`), and the providers and status reload.
+    with the reviewed `version_id`, without a confirm dialog, and skips the retirement guard.
+    The backend answers `409` when the source now serves another list. An install error stays
+    in the drawer (`llm-install-error`) and reloads the status; on success the drawer closes,
+    `refreshMessage` shows in the card (`llm-refresh-msg`, dismissed with
+    `llm-refresh-dismiss-button`), and the providers and status reload.
 - after an install, **What changed** (`llm-update-changes-button`) reopens the drawer for the
   installed list, with **Done** (`llm-update-done-button`).
 

@@ -7,6 +7,7 @@ import {
   AUTO_INSTALL_POLLS,
   AUTO_INSTALL_POLL_MS,
   STALE_REVIEW_TEXT,
+  STATUS_POLL_MS,
 } from '../LlmProvidersPage/updateReview';
 import { apiClient } from '../../api';
 
@@ -159,10 +160,14 @@ const renderPage = () =>
     </MemoryRouter>
   );
 
+const reviewCalls = () => mockGet.mock.calls.filter(([url]) => url === REVIEW_PATH).length;
+
 const openDrawer = async () => {
-  await waitFor(() => expect(mockGet).toHaveBeenCalledWith(REVIEW_PATH));
   fireEvent.click(await screen.findByTestId(UPDATE_BUTTON));
-  return screen.findByTestId(DRAWER);
+  await waitFor(() => expect(mockGet).toHaveBeenCalledWith(REVIEW_PATH));
+  const drawer = await screen.findByTestId(DRAWER);
+  await waitFor(() => expect(screen.getByTestId('llm-update-count')).toBeInTheDocument());
+  return drawer;
 };
 
 describe('LlmProvidersPage', () => {
@@ -341,6 +346,43 @@ describe('LlmProvidersPage', () => {
         `Update available · ${PENDING.version}`
       );
       expect(screen.queryByTestId(DRAWER)).not.toBeInTheDocument();
+      expect(mockGet).not.toHaveBeenCalledWith(REVIEW_PATH);
+    });
+
+    describe('while the page stays open', () => {
+      beforeEach(() => jest.useFakeTimers());
+      afterEach(() => jest.useRealTimers());
+
+      it('shows the button once a later status check finds a pending list', async () => {
+        let pending: typeof PENDING | null = null;
+        mockGet.mockImplementation((url: string) => serveResponse(url, { pending }));
+        renderPage();
+        await screen.findByTestId(MODE_STRIP);
+        expect(screen.queryByTestId(UPDATE_BUTTON)).not.toBeInTheDocument();
+
+        pending = PENDING;
+        await act(async () => {
+          jest.advanceTimersByTime(STATUS_POLL_MS);
+        });
+
+        expect(await screen.findByTestId(UPDATE_BUTTON)).toHaveTextContent(
+          `Update available · ${PENDING.version}`
+        );
+      });
+
+      it('does not poll the status for a user without llm_catalog.edit', async () => {
+        mockPermissions = {};
+        serve();
+        renderPage();
+        await waitFor(() => expect(mockGet).toHaveBeenCalledWith(STATUS_PATH));
+        const statusCalls = mockGet.mock.calls.filter(([url]) => url === STATUS_PATH).length;
+
+        await act(async () => {
+          jest.advanceTimersByTime(STATUS_POLL_MS * 2);
+        });
+
+        expect(mockGet.mock.calls.filter(([url]) => url === STATUS_PATH).length).toBe(statusCalls);
+      });
     });
 
     it('hides the button and fetches no review in automatic mode', async () => {
@@ -396,7 +438,45 @@ describe('LlmProvidersPage', () => {
       expect(screen.getByTestId('llm-update-provider-row-newco')).toHaveTextContent(
         'Arrives disabled'
       );
+      const newcoChips = within(screen.getByRole('list', { name: 'NewCo new models' }));
+      expect(newcoChips.getAllByRole('listitem').map(chip => chip.textContent)).toEqual(['x1New']);
       expect(screen.getByTestId(INSTALL)).toHaveTextContent('Install model list 1.0.4');
+    });
+
+    it('reloads the review each time the drawer opens', async () => {
+      serve();
+      renderPage();
+      await openDrawer();
+      expect(reviewCalls()).toBe(1);
+
+      fireEvent.click(screen.getByTestId('llm-update-not-now-button'));
+      await waitFor(() => expect(screen.queryByTestId(DRAWER)).not.toBeInTheDocument());
+      await openDrawer();
+
+      expect(reviewCalls()).toBe(2);
+    });
+
+    it('retries a failed review when the drawer is opened again', async () => {
+      let failing = true;
+      mockGet.mockImplementation((url: string) =>
+        url === REVIEW_PATH && failing
+          ? Promise.reject(new Error('Request failed 502 - {"error":"The source is down."}'))
+          : serveResponse(url)
+      );
+      renderPage();
+      fireEvent.click(await screen.findByTestId(UPDATE_BUTTON));
+      expect(await screen.findByTestId('llm-update-review-error')).toHaveTextContent(
+        'The source is down.'
+      );
+      expect(screen.getByTestId(INSTALL)).toBeDisabled();
+
+      failing = false;
+      fireEvent.click(screen.getByTestId('llm-update-not-now-button'));
+      await waitFor(() => expect(screen.queryByTestId(DRAWER)).not.toBeInTheDocument());
+      await openDrawer();
+
+      expect(screen.queryByTestId('llm-update-review-error')).not.toBeInTheDocument();
+      expect(screen.getByTestId(INSTALL)).toBeEnabled();
     });
 
     it('lists the models being removed and the Surfaces that use them', async () => {
@@ -531,10 +611,11 @@ describe('LlmProvidersPage', () => {
 
       fireEvent.click(screen.getByTestId(INSTALL));
 
-      expect(mockPost).toHaveBeenCalledWith(STATUS_PATH);
+      expect(mockPost).toHaveBeenCalledWith(STATUS_PATH, { version_id: PENDING.version_id });
       expect(await screen.findByTestId('llm-refresh-msg')).toHaveTextContent(
         'Built-in models refreshed to catalog 1.0.4 — 12 providers, 1 added disabled.'
       );
+      expect(screen.getByTestId('llm-refresh-dismiss-button')).toBeInTheDocument();
       await waitFor(() =>
         expect(mockGet.mock.calls.filter(([url]) => url === STATUS_PATH).length).toBeGreaterThan(
           statusCalls
@@ -567,6 +648,29 @@ describe('LlmProvidersPage', () => {
       );
       expect(screen.getByTestId(DRAWER)).toBeInTheDocument();
       expect(screen.getByTestId(UPDATE_BUTTON)).toBeInTheDocument();
+    });
+
+    it('reloads the status when the source now serves another list', async () => {
+      serve();
+      mockPost.mockRejectedValue(
+        new Error(
+          'Request failed 409 - {"error":"the source now serves publication 5, not the pending one"}'
+        )
+      );
+      renderPage();
+      await openDrawer();
+      const statusCalls = mockGet.mock.calls.filter(([url]) => url === STATUS_PATH).length;
+
+      fireEvent.click(screen.getByTestId(INSTALL));
+
+      expect(await screen.findByTestId('llm-install-error')).toHaveTextContent(
+        'the source now serves publication 5, not the pending one'
+      );
+      await waitFor(() =>
+        expect(mockGet.mock.calls.filter(([url]) => url === STATUS_PATH).length).toBe(
+          statusCalls + 1
+        )
+      );
     });
   });
 });
