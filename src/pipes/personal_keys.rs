@@ -265,7 +265,7 @@ pub enum Refusal {
 impl IntoResponse for Refusal {
     fn into_response(self) -> Response {
         let retry_after = match &self {
-            Refusal::Throttled(retry_after) => Some(retry_after.as_secs().max(1)),
+            Refusal::Throttled(retry_after) => Some(crate::auth::throttle::retry_after_secs(*retry_after)),
             _ => None,
         };
         let (status, error_type, code, message) = match self {
@@ -1450,7 +1450,8 @@ mod tests {
                 .headers()
                 .get(header::RETRY_AFTER)
                 .unwrap(),
-            "12"
+            "13",
+            "a part second is rounded up so the client does not retry too soon"
         );
         let (status, body) = body_of(response).await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);

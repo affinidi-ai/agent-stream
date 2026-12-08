@@ -415,17 +415,35 @@ pub(crate) async fn take_personal_key_request(client: IpAddr) -> Result<(), Dura
         })
 }
 
+/// The `Retry-After` seconds for a wait of `retry_after`: rounded up, and at
+/// least one, so a client that waits that long finds the window open again.
+pub(crate) fn retry_after_secs(retry_after: Duration) -> u64 {
+    retry_after
+        .as_secs()
+        .saturating_add(u64::from(retry_after.subsec_nanos() > 0))
+        .max(1)
+}
+
 fn too_many_requests(retry_after: Duration) -> Response {
     let mut response = (StatusCode::TOO_MANY_REQUESTS, THROTTLED_MESSAGE).into_response();
     response
         .headers_mut()
-        .insert(RETRY_AFTER, HeaderValue::from(retry_after.as_secs().max(1)));
+        .insert(RETRY_AFTER, HeaderValue::from(retry_after_secs(retry_after)));
     response
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_after_rounds_a_part_second_up_and_is_never_zero() {
+        assert_eq!(retry_after_secs(Duration::from_millis(12_400)), 13);
+        assert_eq!(retry_after_secs(Duration::from_secs(12)), 12);
+        assert_eq!(retry_after_secs(Duration::from_millis(1)), 1);
+        assert_eq!(retry_after_secs(Duration::ZERO), 1);
+        assert_eq!(retry_after_secs(Duration::MAX), u64::MAX);
+    }
     use axum::{
         Router,
         body::Body,
