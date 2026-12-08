@@ -331,18 +331,6 @@ fn project_attribution(pipe: &PipeConfig) -> Option<&ProjectAttributionConfig> {
     }
 }
 
-/// Whether a tenant-owned `pipe` may show a Member or Team owned by
-/// `owner_tenant_id`: one of its own tenant's, or one owned by no tenant. An
-/// IDE Surface owned by no tenant may show any.
-fn visible_on(
-    pipe: &PipeConfig,
-    owner_tenant_id: Option<&str>,
-) -> bool {
-    pipe.tenant_id
-        .as_deref()
-        .is_none_or(|surface| owner_tenant_id.is_none_or(|owner| owner == surface))
-}
-
 /// The developer's Teams a request may name as its project, and whether one
 /// must be named, when `pipe` attributes usage to projects.
 async fn project_choices(
@@ -357,7 +345,7 @@ async fn project_choices(
             .teams_for_member(&member.id)
             .await
             .into_iter()
-            .filter(|team| visible_on(pipe, team.tenant_id.as_deref()))
+            .filter(|team| crate::tenancy::visible_on_surface(pipe.tenant_id.as_deref(), team.tenant_id.as_deref()))
             .map(PersonalKeyProject::from)
             .collect(),
         _ => Vec::new(),
@@ -376,7 +364,7 @@ async fn enabled_member(
     let member = members
         .find_for_gate(identity)
         .await
-        .filter(|member| visible_on(pipe, member.tenant_id.as_deref()));
+        .filter(|member| crate::tenancy::visible_on_surface(pipe.tenant_id.as_deref(), member.tenant_id.as_deref()));
     if member
         .as_ref()
         .is_some_and(|member| !member.status.is_enabled())
@@ -1327,19 +1315,6 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "a key issued before the Member was disabled is refused");
         assert_eq!(body["error"]["code"], "sign_in_refused");
-    }
-
-    #[test]
-    fn a_tenants_surface_shows_only_its_own_and_untenanted_members_and_teams() {
-        let operators = ide_pipe(None);
-        assert!(visible_on(&operators, None));
-        assert!(visible_on(&operators, Some("tenant-b")));
-
-        let mut tenants = ide_pipe(None);
-        tenants.tenant_id = Some("tenant-a".to_string());
-        assert!(visible_on(&tenants, None));
-        assert!(visible_on(&tenants, Some("tenant-a")));
-        assert!(!visible_on(&tenants, Some("tenant-b")));
     }
 
     #[tokio::test]

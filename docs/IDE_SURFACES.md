@@ -459,7 +459,9 @@ How a request is handled:
 - A project that is not one of the caller's Teams or names more than one of them, a caller
   the member does not recognise as a Member or who is in no Team, and a Team the member's
   `allowed_teams` does not permit are all refused with 403 `project_not_permitted`. The
-  refusal never says whether a Team the caller is not in exists.
+  refusal never says whether a Team the caller is not in exists. On a member owned by a
+  tenant, a Team or Member another tenant owns counts as absent (see
+  [USAGE_LIMITS_AND_ATTRIBUTION.md](USAGE_LIMITS_AND_ATTRIBUTION.md#the-team-gate)).
 - The member LLM Surface's team gate does the narrowing, so the member must attribute
   usage to Teams (`team_attribution`). Saving the IDE Surface refuses a member that does
   not. A request that names a project and still reaches such a member, for example after

@@ -3042,6 +3042,9 @@ async fn handle_chat_completions_inner(
         resolved_pipe
             .team_attribution
             .as_ref(),
+        resolved_pipe
+            .tenant_id
+            .as_deref(),
         &headers,
         caller_identity.as_ref(),
         &payload,
@@ -6140,6 +6143,7 @@ async fn proxy_api_get(
         resolved
             .team_attribution
             .as_ref(),
+        resolved.tenant_id.as_deref(),
         headers,
         caller_identity.as_ref(),
         &serde_json::Value::Null,
@@ -6316,6 +6320,7 @@ async fn proxy_file_upload(
         resolved
             .team_attribution
             .as_ref(),
+        resolved.tenant_id.as_deref(),
         headers,
         caller_identity.as_ref(),
         &serde_json::Value::Null,
@@ -6996,6 +7001,7 @@ async fn serve_ide_models(
             resolved
                 .team_attribution
                 .as_ref(),
+            resolved.tenant_id.as_deref(),
             headers,
             caller_identity.as_ref(),
             &empty_body,

@@ -99,4 +99,13 @@ changes:
         Affects 1.0.1 and 1.0.2, fixed in the next release. Signing out of the dashboard now sends the browser to the OpenID provider's end-session
         address, with the session's ID token as `id_token_hint`, only for a session from the
         configured issuer, and no longer adds a `state` that was never checked.
+    - timestamp: '2026-12-08T11:30:00.000Z'
+      title: Count only the Surface tenant's Members and Teams in the team gate
+      description: >-
+        Affects 1.0.2 and earlier, fixed in the next release. On a Surface owned by a tenant,
+        the team gate counted every Team of the caller's Member, including Teams another tenant
+        owns, for access, token caps, budgets and recorded usage, and could match the caller to
+        another tenant's Member. It now counts only Members and Teams owned by the Surface's
+        tenant or by no tenant: another tenant's Member is an unrecognised caller, and another
+        tenant's Team is neither checked, charged nor allowed as the request's project.
   breaking: []
