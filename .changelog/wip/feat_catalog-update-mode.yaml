@@ -1,0 +1,22 @@
+branch: feat/catalog-update-mode
+changes:
+  added:
+    - timestamp: '2026-12-08T00:00:00.000Z'
+      title: Choose manual or automatic model list updates per appliance
+      description: >-
+        PUT /api/v1/llm-providers/refresh/mode sets the update mode to manual or automatic. It needs
+        llm_catalog.edit, survives a restart in llm_catalog_review.json, and logs each change as a
+        security_audit event llm_catalog_update_mode. GET /api/v1/llm-providers/refresh now reports
+        update_mode and the pending publication the last daily check found.
+  changed:
+    - timestamp: '2026-12-08T00:00:00.000Z'
+      title: ⭐ Wait for a catalog editor before installing a newer model list
+      description: >-
+        Manual is the default update mode. The daily check records a newer model list as pending and
+        tells catalog editors once per publication, but no longer installs it. A catalog editor installs
+        it with POST /api/v1/llm-providers/refresh. Switch the mode to automatic to keep the guarded
+        automatic install, so Surfaces keep their configured models until someone acts.
+  fixed: []
+  removed: []
+  security: []
+  breaking: []

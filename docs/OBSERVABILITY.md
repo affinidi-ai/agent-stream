@@ -63,7 +63,10 @@ Each automatic model list install and each guard refusal logs a `WARN` event
 `llm_catalog_auto_install` with `outcome` (`installed` or
 `retirement_guard`), `version_id`, `publication_sequence`, `catalog_sha256` and
 `actor_id` `system:auto-install`
-([PROVIDERS_AND_CREDENTIALS.md](PROVIDERS_AND_CREDENTIALS.md#update-check)). Each [personal key](IDE_SURFACES.md#issuing-a-key) an IDE Surface issues logs an `INFO` event
+([PROVIDERS_AND_CREDENTIALS.md](PROVIDERS_AND_CREDENTIALS.md#update-check)). Each
+change of the model list update mode logs a `WARN` event `llm_catalog_update_mode` with
+`actor_id`, `outcome` (`changed`), `previous_mode` and `update_mode`
+([PROVIDERS_AND_CREDENTIALS.md](PROVIDERS_AND_CREDENTIALS.md#refreshing-the-built-in-catalog)). Each [personal key](IDE_SURFACES.md#issuing-a-key) an IDE Surface issues logs an `INFO` event
 `personal_key_issued` with `pipe_id`, `key_id`, `identity` and `superseded` (how many of the
 developer's own earlier keys it removed), and each refused
 sign-in a `WARN` event `personal_key_refused` with `pipe_id` and the `reason`, `claim` or

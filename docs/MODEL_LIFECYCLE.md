@@ -28,10 +28,11 @@ list that deprecates a model with less notice, or moves a retirement date to
 less than 30 days away, is refused by the publishing tool. Notices start when
 the deprecation is installed on your appliance. An appliance with
 `llm_catalog.refresh_url` set checks about once a day (every 24 hours plus up
-to an hour) and installs each new model list by itself. As a
-backstop, it holds back a list that retires a model one of your Surfaces uses
-less than 14 days after the install, and tells catalog editors, who can install
-it on purpose. An update replaces local edits to built-in models, so keep local
+to an hour). By default it tells catalog editors about a new model list and
+waits for one of them to install it. With automatic updates switched on, it
+installs each new model list by itself; as a backstop, it then holds back a list
+that retires a model one of your Surfaces uses less than 14 days after the
+install, and tells catalog editors, who can install it on purpose. An update replaces local edits to built-in models, so keep local
 prices in a Surface's declared price or `cost_tracking` override, and local
 providers in `custom_llm.json`.
 

@@ -4,7 +4,9 @@
 //! retired, and the local edits to built-in models the install replaces.
 //!
 //! `llm_catalog_review.json`, next to `llm.json`, records when the last update
-//! check succeeded. The model catalog is appliance-wide, so the record is too.
+//! check succeeded and the update mode: whether the daily check installs a
+//! newer publication itself or waits for a catalog editor. The model catalog is
+//! appliance-wide, so the record is too.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -22,10 +24,33 @@ const RECORD_FILE: &str = "llm_catalog_review.json";
 
 static RECORD_LOCK: Mutex<()> = Mutex::new(());
 
+/// Whether the daily check installs a newer publication itself.
+#[derive(Serialize, Deserialize, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum UpdateMode {
+    /// The check records and announces a newer publication; a catalog editor
+    /// installs it.
+    #[default]
+    Manual,
+    /// The check installs a newer publication behind the retirement guard.
+    Automatic,
+}
+
+impl UpdateMode {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Automatic => "automatic",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ReviewRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_checked_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub update_mode: UpdateMode,
 }
 
 fn record_path(catalog: &LlmProviderCatalog) -> PathBuf {
@@ -44,20 +69,39 @@ pub(crate) fn read_record(catalog: &LlmProviderCatalog) -> Result<ReviewRecord, 
     }
 }
 
-pub(crate) fn record_check(
+/// Apply `change` to the stored record under [`RECORD_LOCK`] and write it back
+/// atomically. Returns the record as it was before.
+fn update_record(
     catalog: &LlmProviderCatalog,
-    at: DateTime<Utc>,
-) -> Result<(), CatalogError> {
+    change: impl FnOnce(&mut ReviewRecord),
+) -> Result<ReviewRecord, CatalogError> {
     let _guard = RECORD_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut record = read_record(catalog)?;
-    record.last_checked_at = Some(at);
+    let previous = read_record(catalog)?;
+    let mut record = previous.clone();
+    change(&mut record);
     let path = record_path(catalog);
     let serialized = serde_json::to_vec_pretty(&record)
         .map_err(|e| CatalogError::Io(format!("failed to serialize the review record: {e}")))?;
     write_file_atomically(&path, &serialized)
-        .map_err(|e| CatalogError::Io(format!("failed to write {}: {e}", path.display())))
+        .map_err(|e| CatalogError::Io(format!("failed to write {}: {e}", path.display())))?;
+    Ok(previous)
+}
+
+pub(crate) fn record_check(
+    catalog: &LlmProviderCatalog,
+    at: DateTime<Utc>,
+) -> Result<(), CatalogError> {
+    update_record(catalog, |record| record.last_checked_at = Some(at)).map(|_| ())
+}
+
+/// Store `mode` and return the mode it replaced.
+pub(crate) fn set_update_mode(
+    catalog: &LlmProviderCatalog,
+    mode: UpdateMode,
+) -> Result<UpdateMode, CatalogError> {
+    update_record(catalog, |record| record.update_mode = mode).map(|previous| previous.update_mode)
 }
 
 pub(super) fn text<'a>(
@@ -330,7 +374,68 @@ pub(crate) mod tests {
             .unwrap();
         record_check(&catalog, at).unwrap();
 
-        assert_eq!(read_record(&catalog).unwrap(), ReviewRecord { last_checked_at: Some(at) });
+        assert_eq!(
+            read_record(&catalog).unwrap(),
+            ReviewRecord {
+                last_checked_at: Some(at),
+                update_mode: UpdateMode::Manual,
+            }
+        );
+    }
+
+    #[test]
+    fn test_a_record_without_update_mode_reads_as_manual() {
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = catalog(&directory);
+        std::fs::write(record_path(&catalog), r#"{"last_checked_at":"2026-12-01T08:00:00Z"}"#).unwrap();
+
+        assert_eq!(
+            read_record(&catalog)
+                .unwrap()
+                .update_mode,
+            UpdateMode::Manual
+        );
+    }
+
+    #[test]
+    fn test_a_written_update_mode_survives_a_reload_and_keeps_the_last_check() {
+        let directory = tempfile::tempdir().unwrap();
+        let at: DateTime<Utc> = "2026-12-01T08:00:00Z"
+            .parse()
+            .unwrap();
+        record_check(&catalog(&directory), at).unwrap();
+
+        assert_eq!(set_update_mode(&catalog(&directory), UpdateMode::Automatic).unwrap(), UpdateMode::Manual);
+        let reloaded = LlmProviderCatalog::new(
+            directory
+                .path()
+                .join("llm.json"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            read_record(&reloaded).unwrap(),
+            ReviewRecord {
+                last_checked_at: Some(at),
+                update_mode: UpdateMode::Automatic,
+            }
+        );
+        assert_eq!(set_update_mode(&reloaded, UpdateMode::Manual).unwrap(), UpdateMode::Automatic);
+        assert_eq!(
+            read_record(&reloaded)
+                .unwrap()
+                .update_mode,
+            UpdateMode::Manual
+        );
+    }
+
+    #[test]
+    fn test_an_unknown_update_mode_is_an_error() {
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = catalog(&directory);
+        std::fs::write(record_path(&catalog), r#"{"update_mode":"sometimes"}"#).unwrap();
+
+        assert!(matches!(read_record(&catalog), Err(CatalogError::Io(_))));
     }
 
     #[test]
@@ -341,6 +446,7 @@ pub(crate) mod tests {
 
         assert!(matches!(read_record(&catalog), Err(CatalogError::Io(_))));
         assert!(record_check(&catalog, Utc::now()).is_err());
+        assert!(set_update_mode(&catalog, UpdateMode::Automatic).is_err());
     }
 
     #[test]

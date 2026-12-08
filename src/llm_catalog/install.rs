@@ -349,4 +349,77 @@ mod tests {
                 .await
         );
     }
+
+    /// Post-install steps for an appliance with one approved administrator,
+    /// with a notification store when `with_store`. The first directory holds
+    /// the users and notifications, the second the catalog.
+    async fn post_install(with_store: bool) -> (PostInstall, tempfile::TempDir, tempfile::TempDir) {
+        use crate::auth::types::{UserRole, UserStatus};
+        use crate::llm_catalog::notifications::tests::{add_user, fixture};
+        let f = fixture().await;
+        add_user(&f.users, "admin", UserRole::Administrator, UserStatus::Approved).await;
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = crate::llm_catalog::review::tests::catalog(&directory);
+        let notifications = with_store.then(|| Arc::new(f.store));
+        let post_install = PostInstall {
+            catalog: Arc::new(catalog),
+            notifications,
+            users: Arc::new(f.users),
+            rbac: Arc::new(RbacConfig::default()),
+            pipe_store: None,
+        };
+        (post_install, f._temp, directory)
+    }
+
+    #[tokio::test]
+    async fn test_notify_is_true_for_a_first_notice_to_an_empty_store() {
+        let (post_install, _users, _catalog) = post_install(true).await;
+
+        assert!(
+            post_install
+                .notify(&notice())
+                .await
+        );
+    }
+
+    #[tokio::test]
+    async fn test_notify_is_false_for_a_publication_already_announced() {
+        let (post_install, _users, _catalog) = post_install(true).await;
+        post_install
+            .notify(&notice())
+            .await;
+
+        assert!(
+            !post_install
+                .notify(&notice())
+                .await
+        );
+    }
+
+    #[tokio::test]
+    async fn test_notify_without_a_store_is_false() {
+        let (post_install, _users, _catalog) = post_install(false).await;
+
+        assert!(
+            !post_install
+                .notify(&notice())
+                .await
+        );
+    }
+
+    #[tokio::test]
+    async fn test_notify_is_false_when_the_store_cannot_be_written() {
+        let (post_install, users, _catalog) = post_install(true).await;
+        let notifications = users
+            .path()
+            .join("notifications");
+        std::fs::remove_dir_all(&notifications).unwrap();
+        std::fs::write(&notifications, "not a directory").unwrap();
+
+        assert!(
+            !post_install
+                .notify(&notice())
+                .await
+        );
+    }
 }

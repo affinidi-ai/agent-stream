@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::{
     Extension, Json,
-    extract::{Path, State},
+    extract::{Path, State, rejection::JsonRejection},
     http::StatusCode,
     response::IntoResponse,
 };
@@ -14,10 +14,10 @@ use tracing::info;
 
 use super::install::PostInstall;
 use super::refresh::{
-    CatalogRefresher, RefreshFailure, RefreshFailureKind, RefreshOutcome, installed_publication, reset_sequence,
-    rollback_catalog,
+    CatalogRefresher, RefreshFailure, RefreshFailureKind, RefreshOutcome, installed_publication, pending_publication,
+    reset_sequence, rollback_catalog,
 };
-use super::review::read_record;
+use super::review::{UpdateMode, read_record, set_update_mode};
 use super::store::{CatalogError, LlmProviderCatalog};
 use crate::auth_manager::middleware::AuthGuardOk;
 
@@ -197,26 +197,81 @@ fn no_refresh_source() -> axum::response::Response {
         .into_response()
 }
 
-/// GET /api/v1/llm-providers/refresh
-///
-/// Report whether a refresh is configured (a non-empty `llm_catalog.refresh_url`),
-/// whether `llm.json.bak` exists, the installed publication and when the last
-/// update check succeeded.
-pub async fn refresh_status(State(state): State<LlmCatalogState>) -> impl IntoResponse {
+fn status_body(state: &LlmCatalogState) -> Value {
     let record = read_record(&state.catalog).unwrap_or_else(|e| {
         tracing::warn!(error = %e, "Model list review record cannot be read");
         Default::default()
     });
-    (
-        StatusCode::OK,
-        Json(serde_json::json!({
-            "available": state.refresher.is_some(),
-            "rollback_available": state.catalog.has_backup(),
-            "installed_version": installed_publication(&state.catalog).map(|installed| installed.version),
-            "last_checked_at": record.last_checked_at,
+    serde_json::json!({
+        "available": state.refresher.is_some(),
+        "rollback_available": state.catalog.has_backup(),
+        "installed_version": installed_publication(&state.catalog).map(|installed| installed.version),
+        "last_checked_at": record.last_checked_at,
+        "update_mode": record.update_mode,
+        "pending": pending_publication(&state.catalog).map(|pending| serde_json::json!({
+            "version": pending.version,
+            "version_id": pending.version_id,
+            "published_at": pending.published_at,
         })),
-    )
-        .into_response()
+    })
+}
+
+/// GET /api/v1/llm-providers/refresh
+///
+/// Report whether a refresh is configured (a non-empty `llm_catalog.refresh_url`),
+/// whether `llm.json.bak` exists, the installed publication, when the last
+/// update check succeeded, the update mode, and the newer publication the last
+/// check found that no install has accepted yet.
+pub async fn refresh_status(State(state): State<LlmCatalogState>) -> impl IntoResponse {
+    (StatusCode::OK, Json(status_body(&state))).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct UpdateModeRequest {
+    update_mode: UpdateMode,
+}
+
+/// PUT /api/v1/llm-providers/refresh/mode
+///
+/// Store whether the daily check installs a newer publication itself
+/// (`automatic`) or waits for a catalog editor (`manual`), and answer the new
+/// refresh status. A body without a known `update_mode` answers `400`, as does
+/// an appliance without a refresh source. Every change is a `security_audit`
+/// event with the caller and the old and new mode.
+pub async fn set_refresh_mode(
+    State(state): State<LlmCatalogState>,
+    caller: Option<Extension<AuthGuardOk>>,
+    request: Result<Json<UpdateModeRequest>, JsonRejection>,
+) -> axum::response::Response {
+    if state.refresher.is_none() {
+        return no_refresh_source();
+    }
+    let Ok(Json(request)) = request else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "`update_mode` must be \"manual\" or \"automatic\"." })),
+        )
+            .into_response();
+    };
+    let actor_id = caller
+        .as_ref()
+        .map(|Extension(AuthGuardOk(user_id))| user_id.as_str())
+        .unwrap_or("unknown");
+    match set_update_mode(&state.catalog, request.update_mode) {
+        Ok(previous) => {
+            tracing::warn!(
+                target: "security_audit",
+                event = "llm_catalog_update_mode",
+                outcome = "changed",
+                actor_id,
+                previous_mode = previous.as_str(),
+                update_mode = request.update_mode.as_str(),
+                "Built-in LLM catalog update mode changed"
+            );
+            (StatusCode::OK, Json(status_body(&state))).into_response()
+        }
+        Err(e) => catalog_error_response(e),
+    }
 }
 
 /// POST /api/v1/llm-providers/refresh
@@ -443,7 +498,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_status_reports_the_installed_list_and_the_last_check_only() {
+    async fn the_status_reports_the_installed_and_pending_lists_the_last_check_and_the_mode() {
         let directory = tempfile::tempdir().unwrap();
         let state = state(&directory, Some(MANIFEST_URL)).await;
         write_publications(
@@ -460,8 +515,128 @@ mod tests {
                 "rollback_available": false,
                 "installed_version": "1.0.1",
                 "last_checked_at": null,
+                "update_mode": "manual",
+                "pending": {
+                    "version": "1.0.2",
+                    "version_id": "agent-stream:2",
+                    "published_at": "2026-11-19T00:00:00Z",
+                },
             })
         );
+
+        write_publications(&state.catalog, Some(&manifest(1, "https://well.example/c1.json", b"1")), None, false);
+        assert_eq!(status_of(&state).await["pending"], Value::Null);
+    }
+
+    async fn put_mode(
+        state: &LlmCatalogState,
+        payload: &str,
+    ) -> (StatusCode, Value) {
+        use tower::ServiceExt;
+        let app = axum::Router::new()
+            .route("/mode", axum::routing::put(set_refresh_mode))
+            .with_state(state.clone())
+            .layer(axum::middleware::from_fn(
+                |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
+                    request
+                        .extensions_mut()
+                        .insert(AuthGuardOk("user-1".into()));
+                    next.run(request).await
+                },
+            ));
+        let request = axum::http::Request::builder()
+            .method(axum::http::Method::PUT)
+            .uri("/mode")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(payload.to_string()))
+            .unwrap();
+        let response = app
+            .oneshot(request)
+            .await
+            .unwrap();
+        let status = response.status();
+        (status, body(response).await)
+    }
+
+    #[tokio::test]
+    async fn test_a_mode_change_answers_the_new_status_and_writes_one_audit_event() {
+        use crate::llm_catalog::router::tests::security_audit_events;
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(&directory, Some(MANIFEST_URL)).await;
+
+        let ((status, answer), events) =
+            security_audit_events(put_mode(&state, r#"{"update_mode":"automatic"}"#)).await;
+
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["update_mode"], "automatic");
+        assert_eq!(answer["available"], true);
+        assert_eq!(status_of(&state).await["update_mode"], "automatic");
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0]["event"], "llm_catalog_update_mode");
+        assert_eq!(events[0]["outcome"], "changed");
+        assert_eq!(events[0]["actor_id"], "user-1");
+        assert_eq!(events[0]["previous_mode"], "manual");
+        assert_eq!(events[0]["update_mode"], "automatic");
+
+        let ((status, answer), events) = security_audit_events(put_mode(&state, r#"{"update_mode":"manual"}"#)).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["update_mode"], "manual");
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0]["previous_mode"], "automatic");
+        assert_eq!(events[0]["update_mode"], "manual");
+    }
+
+    #[tokio::test]
+    async fn test_an_unknown_mode_is_a_bad_request_and_changes_nothing() {
+        use crate::llm_catalog::router::tests::security_audit_events;
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(&directory, Some(MANIFEST_URL)).await;
+
+        for payload in [r#"{"update_mode":"sometimes"}"#, r#"{"update_mode":null}"#, "{}", "not json"] {
+            let ((status, answer), events) = security_audit_events(put_mode(&state, payload)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}: {answer}");
+            assert!(events.is_empty(), "{payload}: {events:?}");
+        }
+        assert_eq!(status_of(&state).await["update_mode"], "manual");
+    }
+
+    #[tokio::test]
+    async fn test_without_a_refresh_source_the_mode_cannot_change() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(&directory, None).await;
+
+        let (status, answer) = put_mode(&state, r#"{"update_mode":"automatic"}"#).await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+        assert_eq!(status_of(&state).await["update_mode"], "manual");
+    }
+
+    #[tokio::test]
+    async fn test_an_install_clears_the_pending_publication() {
+        use crate::llm_catalog::update_check::tests::Well;
+        let well = Well::start().await;
+        let _allowed = well.allow();
+        well.publish(2, 0.001);
+        let directory = tempfile::tempdir().unwrap();
+        let manifest_url = well.manifest_url();
+        let state = state(&directory, Some(&manifest_url)).await;
+        state
+            .refresher
+            .as_ref()
+            .unwrap()
+            .check_for_update(&state.catalog)
+            .await
+            .unwrap();
+        assert_eq!(status_of(&state).await["pending"]["version"], "1.0.2");
+
+        let response = refresh_builtin(State(state.clone()))
+            .await
+            .into_response();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let status = status_of(&state).await;
+        assert_eq!(status["pending"], Value::Null);
+        assert_eq!(status["installed_version"], "1.0.2");
     }
 
     #[tokio::test]

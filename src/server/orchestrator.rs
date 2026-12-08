@@ -3735,7 +3735,7 @@ pub async fn run_axum_proxy(
                         &vault_rbac_guard,
                     )
                 {
-                    info!("✓ Model list update check and automatic install started");
+                    info!("✓ Model list update check started");
                 }
                 if let (Some(notif_store), Some(pipes)) = (&notification_store, &pipe_store) {
                     crate::llm_catalog::spawn_lifecycle_notices(

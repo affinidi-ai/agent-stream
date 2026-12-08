@@ -964,6 +964,15 @@ pub(crate) fn installed_publication(catalog: &LlmProviderCatalog) -> Option<Cata
         .filter(|_| !state.rolled_back)
 }
 
+/// The newer publication the last update check found that no install has
+/// accepted yet. Reads the record only; never contacts the source. An
+/// unreadable record names none.
+pub(crate) fn pending_publication(catalog: &LlmProviderCatalog) -> Option<CatalogManifest> {
+    load_state(&catalog.refresh_state_path())
+        .unwrap_or_default()
+        .pending_manifest
+}
+
 fn load_state(path: &Path) -> Result<RefreshState, RefreshFailure> {
     let contents = match std::fs::read(path) {
         Ok(contents) => contents,
