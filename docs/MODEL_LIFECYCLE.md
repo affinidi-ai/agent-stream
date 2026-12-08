@@ -51,8 +51,10 @@ providers in `custom_llm.json`.
   model and save.
 - **Notifications**: when a model catalog install deprecates a model your
   Surfaces use, its "Model catalog updated" notice says so and links to the
-  LLM Surfaces list, for users whose role may view Surfaces. A model that
-  notice names gets no separate deprecation notice. When more than 5 Surfaces
+  LLM Surfaces list, for users whose role may view Surfaces. A Surface that
+  notice names gets no separate deprecation notice for the model it names
+  there. Another Surface using a model with the same name, from another
+  provider, still gets its own. When more than 5 Surfaces
   are affected, the notice names only the 3 models that retire first, and each
   other model gets its own deprecation notice, as
   every model does when the notice could not be given or users already had a

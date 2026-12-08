@@ -18,7 +18,13 @@ changes:
         installs it. A catalog editor installs
         it with POST /api/v1/llm-providers/refresh. Switch the mode to automatic to keep the guarded
         automatic install, so Surfaces keep their configured models until someone acts.
-  fixed: []
+  fixed:
+    - timestamp: '2026-12-08T00:00:00.000Z'
+      title: Keep deprecation notices for Surfaces a catalog install notice did not name
+      description: >-
+        A "Model catalog updated" notice now silences the deprecation notice only for the Surfaces it
+        names. Another Surface using a model with the same name from another provider still gets its
+        own deprecation notice.
   removed: []
   security: []
   breaking: []

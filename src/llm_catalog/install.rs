@@ -49,23 +49,42 @@ fn retiring_models(affected: &[AffectedPipe]) -> Vec<RetiringModel> {
     models.into_values().collect()
 }
 
-/// The models whose deprecated stage `notice` reported, and the `uninformed`
-/// users it could not name them to: those it names once it was `delivered`
-/// and the users are known, none otherwise, so a notice that could not be
-/// given, or that users already held in an earlier form, never silences their
-/// own deprecated-stage notices.
+/// Each (Surface id, model value) pair among the `affected` Surfaces.
+fn surface_models(affected: &[AffectedPipe]) -> BTreeSet<(String, String)> {
+    affected
+        .iter()
+        .flat_map(|pipe| {
+            pipe.references
+                .iter()
+                .map(|reference| (pipe.pipe_id.clone(), reference.model.clone()))
+        })
+        .collect()
+}
+
+/// The (Surface id, model) pairs whose deprecated stage `notice` reported,
+/// taken from the `affected` pairs it was built from, and the `uninformed`
+/// users it could not name them to: the pairs of the models it names once it
+/// was `delivered` and the users are known, none otherwise, so a notice that
+/// could not be given, or that users already held in an earlier form, never
+/// silences their own deprecated-stage notices. A Surface the notice does not
+/// cover keeps its notice even when it uses a same-named model.
 fn announced_models(
     notice: &UpdateNotice,
+    affected: BTreeSet<(String, String)>,
     delivered: bool,
     uninformed: Option<BTreeSet<String>>,
 ) -> Announced {
     let Some(uninformed) = uninformed.filter(|_| delivered) else {
         return Announced::default();
     };
+    let named: BTreeSet<&str> = named_models(notice)
+        .iter()
+        .map(|model| model.model.as_str())
+        .collect();
     Announced {
-        models: named_models(notice)
-            .iter()
-            .map(|model| model.model.clone())
+        surface_models: affected
+            .into_iter()
+            .filter(|(_, model)| named.contains(model.as_str()))
             .collect(),
         uninformed,
     }
@@ -116,6 +135,7 @@ impl PostInstall {
         };
         let affected = affected_pipes(&usage, &lifecycle_providers(&changes.removed)).pipes;
         let retiring = retiring_models(&affected);
+        let covered = surface_models(&affected);
         let surfaces: Vec<String> = affected
             .into_iter()
             .map(|pipe| pipe.pipe_name)
@@ -139,6 +159,7 @@ impl PostInstall {
         let delivered = self.notify(&notice).await;
         let announced = announced_models(
             &notice,
+            covered,
             delivered,
             self.users_without_surfaces()
                 .await,
@@ -253,26 +274,63 @@ mod tests {
             .with_retiring(vec![retiring("gpt-old", Some("2027-01-15T00:00:00Z"), &["Surface alpha"])])
     }
 
+    /// The pairs `notice()` was built from: Surface alpha (`p1`) uses
+    /// `gpt-old`, and `p2` uses `gpt-other`, which the notice does not name.
+    fn covered() -> BTreeSet<(String, String)> {
+        BTreeSet::from([("p1".to_string(), "gpt-old".to_string()), ("p2".to_string(), "gpt-other".to_string())])
+    }
+
     #[test]
-    fn test_a_delivered_notice_announces_the_models_it_names() {
+    fn test_a_delivered_notice_announces_the_surface_models_it_names() {
         let uninformed = BTreeSet::from(["owner".to_string()]);
         assert_eq!(
-            announced_models(&notice(), true, Some(uninformed.clone())),
+            announced_models(&notice(), covered(), true, Some(uninformed.clone())),
             Announced {
-                models: BTreeSet::from(["gpt-old".to_string()]),
                 uninformed,
+                ..Announced::surface_models(&[("p1", "gpt-old")])
             }
         );
     }
 
     #[test]
     fn test_an_undelivered_notice_announces_no_model() {
-        assert_eq!(announced_models(&notice(), false, Some(BTreeSet::new())), Announced::default());
+        assert_eq!(announced_models(&notice(), covered(), false, Some(BTreeSet::new())), Announced::default());
     }
 
     #[test]
     fn test_a_notice_announces_no_model_when_users_cannot_be_read() {
-        assert_eq!(announced_models(&notice(), true, None), Announced::default());
+        assert_eq!(announced_models(&notice(), covered(), true, None), Announced::default());
+    }
+
+    #[test]
+    fn test_surface_models_pairs_each_surface_with_its_models() {
+        use crate::pipes::model_lifecycle::LifecycleReference;
+        let reference = |model: &str| LifecycleReference {
+            model: model.to_string(),
+            reference: crate::pipes::model_usage::ModelReference {
+                kind: crate::pipes::model_usage::ModelReferenceKind::Provider,
+                path: "/pipe_type/provider/model".to_string(),
+                variant: None,
+                provider_type: Some("openrouter".to_string()),
+                member_model_id: None,
+            },
+            lifecycle: Default::default(),
+            config_url: String::new(),
+        };
+        let pipe = |pipe_id: &str, models: &[&str]| AffectedPipe {
+            tenant_id: None,
+            pipe_id: pipe_id.to_string(),
+            pipe_name: pipe_id.to_string(),
+            references: models
+                .iter()
+                .map(|model| reference(model))
+                .collect(),
+        };
+
+        assert_eq!(
+            surface_models(&[pipe("p1", &["gpt-old", "gpt-old"]), pipe("p2", &["gpt-new"])]),
+            BTreeSet::from([("p1".to_string(), "gpt-old".to_string()), ("p2".to_string(), "gpt-new".to_string()),])
+        );
     }
 
     #[tokio::test]
