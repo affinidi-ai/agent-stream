@@ -226,6 +226,23 @@ export function withRouterEnabledFrom(canvas: unknown, source: unknown): unknown
   return changed ? { ...canvas, nodes: next } : canvas;
 }
 
+/**
+ * `canvas` with `source`'s Router state: without a Router node when `source`
+ * has a node list but no Router (deleted there), else with `source`'s enable
+ * flag. A Variant canvas always gets the base Router on load, so a missing one
+ * was deleted, and the delete must reach the base canvas, which save reads.
+ */
+export function withRouterFrom(canvas: unknown, source: unknown): unknown {
+  const sourceNodes = canvasNodes(source);
+  const nodes = canvasNodes(canvas);
+  if (!sourceNodes || sourceNodes.some(node => node?.type === 'pipe-router')) {
+    return withRouterEnabledFrom(canvas, source);
+  }
+  if (!nodes || !isCanvasObject(canvas)) return canvas;
+  const kept = nodes.filter(node => node?.type !== 'pipe-router');
+  return kept.length === nodes.length ? canvas : { ...canvas, nodes: kept };
+}
+
 /** Strip a provider's version prefix from a wire `endpoint_path`. */
 function unprefixEndpoint(
   endpointPath: string | undefined,

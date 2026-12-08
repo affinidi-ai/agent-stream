@@ -1,6 +1,9 @@
 import { EMPTY_PIPE_FORM } from '../../../pages/EditPipePage/types';
 import { LLMProvider, PipeConfig, PipeFormData } from '../../../pages/EditPipePage/types';
-import { buildLlmPipeType } from '../../../pages/EditPipePage/pipeMappingHelpers';
+import {
+  buildLlmPipeType,
+  routerEnabledFromCanvas,
+} from '../../../pages/EditPipePage/pipeMappingHelpers';
 import {
   PIPE_VARIANT_FIELDS,
   applySnapshotToFormData,
@@ -10,6 +13,7 @@ import {
   buildPipeVariantOverrides,
   parsePipeVariants,
   withRouterEnabledFrom,
+  withRouterFrom,
 } from './pipeVariantMapping';
 
 const PROVIDER: LLMProvider = {
@@ -451,5 +455,38 @@ describe('withRouterEnabledFrom', () => {
       description: undefined,
       enabled: true,
     });
+  });
+});
+
+describe('withRouterFrom', () => {
+  const llm = { id: 'pipe-upstream', type: 'pipe-upstream' };
+  const router = (enabled: boolean) => ({
+    id: 'pipe-router',
+    type: 'pipe-router',
+    config: { enabled },
+  });
+
+  it('removes the Router when the source canvas deleted it', () => {
+    const base = { nodes: [llm, router(true)], view: { k: 1 } };
+
+    const next = withRouterFrom(base, { nodes: [llm] });
+
+    expect(next).toEqual({ nodes: [llm], view: { k: 1 } });
+    expect(routerEnabledFromCanvas(next)).toBeNull();
+  });
+
+  it("copies the source Router's enable flag when the source has one", () => {
+    expect(withRouterFrom({ nodes: [llm, router(true)] }, { nodes: [router(false)] })).toEqual({
+      nodes: [llm, router(false)],
+    });
+  });
+
+  it('keeps the canvas when the source has no node list or neither has a Router', () => {
+    const base = { nodes: [llm, router(true)] };
+    const noRouter = { nodes: [llm] };
+
+    expect(withRouterFrom(base, {})).toBe(base);
+    expect(withRouterFrom(base, undefined)).toBe(base);
+    expect(withRouterFrom(noRouter, { nodes: [llm] })).toBe(noRouter);
   });
 });

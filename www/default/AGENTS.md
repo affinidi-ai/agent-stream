@@ -372,8 +372,9 @@ with variant-catalogue sync; the node carries only the enable flag and saves via
 saved without the Router gets the base canvas's Router node on load
 (`snapshotFromWireVariant`), including a canvas with no `nodes` array. The enable flag is
 shared: switching Variants or saving copies the active canvas's Router flag to every
-snapshot, base included (`withRouterEnabledFrom`), since save reads it from the base
-canvas. On load a Variant canvas's own Router flag is set to the base's, so a stale stored
+snapshot, base included (`withRouterFrom`, using `withRouterEnabledFrom`), since save reads
+it from the base canvas. Deleting the Router on any canvas removes it from every snapshot
+the same way, so the base stops supplying it on save and routing turns off. On load a Variant canvas's own Router flag is set to the base's, so a stale stored
 flag cannot reach the base and change routing on save. Per-Variant modality and realtime settings round-trip through
 the Variant canvas snapshot and `buildPipeVariantOverrides`
 (`src/components/builder/pipe-variants/pipeVariantMapping.ts`).

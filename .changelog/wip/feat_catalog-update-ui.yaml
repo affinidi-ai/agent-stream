@@ -15,7 +15,12 @@ changes:
         them, and installs the list on request. The "New model list available" notification links
         catalog editors to that page.
   changed: []
-  fixed: []
+  fixed:
+    - timestamp: '2026-12-08T00:00:00.000Z'
+      title: Turn routing off when the Router is deleted on a Variant
+      description: >-
+        Deleting the Router on a Variant's canvas in the Surface editor now removes it from the base
+        too, so saving turns routing off. Before, the base kept its Router and routing stayed on.
   removed: []
   security: []
   breaking: []
