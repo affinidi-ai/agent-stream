@@ -25,9 +25,11 @@ jest.mock('../../context/PermissionsContext', () => ({
 const mockGet = apiClient.get as jest.Mock;
 const mockPost = apiClient.post as jest.Mock;
 
-type Outcome = 'installed' | 'held_back' | 'failed';
+type Outcome = 'available' | 'installed' | 'held_back' | 'failed';
 
 const SURFACES_LINK = 'notification-model-list-link';
+const INSTALL_NOTICE = 'notification-model-list-install-notice';
+const MODELS_PAGE_LINK = 'notification-models-page-link';
 
 const MESSAGE = 'Model list 1.0.3, published 2026-11-19, was not installed.';
 
@@ -79,6 +81,7 @@ describe('NotificationsPage model list update', () => {
 
         expect(screen.getAllByText(MESSAGE).length).toBeGreaterThan(0);
         expect(screen.queryByTestId(SURFACES_LINK)).not.toBeInTheDocument();
+        expect(screen.queryByTestId(INSTALL_NOTICE)).not.toBeInTheDocument();
         expect(mockPost).not.toHaveBeenCalled();
       }
     );
@@ -95,6 +98,28 @@ describe('NotificationsPage model list update', () => {
       );
       expect(paragraph).toContainElement(link);
     });
+  });
+
+  it('points an llm_catalog.edit holder to the Models page to install an available list', async () => {
+    mockPermissions = { 'llm_catalog.edit': true };
+    await openNotification(notification('available'));
+
+    expect(screen.getByTestId(INSTALL_NOTICE)).toHaveTextContent(
+      'Review what this model list changes, then install it from the Models page.'
+    );
+    const link = screen.getByTestId(MODELS_PAGE_LINK);
+    expect(link).toHaveTextContent('Install it');
+    expect(link).toHaveAttribute('href', '/llm-providers?tab=built-in');
+    expect(mockPost).not.toHaveBeenCalled();
+  });
+
+  it('shows no install notice for an available list to a user without llm_catalog.edit', async () => {
+    mockPermissions = {};
+    await openNotification(notification('available'));
+
+    expect(screen.getAllByText(MESSAGE).length).toBeGreaterThan(0);
+    expect(screen.queryByTestId(INSTALL_NOTICE)).not.toBeInTheDocument();
+    expect(screen.queryByTestId(MODELS_PAGE_LINK)).not.toBeInTheDocument();
   });
 
   it.each(['//evil', 'https://x'])('renders no link for the off-dashboard link %s', async link => {

@@ -321,9 +321,14 @@ itself, unless the retirement guard holds it back for an operator. Only
 appliances with `refresh_url` set, which by default means Atlas-managed ones,
 check or install; without it, update `llm.json` by hand. An operator can run a
 refresh at any time with `POST /api/v1/llm-providers/refresh`, which skips the
-guard, and switch the mode with `PUT /api/v1/llm-providers/refresh/mode`. The
-dashboard shows the installed version and offers no install, review or rollback
-control.
+guard, and switch the mode with `PUT /api/v1/llm-providers/refresh/mode`. On
+Models > Built-in Models, holders of `llm_catalog.edit` see the installed
+version and a **Model list updates** strip to choose **Manual** or
+**Automatic**. In manual mode, a pending publication shows **Update available ·
+{version}**, which opens a review of the
+models it adds, deprecates and retires and the Surfaces that use them, with an
+install button that calls `POST /api/v1/llm-providers/refresh`. The strip is
+hidden when `refresh_url` is unset. The dashboard has no rollback control.
 
 A refresh replaces the models and prices of built-in providers, so keep local
 prices in a Surface's declared price or its `cost_tracking` override, and

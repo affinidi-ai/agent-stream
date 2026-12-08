@@ -20,6 +20,7 @@ interface Notification {
     username?: string;
     user_id?: string;
     action?: string;
+    outcome?: 'available' | 'installed' | 'held_back' | 'failed';
     version?: string;
     publication_sequence?: number;
     published_at?: string;
@@ -156,6 +157,13 @@ const NotificationsPage: React.FC = () => {
       ? link
       : null;
   };
+
+  /** A manual-mode notice: the model list waits for a catalog editor to install it. */
+  const awaitsInstall = (notification: Notification): boolean =>
+    notification.notification_type === 'system' &&
+    notification.metadata?.action === 'llm_catalog_update' &&
+    notification.metadata?.outcome === 'available' &&
+    hasPermission('llm_catalog.edit');
 
   const formatDate = (dateString: string) => {
     return formatDateTime(dateString, true);
@@ -324,6 +332,24 @@ const NotificationsPage: React.FC = () => {
                       )}
                     </p>
                   </div>
+
+                  {awaitsInstall(selectedNotification) && (
+                    <div
+                      className="d-flex align-items-center justify-content-between border rounded p-3 mb-3 bg-light"
+                      data-testid="notification-model-list-install-notice"
+                    >
+                      <span className="text-muted">
+                        Review what this model list changes, then install it from the Models page.
+                      </span>
+                      <Link
+                        to="/llm-providers?tab=built-in"
+                        className="ms-3"
+                        data-testid="notification-models-page-link"
+                      >
+                        Install it
+                      </Link>
+                    </div>
+                  )}
 
                   {/* Approve/reject actions from the modal for new user notifications */}
                   {isUserApprovalNotification(selectedNotification) &&

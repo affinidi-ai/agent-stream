@@ -1,11 +1,51 @@
 import { timeAgo } from '../../utils/stringUtils';
+import type { AffectedPipe } from '../../utils/modelLifecycle';
+import type { ModelLifecycleFields } from '../../utils/modelVisibility';
+
+export type UpdateMode = 'manual' | 'automatic';
+
+export interface PendingPublication {
+  version: string;
+  version_id: string;
+  published_at: string;
+}
 
 export interface RefreshStatus {
   available: boolean;
   rollback_available: boolean;
   installed_version: string | null;
   last_checked_at: string | null;
+  update_mode: UpdateMode;
+  pending: PendingPublication | null;
 }
+
+export interface ReviewProvider {
+  enum_value: string;
+  name: string;
+  installed: boolean;
+  switched_on: boolean;
+  models: { value: string; name: string }[];
+}
+
+export interface RemovedModel extends ModelLifecycleFields {
+  provider: string;
+  provider_name: string;
+  value: string;
+  name: string;
+}
+
+export interface UpdateReview {
+  version: string;
+  version_id: string;
+  new_model_count: number;
+  providers: ReviewProvider[];
+  removed_models?: RemovedModel[];
+  affected_pipes?: AffectedPipe[];
+}
+
+/** A publication waits for a catalog editor only in manual mode. */
+export const showUpdateButton = (status: RefreshStatus | null): boolean =>
+  status !== null && status.available && status.update_mode === 'manual' && status.pending !== null;
 
 /** `Model list 1.0.3 · checked 2 hours ago`; without a known version, `Model list checked …`. */
 export const catalogVersionText = (status: RefreshStatus): string => {

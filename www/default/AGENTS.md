@@ -424,17 +424,55 @@ blocked only, never) and saves exactly the values the backend writes (`true`, `"
 `upstream_pricing` round-trips through the form unedited. The Models page (`/llm-providers`)
 and its sidebar entry need `llm_catalog.edit`.
 
-Model list updates install themselves on the appliance; the dashboard has no update, review
-or install control and never calls `POST /llm-providers/refresh`. An `llm_catalog_update`
-notification shows the backend's title and message and no action. When `metadata.link` is
-a dashboard path (`isDashboardPath`; the backend sends `/llm` when an install affects
-Surfaces using a deprecated model), its modal appends a plain **Go to LLM Surfaces** link
-(`notification-model-list-link`) to that path inline, right after the message text;
-otherwise there is no link. The Models page card
-header shows holders of `llm_catalog.edit` the installed model list and when it was last
-checked, as a relative time (`llm-catalog-version`), from `GET /llm-providers/refresh`. The
-`RefreshStatus` type and `catalogVersionText` live in
-`src/pages/LlmProvidersPage/updateReview.ts`.
+An `llm_catalog_update` notification shows the backend's title and message. When
+`metadata.link` is a dashboard path (`isDashboardPath`; the backend sends `/llm` when an
+install affects Surfaces using a deprecated model), its modal appends a plain **Go to LLM
+Surfaces** link (`notification-model-list-link`) to that path inline, right after the message
+text; otherwise there is no link. When `metadata.outcome` is `available` (manual mode), holders
+of `llm_catalog.edit` also see a notice (`notification-model-list-install-notice`) with an
+**Install it** link (`notification-models-page-link`) to `/llm-providers?tab=built-in`; the
+notification itself installs nothing.
+
+The Built-In card shows holders of `llm_catalog.edit`, while `GET /llm-providers/refresh`
+answers `available: true`:
+
+- in its header, the installed model list and when it was last checked, as a relative time
+  (`llm-catalog-version`);
+- above the table, the **Model list updates** strip (`UpdateModeStrip.tsx`,
+  `llm-update-mode`): a description of the current mode (`llm-update-mode-description`,
+  `MODE_DESCRIPTION`) and inline **Manual** / **Automatic** radios (`form-check-inline`, as on
+  the Edit User page; `llm-update-mode-manual`, `llm-update-mode-automatic`) that send
+  `PUT /llm-providers/refresh/mode` with `update_mode` and show the status it answers. An
+  error shows in the card body (`llm-update-mode-error`) and keeps the mode;
+- in its header, in manual mode with a `pending` publication only (`showUpdateButton`), a
+  primary **Update available · {version}** button (`llm-update-available-button`, download
+  icon). It opens the review drawer (`llm-update-drawer`,
+  `ModelListReviewDrawer.tsx`, a react-bootstrap `Offcanvas` from the right,
+  `min(720px, 100vw)` wide) built from `GET /llm-providers/refresh/review`:
+  - Four summary tiles: new models for your providers (`llm-update-count`), new providers
+    (`llm-update-new-provider-count`), models being removed (`llm-update-removed-count`) and
+    Surfaces affected (`llm-update-affected-count`).
+  - New models per switched-on provider (`llm-update-provider-row-<enum>`, chips styled in
+    `ModelListReviewDrawer.css`, first `CHIP_LIMIT` (12) then **and N more**
+    (`llm-update-provider-toggle-<enum>`)), new models of switched-off providers folded in
+    `llm-update-not-used`, and new providers, which arrive disabled.
+  - **Being removed** (`llm-update-removed`, rows `llm-update-removed-row-<provider>-<model>`,
+    first `REMOVED_LIMIT` (5) then **Show all N** (`llm-update-removed-toggle`)).
+  - **Affected Surfaces** (`llm-update-affected`), grouped by model, each Surface with
+    **Open** (`llm-update-affected-open-<id>`) to its `config_url` plus `view=canvas`, or
+    `llm-update-affected-none`.
+  - The footer shows `INSTALL_NOTE`, **Not now** (`llm-update-not-now-button`) and **Install
+    model list {version}** (`llm-refresh-update`), which calls `POST /llm-providers/refresh`
+    without a confirm dialog and skips the retirement guard. An install error stays in the
+    drawer (`llm-install-error`); on success the drawer closes, `refreshMessage` shows in the
+    card (`llm-refresh-msg`), and the providers and status reload.
+- after an install, **What changed** (`llm-update-changes-button`) reopens the drawer for the
+  installed list, with **Done** (`llm-update-done-button`).
+
+Automatic mode shows no **Update available** button: the appliance installs by itself. Types
+and helpers (`RefreshStatus`, `UpdateReview`, `showUpdateButton`, `catalogVersionText`) live in
+`src/pages/LlmProvidersPage/updateReview.ts`; the install note, result message and error
+parsing (`apiErrorText`) in `src/pages/LlmProvidersPage/refreshMessage.ts`.
 
 The provider page (`/llm-providers/:enumValue`, `EditLlmProviderPage`) is read-only, except
 for a provider a model list install added that no one has enabled yet (`added_by_refresh`

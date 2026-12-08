@@ -1,0 +1,21 @@
+branch: feat/catalog-update-ui
+changes:
+  added:
+    - timestamp: '2026-12-08T00:00:00.000Z'
+      title: Choose manual or automatic model list updates on the Models page
+      description: >-
+        Models > Built-in Models shows holders of llm_catalog.edit a Model list updates strip with a
+        Manual or Automatic choice for the appliance's update mode, hidden when no refresh URL is set. The appliance checks daily, and
+        installs wait for a catalog editor unless the mode is automatic.
+    - timestamp: '2026-12-08T00:00:00.000Z'
+      title: Review and install a pending model list from the dashboard
+      description: >-
+        In manual mode, a pending model list shows Update available on Models > Built-in Models. It
+        opens a review of the models the list adds, deprecates and retires and the Surfaces that use
+        them, and installs the list on request. The "New model list available" notification links
+        catalog editors to that page.
+  changed: []
+  fixed: []
+  removed: []
+  security: []
+  breaking: []

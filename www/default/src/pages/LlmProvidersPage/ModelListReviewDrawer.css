@@ -1,0 +1,80 @@
+/* Model list review drawer: provider groups and model chips. */
+.llm-update-group {
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  border-radius: 0.6rem;
+  overflow: hidden;
+}
+
+.llm-update-group + .llm-update-group {
+  margin-top: 0.5rem;
+}
+
+.llm-update-group-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0.45rem 0.7rem;
+  font-weight: 700;
+  font-size: 0.8rem;
+  background: rgba(0, 0, 0, 0.03);
+}
+
+.llm-update-chips {
+  list-style: none;
+  margin: 0;
+  padding: 0.4rem 0.7rem 0.55rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.llm-update-chip {
+  display: inline-flex;
+  align-items: center;
+  font-family: SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.72rem;
+  padding: 0.12rem 0.45rem;
+  border-radius: 0.35rem;
+  background: rgba(74, 144, 226, 0.13);
+  color: #2e5a8f;
+}
+
+.llm-update-chip-tag {
+  margin-left: 0.3rem;
+  font-family: inherit;
+  font-weight: 800;
+  font-size: 0.6rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.llm-update-chip-more {
+  border: 0;
+  background: transparent;
+  padding: 0.12rem 0.45rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--bs-primary, #4a90e2);
+  cursor: pointer;
+}
+
+.llm-update-chip-more:hover {
+  text-decoration: underline;
+}
+
+body.dark-theme .llm-update-chip-more {
+  color: #93c5fd;
+}
+
+body.dark-theme .llm-update-group {
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+body.dark-theme .llm-update-group-header {
+  background: rgba(15, 23, 42, 0.3);
+}
+
+body.dark-theme .llm-update-chip {
+  background: rgba(74, 144, 226, 0.24);
+  color: #dbeafe;
+}
