@@ -1,7 +1,13 @@
 branch: model-update-ffup
 changes:
   added: []
-  changed: []
+  changed:
+    - timestamp: '2026-12-08T12:00:00.000Z'
+      title: Retitle the model list update strip and describe both modes once
+      description: >-
+        The model list update strip on the Models page is now titled Automatically apply model
+        list and shows one description for Manual and Automatic: choose how new model list
+        updates are applied, and configured models stay unchanged until an update is applied.
   removed: []
   security: []
   breaking: []

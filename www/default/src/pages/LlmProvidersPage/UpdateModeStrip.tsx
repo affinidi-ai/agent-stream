@@ -7,31 +7,27 @@ interface Props {
   onChange: (mode: UpdateMode) => void;
 }
 
-export const MODE_DESCRIPTION: Record<UpdateMode, string> = {
-  manual:
-    'Manual: the daily check tells you when a new model list is published. Nothing installs until you review it. Surfaces keep their configured models either way.',
-  automatic:
-    'Automatic: a new model list installs after the daily check. A list that retires a model in use within 14 days is held back for you to review. Surfaces keep their configured models either way.',
-};
+export const UPDATE_MODE_DESCRIPTION =
+  'Choose how new model list updates are applied when they become available. Your configured models remain unchanged until an update is applied.';
 
 const OPTIONS: { mode: UpdateMode; label: string }[] = [
   { mode: 'manual', label: 'Manual' },
   { mode: 'automatic', label: 'Automatic' },
 ];
 
-/** The "Model list updates" strip above the built-in providers table. */
+/** The "Automatically apply model list" strip above the built-in providers table. */
 const UpdateModeStrip: React.FC<Props> = ({ mode, saving, onChange }) => (
   <div
     className="d-flex flex-wrap align-items-center justify-content-between gap-3 border rounded p-3 mb-3"
     data-testid="llm-update-mode"
   >
     <div className="flex-grow-1" style={{ flexBasis: '26rem', minWidth: 0 }}>
-      <div className="fw-semibold">Model list updates</div>
+      <div className="fw-semibold">Automatically apply model list</div>
       <small className="text-muted" data-testid="llm-update-mode-description">
-        {MODE_DESCRIPTION[mode]}
+        {UPDATE_MODE_DESCRIPTION}
       </small>
     </div>
-    <div role="radiogroup" aria-label="Model list updates">
+    <div role="radiogroup" aria-label="Automatically apply model list">
       {OPTIONS.map(option => (
         <div
           key={option.mode}

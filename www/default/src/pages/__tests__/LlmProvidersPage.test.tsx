@@ -199,7 +199,7 @@ describe('LlmProvidersPage', () => {
       expect(await screen.findByLabelText('Manual')).toBeChecked();
       expect(screen.getByLabelText('Automatic')).not.toBeChecked();
       expect(screen.getByTestId('llm-update-mode-description')).toHaveTextContent(
-        'Manual: the daily check tells you when a new model list is published.'
+        'Choose how new model list updates are applied when they become available.'
       );
     });
 
@@ -233,9 +233,6 @@ describe('LlmProvidersPage', () => {
 
       expect(mockPut).toHaveBeenCalledWith(MODE_PATH, { update_mode: 'automatic' });
       await waitFor(() => expect(screen.getByTestId(AUTOMATIC)).toBeChecked());
-      expect(screen.getByTestId('llm-update-mode-description')).toHaveTextContent(
-        'Automatic: a new model list installs after the daily check.'
-      );
     });
 
     it('switches back to manual', async () => {

@@ -438,9 +438,9 @@ answers `available: true`:
 
 - in its header, the installed model list and when it was last checked, as a relative time
   (`llm-catalog-version`);
-- above the table, the **Model list updates** strip (`UpdateModeStrip.tsx`,
-  `llm-update-mode`): a description of the current mode (`llm-update-mode-description`,
-  `MODE_DESCRIPTION`) and inline **Manual** / **Automatic** radios (`form-check-inline`, as on
+- above the table, the **Automatically apply model list** strip (`UpdateModeStrip.tsx`,
+  `llm-update-mode`): one description for both modes (`llm-update-mode-description`,
+  `UPDATE_MODE_DESCRIPTION`) and inline **Manual** / **Automatic** radios (`form-check-inline`, as on
   the Edit User page; `llm-update-mode-manual`, `llm-update-mode-automatic`) that send
   `PUT /llm-providers/refresh/mode` with `update_mode` and show the status it answers. An
   error shows in the card body (`llm-update-mode-error`) and keeps the mode. A switch from
