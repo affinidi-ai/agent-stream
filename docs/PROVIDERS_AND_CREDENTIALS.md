@@ -132,7 +132,7 @@ capabilities, parameters and request profile. The catalog feeds:
 | `llm.json.bak` beside it | The built-in catalog before the last refresh that changed it. Written by a refresh (an install that changes nothing keeps the existing backup), restored by a rollback. |
 | `llm_catalog_refresh.json` beside it | The refresh record: the accepted publication, its `ETag`, every `version_id` seen and the SHA-256 of the installed `llm.json`. It can hold a signed catalog URL, so each write leaves it, and `llm.json`, readable and writable by the appliance's user only (mode `0600`). Removing it resets rollback protection; see [Refreshing the built-in catalog](#refreshing-the-built-in-catalog). |
 | `llm_catalog_published.json` beside it | The catalog the last install downloaded, as published, used to tell local edits to built-in models from the publication's own values. |
-| `llm_catalog_review.json` beside it | When the last update check succeeded. |
+| `llm_catalog_review.json` beside it | When the last update check succeeded, the update mode, and the last publication announced to catalog editors. |
 | `model_lifecycle_notices.json` beside it | The [lifecycle notices](MODEL_LIFECYCLE.md) already sent, per Surface, model and stage, so none repeats. |
 
 `LlmProviderCatalog` reads both from disk through a cache keyed on the two
@@ -314,12 +314,16 @@ references.
 ### Refreshing the built-in catalog
 
 When `llm_catalog.refresh_url` is set, the daily
-[update check](#update-check) installs each newer publication by itself, unless
-the retirement guard holds it back for an operator. Only appliances with
-`refresh_url` set, which by default means Atlas-managed ones, check or install;
-without it, update `llm.json` by hand. An operator can also run a refresh at any
-time with `POST /api/v1/llm-providers/refresh`, which skips the guard. The dashboard
-shows the installed version and offers no install, review or rollback control.
+[update check](#update-check) looks for a newer publication. In manual update
+mode, the default, it tells catalog editors and installs nothing until one of
+them runs a refresh. In automatic mode it installs each newer publication by
+itself, unless the retirement guard holds it back for an operator. Only
+appliances with `refresh_url` set, which by default means Atlas-managed ones,
+check or install; without it, update `llm.json` by hand. An operator can run a
+refresh at any time with `POST /api/v1/llm-providers/refresh`, which skips the
+guard, and switch the mode with `PUT /api/v1/llm-providers/refresh/mode`. The
+dashboard shows the installed version and offers no install, review or rollback
+control.
 
 A refresh replaces the models and prices of built-in providers, so keep local
 prices in a Surface's declared price or its `cost_tracking` override, and
@@ -329,8 +333,21 @@ local providers in `custom_llm.json`, which a refresh never touches.
   manifest. Absent or blank, the action is unavailable and
   `GET /api/v1/llm-providers/refresh` answers `available: false`. The same
   call answers `rollback_available`, which is `true` while `llm.json.bak`
-  exists, `installed_version` (`null` while rolled back) and
-  `last_checked_at`.
+  exists, `installed_version` (`null` while rolled back),
+  `last_checked_at`, `update_mode` (`manual` or `automatic`) and `pending`:
+  the newer publication the last check found that no install has accepted
+  yet (`version`, `version_id`, `published_at`), or `null`.
+- `PUT /api/v1/llm-providers/refresh/mode` with
+  `{"update_mode": "manual" | "automatic"}` sets the update mode and answers
+  the new status. Any other body answers `400`, and so does an appliance
+  without `refresh_url`. The mode is stored as `update_mode` in
+  `llm_catalog_review.json` next to `llm.json`, so it survives a restart; a
+  record without it reads as `manual`. Every change logs a `WARN`
+  `security_audit` event `llm_catalog_update_mode` with `actor_id`,
+  `previous_mode` and `update_mode` ([OBSERVABILITY.md](OBSERVABILITY.md)).
+  Switching to automatic installs nothing at once; the next daily check
+  does. The request waits for a running refresh, so an automatic install
+  that has not written anything yet sees a switch to manual and stops.
 - The URL is validated at startup (`LlmCatalogConfig::validate` in
   [`src/config/network.rs`](../src/config/network.rs)): it must be absolute,
   carry no credentials, use https and point at a public host. A plain http or
@@ -475,7 +492,7 @@ local providers in `custom_llm.json`, which a refresh never touches.
   `agent_stream_llm_catalog_refresh_total` by `result` (`updated`,
   `unchanged`, `transport_failure`, `validation_failure`,
   `rollback_rejection`, `hash_mismatch`, `storage_failure`, `conflict`, and
-  for the automatic install `retirement_guard`);
+  for the automatic install `retirement_guard` and `manual_mode`);
   `agent_stream_llm_catalog_publication_sequence` is the accepted sequence.
   A refusal caused by what the source served, or by what its host resolves
   to, answers `502` with the reason; `hash_mismatch` and `rollback_rejection`
@@ -540,8 +557,9 @@ local providers in `custom_llm.json`, which a refresh never touches.
 When `llm_catalog.refresh_url` is set and the notification store is
 available, a background task
 ([`src/llm_catalog/update_check.rs`](../src/llm_catalog/update_check.rs))
-checks the manifest a few minutes after startup, then every 24 hours, and
-installs a newer publication by itself. Each wait adds a random delay of up to
+checks the manifest a few minutes after startup, then every 24 hours. In
+automatic update mode it installs a newer publication by itself; in manual
+mode, the default, it waits for a catalog editor. Each wait adds a random delay of up to
 an hour (two minutes for the first check), so appliances do not reach the
 source at the same moment. The interval is fixed; there is no setting for it.
 Only the Active instance checks and installs; a Standby looks again every five
@@ -555,12 +573,24 @@ check within five minutes.
   `llm_catalog_review.json` next to `llm.json`.
 - A valid publication the refresh would accept with a higher sequence than
   the accepted one, or the first, is recorded as pending in
-  `llm_catalog_refresh.json` and installed at once through the refresh path
-  above, with all its checks and merge rules. Without a higher sequence
-  nothing is installed, so a rollback holds until the next publication. An
-  older, changed or reused publication is refused and logged at `warn`, as by
-  a refresh.
-- Before anything is written, the retirement guard runs on the downloaded
+  `llm_catalog_refresh.json`. Without a higher sequence nothing is installed,
+  so a rollback holds until the next publication. An older, changed or reused
+  publication is refused and logged at `warn`, as by a refresh.
+- In manual mode the pending publication gives each holder of
+  `llm_catalog.edit` an `available` notice, once per publication: a later
+  check that finds the same publication gives none, and a newer one gives
+  its own. The announced publication (`publication_sequence` and
+  `version_id`) is recorded as `announced` in `llm_catalog_review.json`, so
+  a notice a user deleted is not given again. Nothing is installed until a catalog editor runs
+  `POST /api/v1/llm-providers/refresh`, which installs without the
+  retirement guard. If the stored mode cannot be read, the check counts it as
+  manual.
+- In automatic mode the pending publication is installed at once through the
+  refresh path above, with all its checks and merge rules. Before it writes
+  anything, the install reads the mode again; if it was switched to manual,
+  the install stops, is counted as `manual_mode`, and the publication is
+  announced as in manual mode.
+- Before an automatic install writes anything, the retirement guard runs on the downloaded
   catalog ([`src/llm_catalog/guards.rs`](../src/llm_catalog/guards.rs)): the
   install is held back when a model an existing Surface uses becomes retired,
   or gets a `retires_at` less than 14 days after the install, and the stored
@@ -592,11 +622,13 @@ check within five minutes.
   `published_at` and `models`; no URL or hash from the manifest. Each user gets
   one per publication (`publication_sequence` and `version_id`, so a new
   publication after a sequence reset gets its own) and outcome; a user who
-  deleted one gets it again on the next check that gives it.
+  deleted one gets it again on the next check that gives it, except an
+  `available` notice, which the check gives once per publication.
 
   | `outcome` | Recipients | Content |
   | --- | --- | --- |
   | `installed` | Every approved, not deleted dashboard user | Title "Model catalog updated to v{version}"; text "Model catalog v{version}, published {date}, was installed automatically." ("was installed." for `POST /api/v1/llm-providers/refresh`). `models`: installed models the list newly marks deprecated or retired. For holders of `pipes.view`, when Surfaces use one of those models, the text adds "Surfaces on this appliance are unchanged and still working.", says action is needed, and asks the user to choose another model before the retirement date without suggesting one. Models are listed earliest `retires_at` first. With one Surface, the text names it, the model and the date. With up to 5 Surfaces, it names the Surfaces using each model and that model's date. With more, it gives a Surface count and date for the first 3 models, then how many more models are retiring. `link` is `/llm`, the LLM Surfaces list. When no Surface is affected, the text adds "No Surface on this appliance is affected. No action needed." and carries no `link`. Holders of `llm_catalog.edit` also get `overwritten` (`provider`, `model`, `field`): local edits to built-in models the install replaced. |
+  | `available` | Approved, not deleted holders of `llm_catalog.edit` | Manual mode only. Title "New model list {version} available"; the text says the list is not installed until a catalog editor installs it with `POST /api/v1/llm-providers/refresh`, and that Surfaces keep their configured models. |
   | `held_back` | Approved, not deleted holders of `llm_catalog.edit` | `reason` (`retirement`), `models` that tripped the guard and `surfaces`. |
   | `failed` | Approved, not deleted holders of `llm_catalog.edit` | The text names what stopped the install. |
 
@@ -625,7 +657,7 @@ check within five minutes.
   manifest and catalog are unsigned; TLS to `refresh_url` and the SHA-256 in a
   manifest served from the same host are the only checks. Whoever controls
   that host, the account behind it or the publishing CI can change, on every
-  appliance that installs automatically and within about 25 hours (the daily
+  appliance in automatic update mode and within about 25 hours (the daily
   check plus up to an hour of jitter), the models and prices of built-in
   providers within the price limits, their endpoints, and model retirement
   dates, subject only to the retirement guard. Recovery is a rollback
@@ -652,8 +684,9 @@ and the dashboard shows the **Models** page only to holders of
 | `PUT`, `DELETE /api/v1/llm-providers/{enum_value}` | Change or remove one | `llm_catalog.edit` |
 | `GET /api/v1/llm-providers/custom` | The raw custom document and its parsed providers | `llm_catalog.edit` |
 | `PUT /api/v1/llm-providers/custom` | Replace the custom document | `llm_catalog.edit` |
-| `GET /api/v1/llm-providers/refresh` | Whether refresh is configured, whether a backup can be restored, the installed publication and the last check | `llm_catalog.edit` |
+| `GET /api/v1/llm-providers/refresh` | Whether refresh is configured, whether a backup can be restored, the installed and pending publications, the last check and the update mode | `llm_catalog.edit` |
 | `POST /api/v1/llm-providers/refresh` | Install from `refresh_url` now, without the automatic install's retirement guard | `llm_catalog.edit` |
+| `PUT /api/v1/llm-providers/refresh/mode` | Set the update mode, `manual` or `automatic` | `llm_catalog.edit` |
 | `POST /api/v1/llm-providers/refresh/rollback` | Restore the backup | `llm_catalog.edit` |
 | `POST /api/v1/llm-providers/refresh/reset` | Lower the accepted publication sequence | `llm_catalog.edit` |
 

@@ -1,12 +1,13 @@
 //! Notifications about a built-in model catalog publication the appliance
-//! installed, held back or could not install.
+//! installed, held back, could not install, or holds for a catalog editor to
+//! install.
 //!
 //! An installed list notifies every approved, not deleted dashboard user. When
 //! it newly deprecates or retires a model a Surface uses, recipients whose
 //! role holds `pipes.view` are told so and linked to the LLM Surfaces list;
-//! that replaces the separate deprecated-stage lifecycle notice. A held-back
-//! or failed list notifies only those whose role holds `llm_catalog.edit`,
-//! since only they can act on it. Surface names in a held-back notice appear
+//! that replaces the separate deprecated-stage lifecycle notice. An available,
+//! held-back or failed list notifies only those whose role holds
+//! `llm_catalog.edit`, since only they can act on it. Surface names in a held-back notice appear
 //! only for recipients whose role holds `pipes.view`, and the local edits an
 //! install replaced only for catalog editors. The manifest and catalog are
 //! unsigned, so every value taken from them is trimmed, stripped of control
@@ -41,6 +42,8 @@ const SURFACES_LINK: &str = "/llm";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UpdateOutcome {
+    /// Manual update mode: the publication waits for a catalog editor.
+    Available,
     Installed,
     HeldBack,
     Failed,
@@ -49,6 +52,7 @@ pub(crate) enum UpdateOutcome {
 impl UpdateOutcome {
     fn as_str(self) -> &'static str {
         match self {
+            Self::Available => "available",
             Self::Installed => "installed",
             Self::HeldBack => "held_back",
             Self::Failed => "failed",
@@ -141,6 +145,10 @@ impl UpdateNotice {
             reason: Some(refusal.reason),
             ..Self::new(manifest, UpdateOutcome::HeldBack)
         }
+    }
+
+    pub(crate) fn available(manifest: CatalogManifest) -> Self {
+        Self::new(manifest, UpdateOutcome::Available)
     }
 
     pub(crate) fn failed(
@@ -329,6 +337,7 @@ fn failure_text(kind: RefreshFailureKind) -> &'static str {
         RefreshFailureKind::Storage => "the appliance could not read or write its model list",
         RefreshFailureKind::Conflict => "the stored model list stops the install",
         RefreshFailureKind::RetirementGuard => "a guard held it back",
+        RefreshFailureKind::ManualMode => "the update mode was switched to manual",
     }
 }
 
@@ -394,6 +403,12 @@ fn message(
     let surfaces = display_list(&notice.surfaces).join(", ");
     let named_surfaces = recipient.sees_surfaces && !surfaces.is_empty();
     match notice.outcome {
+        UpdateOutcome::Available => (
+            format!("New model list {version} available"),
+            format!(
+                "Model list {version}, published {published}, is available. It is not installed until you install it with POST /api/v1/llm-providers/refresh. Installing it may deprecate, retire or change models your Surfaces use; Surfaces keep their configured models."
+            ),
+        ),
         UpdateOutcome::Installed => {
             let how = if notice.automatic {
                 " automatically"
@@ -797,6 +812,65 @@ pub(crate) mod tests {
         let editors: RbacConfig =
             serde_json::from_str(r#"{"permissions": {"llm_catalog.edit": "poweruser"}}"#).unwrap();
         assert_eq!(recipients_of(&held_back(5), &editors).await, vec!["admin", "power"]);
+    }
+
+    #[tokio::test]
+    async fn test_an_available_list_notifies_only_catalog_editors() {
+        let available = UpdateNotice::available(manifest(6));
+        assert_eq!(recipients_of(&available, &RbacConfig::default()).await, vec!["admin"]);
+
+        let editors: RbacConfig =
+            serde_json::from_str(r#"{"permissions": {"llm_catalog.edit": "poweruser"}}"#).unwrap();
+        assert_eq!(recipients_of(&available, &editors).await, vec!["admin", "power"]);
+    }
+
+    #[tokio::test]
+    async fn test_the_available_notice_asks_an_editor_to_install_it() {
+        let f = fixture().await;
+        every_kind_of_user(&f.users).await;
+        notify_update(&f.store, &f.users, &RbacConfig::default(), &UpdateNotice::available(manifest(6)))
+            .await
+            .unwrap();
+
+        let notices = notices(&f.store, "admin").await;
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].title, "New model list 1.0.6 available");
+        assert_eq!(
+            notices[0].message,
+            "Model list 1.0.6, published 2026-11-19, is available. It is not installed until you install it with POST /api/v1/llm-providers/refresh. Installing it may deprecate, retire or change models your Surfaces use; Surfaces keep their configured models."
+        );
+        assert_eq!(notices[0].metadata["outcome"], "available");
+        assert_eq!(notices[0].metadata["version_id"], "agent-stream:6");
+        assert_eq!(notices[0].metadata["publication_sequence"], 6);
+        assert!(
+            notices[0]
+                .metadata
+                .get("link")
+                .is_none()
+        );
+        assert!(
+            notices[0]
+                .metadata
+                .get("overwritten")
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_installing_a_publication_marks_its_available_notice_read() {
+        let f = fixture().await;
+        every_kind_of_user(&f.users).await;
+        notify_update(&f.store, &f.users, &RbacConfig::default(), &UpdateNotice::available(manifest(6)))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            mark_update_notifications_read(&f.store, 6)
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(notices(&f.store, "admin").await[0].status, NotificationStatus::Read);
     }
 
     #[tokio::test]

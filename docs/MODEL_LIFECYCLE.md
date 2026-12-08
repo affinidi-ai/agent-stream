@@ -28,10 +28,11 @@ list that deprecates a model with less notice, or moves a retirement date to
 less than 30 days away, is refused by the publishing tool. Notices start when
 the deprecation is installed on your appliance. An appliance with
 `llm_catalog.refresh_url` set checks about once a day (every 24 hours plus up
-to an hour) and installs each new model list by itself. As a
-backstop, it holds back a list that retires a model one of your Surfaces uses
-less than 14 days after the install, and tells catalog editors, who can install
-it on purpose. An update replaces local edits to built-in models, so keep local
+to an hour). By default it tells catalog editors about a new model list and
+waits for one of them to install it. With automatic updates switched on, it
+installs each new model list by itself; as a backstop, it then holds back a list
+that retires a model one of your Surfaces uses less than 14 days after the
+install, and tells catalog editors, who can install it on purpose. An update replaces local edits to built-in models, so keep local
 prices in a Surface's declared price or `cost_tracking` override, and local
 providers in `custom_llm.json`.
 
@@ -50,8 +51,10 @@ providers in `custom_llm.json`.
   model and save.
 - **Notifications**: when a model catalog install deprecates a model your
   Surfaces use, its "Model catalog updated" notice says so and links to the
-  LLM Surfaces list, for users whose role may view Surfaces. A model that
-  notice names gets no separate deprecation notice. When more than 5 Surfaces
+  LLM Surfaces list, for users whose role may view Surfaces. A Surface that
+  notice names gets no separate deprecation notice for the model it names
+  there. Another Surface using a model with the same name, from another
+  provider, still gets its own. When more than 5 Surfaces
   are affected, the notice names only the 3 models that retire first, and each
   other model gets its own deprecation notice, as
   every model does when the notice could not be given or users already had a

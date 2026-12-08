@@ -49,23 +49,42 @@ fn retiring_models(affected: &[AffectedPipe]) -> Vec<RetiringModel> {
     models.into_values().collect()
 }
 
-/// The models whose deprecated stage `notice` reported, and the `uninformed`
-/// users it could not name them to: those it names once it was `delivered`
-/// and the users are known, none otherwise, so a notice that could not be
-/// given, or that users already held in an earlier form, never silences their
-/// own deprecated-stage notices.
+/// Each (Surface id, model value) pair among the `affected` Surfaces.
+fn surface_models(affected: &[AffectedPipe]) -> BTreeSet<(String, String)> {
+    affected
+        .iter()
+        .flat_map(|pipe| {
+            pipe.references
+                .iter()
+                .map(|reference| (pipe.pipe_id.clone(), reference.model.clone()))
+        })
+        .collect()
+}
+
+/// The (Surface id, model) pairs whose deprecated stage `notice` reported,
+/// taken from the `affected` pairs it was built from, and the `uninformed`
+/// users it could not name them to: the pairs of the models it names once it
+/// was `delivered` and the users are known, none otherwise, so a notice that
+/// could not be given, or that users already held in an earlier form, never
+/// silences their own deprecated-stage notices. A Surface the notice does not
+/// cover keeps its notice even when it uses a same-named model.
 fn announced_models(
     notice: &UpdateNotice,
+    affected: BTreeSet<(String, String)>,
     delivered: bool,
     uninformed: Option<BTreeSet<String>>,
 ) -> Announced {
     let Some(uninformed) = uninformed.filter(|_| delivered) else {
         return Announced::default();
     };
+    let named: BTreeSet<&str> = named_models(notice)
+        .iter()
+        .map(|model| model.model.as_str())
+        .collect();
     Announced {
-        models: named_models(notice)
-            .iter()
-            .map(|model| model.model.clone())
+        surface_models: affected
+            .into_iter()
+            .filter(|(_, model)| named.contains(model.as_str()))
             .collect(),
         uninformed,
     }
@@ -116,6 +135,7 @@ impl PostInstall {
         };
         let affected = affected_pipes(&usage, &lifecycle_providers(&changes.removed)).pipes;
         let retiring = retiring_models(&affected);
+        let covered = surface_models(&affected);
         let surfaces: Vec<String> = affected
             .into_iter()
             .map(|pipe| pipe.pipe_name)
@@ -139,6 +159,7 @@ impl PostInstall {
         let delivered = self.notify(&notice).await;
         let announced = announced_models(
             &notice,
+            covered,
             delivered,
             self.users_without_surfaces()
                 .await,
@@ -246,55 +267,75 @@ impl PostInstall {
 mod tests {
     use super::*;
     use crate::auth::types::{UserRole, UserStatus};
-    use crate::llm_catalog::notifications::tests::{Fixture, add_user, fixture, manifest, retiring};
+    use crate::llm_catalog::notifications::tests::{add_user, manifest, retiring};
 
     fn notice() -> UpdateNotice {
         UpdateNotice::installed(manifest(4), true, Vec::new(), vec!["Surface alpha".into()], Vec::new())
             .with_retiring(vec![retiring("gpt-old", Some("2027-01-15T00:00:00Z"), &["Surface alpha"])])
     }
 
+    /// The pairs `notice()` was built from: Surface alpha (`p1`) uses
+    /// `gpt-old`, and `p2` uses `gpt-other`, which the notice does not name.
+    fn covered() -> BTreeSet<(String, String)> {
+        BTreeSet::from([("p1".to_string(), "gpt-old".to_string()), ("p2".to_string(), "gpt-other".to_string())])
+    }
+
     #[test]
-    fn test_a_delivered_notice_announces_the_models_it_names() {
+    fn test_a_delivered_notice_announces_the_surface_models_it_names() {
         let uninformed = BTreeSet::from(["owner".to_string()]);
         assert_eq!(
-            announced_models(&notice(), true, Some(uninformed.clone())),
+            announced_models(&notice(), covered(), true, Some(uninformed.clone())),
             Announced {
-                models: BTreeSet::from(["gpt-old".to_string()]),
                 uninformed,
+                ..Announced::surface_models(&[("p1", "gpt-old")])
             }
         );
     }
 
     #[test]
     fn test_an_undelivered_notice_announces_no_model() {
-        assert_eq!(announced_models(&notice(), false, Some(BTreeSet::new())), Announced::default());
+        assert_eq!(announced_models(&notice(), covered(), false, Some(BTreeSet::new())), Announced::default());
     }
 
     #[test]
     fn test_a_notice_announces_no_model_when_users_cannot_be_read() {
-        assert_eq!(announced_models(&notice(), true, None), Announced::default());
+        assert_eq!(announced_models(&notice(), covered(), true, None), Announced::default());
     }
 
-    /// A `PostInstall` giving notifications to one approved administrator,
-    /// with the fixture that keeps its storage alive.
-    async fn post_install() -> (PostInstall, tempfile::TempDir) {
-        let Fixture { users, store, _temp } = fixture().await;
-        add_user(&users, "admin", UserRole::Administrator, UserStatus::Approved).await;
-        let catalog_path = _temp.path().join("llm.json");
-        std::fs::write(&catalog_path, r#"{ "providers": [] }"#).unwrap();
-        let post_install = PostInstall {
-            catalog: Arc::new(LlmProviderCatalog::new(catalog_path, None).unwrap()),
-            notifications: Some(Arc::new(store)),
-            users: Arc::new(users),
-            rbac: Arc::new(RbacConfig::default()),
-            pipe_store: None,
+    #[test]
+    fn test_surface_models_pairs_each_surface_with_its_models() {
+        use crate::pipes::model_lifecycle::LifecycleReference;
+        let reference = |model: &str| LifecycleReference {
+            model: model.to_string(),
+            reference: crate::pipes::model_usage::ModelReference {
+                kind: crate::pipes::model_usage::ModelReferenceKind::Provider,
+                path: "/pipe_type/provider/model".to_string(),
+                variant: None,
+                provider_type: Some("openrouter".to_string()),
+                member_model_id: None,
+            },
+            lifecycle: Default::default(),
+            config_url: String::new(),
         };
-        (post_install, _temp)
+        let pipe = |pipe_id: &str, models: &[&str]| AffectedPipe {
+            tenant_id: None,
+            pipe_id: pipe_id.to_string(),
+            pipe_name: pipe_id.to_string(),
+            references: models
+                .iter()
+                .map(|model| reference(model))
+                .collect(),
+        };
+
+        assert_eq!(
+            surface_models(&[pipe("p1", &["gpt-old", "gpt-old"]), pipe("p2", &["gpt-new"])]),
+            BTreeSet::from([("p1".to_string(), "gpt-old".to_string()), ("p2".to_string(), "gpt-new".to_string()),])
+        );
     }
 
     #[tokio::test]
     async fn test_users_without_surfaces_empty_under_default_rbac() {
-        let (post_install, _temp) = post_install().await;
+        let (post_install, _users, _catalog) = post_install(true).await;
         add_user(&post_install.users, "owner", UserRole::User, UserStatus::Approved).await;
 
         assert_eq!(
@@ -307,7 +348,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_users_without_surfaces_lists_roles_that_cannot_view_surfaces() {
-        let (mut post_install, _temp) = post_install().await;
+        let (mut post_install, _users, _catalog) = post_install(true).await;
         add_user(&post_install.users, "owner", UserRole::User, UserStatus::Approved).await;
         add_user(&post_install.users, "pending", UserRole::User, UserStatus::New).await;
         let mut rbac = RbacConfig::default();
@@ -323,9 +364,30 @@ mod tests {
         );
     }
 
+    /// Post-install steps for an appliance with one approved administrator,
+    /// with a notification store when `with_store`. The first directory holds
+    /// the users and notifications, the second the catalog.
+    async fn post_install(with_store: bool) -> (PostInstall, tempfile::TempDir, tempfile::TempDir) {
+        use crate::auth::types::{UserRole, UserStatus};
+        use crate::llm_catalog::notifications::tests::{add_user, fixture};
+        let f = fixture().await;
+        add_user(&f.users, "admin", UserRole::Administrator, UserStatus::Approved).await;
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = crate::llm_catalog::review::tests::catalog(&directory);
+        let notifications = with_store.then(|| Arc::new(f.store));
+        let post_install = PostInstall {
+            catalog: Arc::new(catalog),
+            notifications,
+            users: Arc::new(f.users),
+            rbac: Arc::new(RbacConfig::default()),
+            pipe_store: None,
+        };
+        (post_install, f._temp, directory)
+    }
+
     #[tokio::test]
-    async fn test_notify_first_install_returns_true() {
-        let (post_install, _temp) = post_install().await;
+    async fn test_notify_is_true_for_a_first_notice_to_an_empty_store() {
+        let (post_install, _users, _catalog) = post_install(true).await;
 
         assert!(
             post_install
@@ -335,13 +397,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_notify_reinstall_of_the_same_publication_returns_false() {
-        let (post_install, _temp) = post_install().await;
+    async fn test_notify_is_false_for_a_publication_already_announced() {
+        let (post_install, _users, _catalog) = post_install(true).await;
+        post_install
+            .notify(&notice())
+            .await;
+
         assert!(
-            post_install
+            !post_install
                 .notify(&notice())
                 .await
         );
+    }
+
+    #[tokio::test]
+    async fn test_notify_without_a_store_is_false() {
+        let (post_install, _users, _catalog) = post_install(false).await;
+
+        assert!(
+            !post_install
+                .notify(&notice())
+                .await
+        );
+    }
+
+    #[tokio::test]
+    async fn test_notify_is_false_when_the_store_cannot_be_written() {
+        let (post_install, users, _catalog) = post_install(true).await;
+        let notifications = users
+            .path()
+            .join("notifications");
+        std::fs::remove_dir_all(&notifications).unwrap();
+        std::fs::write(&notifications, "not a directory").unwrap();
 
         assert!(
             !post_install

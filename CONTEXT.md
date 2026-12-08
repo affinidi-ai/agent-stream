@@ -40,7 +40,7 @@ term can be found in `src/`.
 | --- | --- |
 | **Provider** | The vendor adapter behind an LLM Surface, such as OpenAI, Anthropic, Google Gemini, AWS Bedrock, Azure OpenAI, Microsoft 365 Copilot, or any OpenAI-compatible endpoint. |
 | **Model catalog** | The editable list of providers, models, and prices Agent Stream uses for routing and cost. Shown on the Models page. Spelled _catalog_, as the dashboard shows it; _Catalogue_ is the IDE Surface menu. |
-| **Model list** | A published version of the built-in Model catalog, identified by its version. Appliances install a newer one by themselves. |
+| **Model list** | A published version of the built-in Model catalog, identified by its version. In manual update mode, the default, an appliance announces a newer one and a catalog editor installs it; in automatic mode the appliance installs it by itself. |
 | **Client API dialect** | The request format a Caller uses: OpenAI Chat Completions, Anthropic Messages, or OpenAI Responses. Any dialect can reach any provider. Called a _skin_ in code. |
 | **Key source** | Where the credential sent on one model call came from: the Caller's own key (`client`), a secret stored by the Surface's tenant (`customer`), or the operator's key (`platform`). Client and customer keys are _owned_ keys. |
 | **Billed cost** | The part of a call's catalog-priced cost charged to the account: nothing on an owned key, all of it on a platform key. |

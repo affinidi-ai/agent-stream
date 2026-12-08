@@ -1,4 +1,5 @@
-//! Component tests for automatic model list installs: the daily check against
+//! Component tests for automatic model list installs: with the update mode
+//! switched to automatic through the catalog API, the daily check against
 //! a local Affinidi Well installs a newer publication, holds back one that
 //! retires a model a Surface uses, keeps a rollback until the next
 //! publication, and shares the post-install steps with an operator install
@@ -180,9 +181,9 @@ struct Appliance {
 }
 
 impl Appliance {
-    /// An appliance with an approved administrator, poweruser and user, an
-    /// unapproved and a deleted administrator, and LLM Surface "alpha" using
-    /// gpt-4o, under `rbac`.
+    /// An appliance in automatic update mode with an approved administrator,
+    /// poweruser and user, an unapproved and a deleted administrator, and LLM
+    /// Surface "alpha" using gpt-4o, under `rbac`.
     async fn start(
         well: &Well,
         rbac: RbacConfig,
@@ -245,14 +246,19 @@ impl Appliance {
             Some(pipe_store.clone()),
             &gate,
         );
-        Self {
+        let appliance = Self {
             catalog,
             store,
             gate,
             pipe_store,
             check,
             _temp: temp,
-        }
+        };
+        let (status, body) = appliance
+            .send(well, Method::PUT, "/api/v1/llm-providers/refresh/mode", Some(json!({ "update_mode": "automatic" })))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        appliance
     }
 
     /// The catalog API, called by the administrator.
@@ -283,13 +289,25 @@ impl Appliance {
         well: &Well,
         path: &str,
     ) -> (StatusCode, Value) {
+        self.send(well, Method::POST, path, None)
+            .await
+    }
+
+    async fn send(
+        &self,
+        well: &Well,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
         let response = self
             .api(well)
             .oneshot(
                 Request::builder()
-                    .method(Method::POST)
+                    .method(method)
                     .uri(path)
-                    .body(Body::empty())
+                    .header("content-type", "application/json")
+                    .body(body.map_or_else(Body::empty, |body| Body::from(body.to_string())))
                     .unwrap(),
             )
             .await

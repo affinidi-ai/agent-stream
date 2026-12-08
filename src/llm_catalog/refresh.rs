@@ -150,6 +150,8 @@ pub(crate) enum RefreshFailureKind {
     Conflict,
     /// An [`InstallGuard`] held the publication back for a retirement.
     RetirementGuard,
+    /// An [`InstallGuard`] found the update mode switched to manual.
+    ManualMode,
 }
 
 /// A publication an [`InstallGuard`] held back, and why.
@@ -191,6 +193,9 @@ impl RefreshFailure {
                     retirement_lead_text()
                 ),
             ),
+            HoldReason::ManualMode => {
+                (RefreshFailureKind::ManualMode, "the update mode was switched to manual".to_string())
+            }
         };
         Self {
             kind,
@@ -232,6 +237,7 @@ fn failure_label(kind: RefreshFailureKind) -> &'static str {
         RefreshFailureKind::Storage => "storage_failure",
         RefreshFailureKind::Conflict => "conflict",
         RefreshFailureKind::RetirementGuard => "retirement_guard",
+        RefreshFailureKind::ManualMode => "manual_mode",
     }
 }
 
@@ -962,6 +968,15 @@ pub(crate) fn installed_publication(catalog: &LlmProviderCatalog) -> Option<Cata
     state
         .manifest
         .filter(|_| !state.rolled_back)
+}
+
+/// The newer publication the last update check found that no install has
+/// accepted yet. Reads the record only; never contacts the source. An
+/// unreadable record names none.
+pub(crate) fn pending_publication(catalog: &LlmProviderCatalog) -> Option<CatalogManifest> {
+    load_state(&catalog.refresh_state_path())
+        .unwrap_or_default()
+        .pending_manifest
 }
 
 fn load_state(path: &Path) -> Result<RefreshState, RefreshFailure> {

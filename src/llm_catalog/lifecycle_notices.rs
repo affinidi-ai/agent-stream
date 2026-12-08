@@ -357,21 +357,26 @@ async fn already_notified(store: &FileSystemNotificationStore) -> Result<BTreeSe
         .collect())
 }
 
-/// What a model catalog installed notice reported: the `models` it named, and
-/// the `uninformed` users it could not name them to because their role may not
-/// view Surfaces. Empty for a run no install notice preceded.
+/// What a model catalog installed notice reported: the `surface_models` it
+/// named, as (Surface id, model value) pairs, and the `uninformed` users it
+/// could not name them to because their role may not view Surfaces. Keyed by
+/// Surface, so another Surface using a same-named model of another provider
+/// still gets its own notice. Empty for a run no install notice preceded.
 #[derive(Default, Debug, PartialEq)]
 pub(crate) struct Announced {
-    pub models: BTreeSet<String>,
+    pub surface_models: BTreeSet<(String, String)>,
     pub uninformed: BTreeSet<String>,
 }
 
 impl Announced {
-    /// `models` named to every user.
+    /// `(pipe_id, model)` pairs named to every user.
     #[cfg(test)]
-    pub(crate) fn models(models: BTreeSet<String>) -> Self {
+    pub(crate) fn surface_models(pairs: &[(&str, &str)]) -> Self {
         Self {
-            models,
+            surface_models: pairs
+                .iter()
+                .map(|(pipe_id, model)| (pipe_id.to_string(), model.to_string()))
+                .collect(),
             uninformed: BTreeSet::new(),
         }
     }
@@ -446,15 +451,16 @@ pub(crate) async fn send_lifecycle_notices(
 
 impl Notice<'_> {
     /// Whether the model catalog installed notice already reported this
-    /// deprecation: later stages always send their own notification.
+    /// deprecation for this Surface: later stages always send their own
+    /// notification.
     fn announced_by_install(
         &self,
         announced: &Announced,
     ) -> bool {
         self.stage == NoticeStage::Deprecated
             && announced
-                .models
-                .contains(self.model)
+                .surface_models
+                .contains(&(self.pipe.pipe_id.clone(), self.model.to_string()))
     }
 
     fn key(&self) -> SentNotice {
@@ -1015,7 +1021,7 @@ mod tests {
             .path()
             .join("record.json");
         let usage = usage(vec![reference("gpt-old", "/pipe_type/provider/model", deprecated(RETIRES))]);
-        let announced = Announced::models(BTreeSet::from(["gpt-old".to_string()]));
+        let announced = Announced::surface_models(&[("p1", "gpt-old")]);
         let installed_at = at("2026-12-01T00:00:00Z");
 
         let created = send_lifecycle_notices(
@@ -1095,8 +1101,8 @@ mod tests {
             },
         )]);
         let announced = Announced {
-            models: BTreeSet::from(["gpt-old".to_string()]),
             uninformed: BTreeSet::from(["owner".to_string()]),
+            ..Announced::surface_models(&[("p1", "gpt-old")])
         };
 
         let created = send_lifecycle_notices(
@@ -1129,12 +1135,20 @@ mod tests {
     #[test]
     fn only_the_deprecated_stage_of_an_announced_model_is_silent() {
         let usage = usage(vec![reference("gpt-old", "/pipe_type/provider/model", deprecated(RETIRES))]);
-        let announced = Announced::models(BTreeSet::from(["gpt-old".to_string()]));
+        let announced = Announced::surface_models(&[("p1", "gpt-old")]);
         let deprecated_now = notices(&usage, at("2026-12-01T00:00:00Z"));
         assert!(deprecated_now[0].announced_by_install(&announced));
         assert!(!deprecated_now[0].announced_by_install(&Announced::default()));
         let retiring = notices(&usage, at("2027-01-01T00:00:00Z"));
         assert!(!retiring[0].announced_by_install(&announced));
+    }
+
+    #[test]
+    fn a_model_announced_for_another_surface_is_not_silent() {
+        let usage = usage(vec![reference("gpt-old", "/pipe_type/provider/model", deprecated(RETIRES))]);
+        let deprecated_now = notices(&usage, at("2026-12-01T00:00:00Z"));
+        let elsewhere = Announced::surface_models(&[("p2", "gpt-old")]);
+        assert!(!deprecated_now[0].announced_by_install(&elsewhere));
     }
 
     #[derive(Clone, Debug, PartialEq)]
