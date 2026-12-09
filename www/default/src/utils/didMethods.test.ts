@@ -7,7 +7,7 @@ import {
   didHostReason,
   didMethodBlocked,
   effectiveDidMethod,
-  hostedInviterMediatorReason,
+  mediatorHostOf,
   isLocalMediatorUrl,
   useDidMethodSupport,
   webDidBlocked,
@@ -214,9 +214,10 @@ describe('isLocalMediatorUrl', () => {
     }
   );
 
-  it('names both hosts in the reason', () => {
-    expect(hostedInviterMediatorReason('mediator.example', 'localhost:8976')).toBe(
-      "The inviter's mediator at mediator.example is hosted, so it can't fetch DIDs from localhost:8976. This connection uses did:peer."
+  it('reads the host of a link, with its port', () => {
+    expect(mediatorHostOf('https://mediator.example:8443/oob?_oobid=a')).toBe(
+      'mediator.example:8443'
     );
+    expect(mediatorHostOf('not a url')).toBeUndefined();
   });
 });

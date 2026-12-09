@@ -251,11 +251,14 @@ buttons, empty states, list/table, page shell) and a new-page recipe, see
     domain, Web and WebVH are disabled, the reason is shown next to **DID Method**
     (`aria-describedby`), and a picked Web or WebVH switches to Peer. On a private domain a
     softer hint shows while Web or WebVH is selected. With `did_web_unresolvable`, Web is
-    disabled. Add Gateway does not know the inviter's mediator until the link is entered, so
-    Web and WebVH stay enabled with the hint; `isLocalMediatorUrl` then reads the link's host
-    (the backend's `is_local_url` tiers, no DNS), and a method that a hosted mediator can't
-    work with switches to Peer with a `role="status"` reason under the link field and in the
-    `connect-via-oob` request.
+    disabled. Add Gateway asks for the invitation link first (`enter-link`, `enter-details`, then
+    Mediator Access, Connect, Complete), so the details step knows the inviter's mediator:
+    `isLocalMediatorUrl` reads the link's host (the backend's `is_local_url` tiers, no DNS),
+    the host is shown as "Inviter's mediator", and `DidMethodField` disables Web and WebVH
+    for a hosted one on a loopback domain, with the same reason as the Create Connection
+    Point wizard. A pick that is blocked is kept but Peer is used, and `connect-via-oob` is
+    sent when leaving the details step. Back from the details step returns to the link; a
+    changed link re-evaluates the method.
 
 ## Surface builder
 

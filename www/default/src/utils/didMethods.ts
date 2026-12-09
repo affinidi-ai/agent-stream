@@ -125,6 +125,15 @@ export function didMethodBlocked(
   );
 }
 
+/** The host (with any port) of `url`, such as an invitation link; `undefined` when it has none. */
+export function mediatorHostOf(url: string): string | undefined {
+  try {
+    return new URL(url.trim()).host || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The 16-bit groups of an IPv6 address as the URL parser serialises it, else `null`. */
 function ipv6Groups(address: string): number[] | null {
   const halves = address.split('::');
@@ -200,11 +209,6 @@ export function isLocalMediatorUrl(url: string): boolean | undefined {
     return isLocalIpv4(parts.map(Number));
   }
   return false;
-}
-
-/** Why the connection switches to did:peer once the invitation's mediator is known to be hosted. */
-export function hostedInviterMediatorReason(mediatorHost: string, didHost: string): string {
-  return `The inviter's mediator at ${mediatorHost} is hosted, so it can't fetch DIDs from ${didHost}. This connection uses did:peer.`;
 }
 
 /** Why did:web can't work from a `localhost` DID host, whatever the mediator. */

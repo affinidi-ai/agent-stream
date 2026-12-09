@@ -109,14 +109,6 @@ describe('DidMethodField', () => {
     expect(screen.queryByTestId('did-method-local-host-reason')).toBeNull();
   });
 
-  it('keeps Web and WebVH enabled, with the hint, when the other mediator is unknown', () => {
-    renderField({ support: loopbackAddress, otherMediatorUnknown: true, value: 'web' });
-
-    expect(option('Web (did:web)').disabled).toBe(false);
-    expect(option('WebVH (did:webvh)').disabled).toBe(false);
-    expect(screen.getByTestId('did-method-local-host-reason')).toBeInTheDocument();
-  });
-
   it('shows a placeholder while it loads, with nothing selected', () => {
     renderField({ value: '', support: null, loading: true });
 

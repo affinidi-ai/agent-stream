@@ -16,66 +16,6 @@ jest.mock('react-router-dom', () => ({
   useNavigate: () => mockNavigate,
 }));
 
-let mockPickedMethod = 'peer';
-let mockLink = 'https://stream.example/oob?oob=abc';
-
-jest.mock('../../components/gateway-add-via-oob/EnterDetailsStep', () => ({
-  __esModule: true,
-  default: ({
-    onNext,
-    didMethodLoading,
-    initialDidMethod,
-    linkMediatorIsLocal,
-  }: {
-    onNext: (name: string, description: string, didMethod: string) => void;
-    didMethodLoading?: boolean;
-    initialDidMethod?: string;
-    linkMediatorIsLocal?: boolean;
-  }) => (
-    <div>
-      <span data-testid="details-did-method">{initialDidMethod}</span>
-      <span data-testid="details-link-local">{String(linkMediatorIsLocal)}</span>
-      <button
-        type="button"
-        disabled={didMethodLoading}
-        onClick={() => onNext('Remote Stream', 'A peer', mockPickedMethod)}
-      >
-        Enter details
-      </button>
-    </div>
-  ),
-}));
-
-jest.mock('../../components/gateway-add-via-oob/EnterOOBLinkStep', () => ({
-  __esModule: true,
-  default: ({
-    onNext,
-    onBack,
-    onLinkChange,
-    didMethodNotice,
-  }: {
-    onNext: (link: string, secret: string) => void;
-    onBack: () => void;
-    onLinkChange: (link: string) => void;
-    didMethodNotice: string;
-  }) => (
-    <div>
-      <button type="button" onClick={() => onLinkChange(mockLink)}>
-        Paste link
-      </button>
-      <button type="button" onClick={() => onNext(mockLink, 'test-secret')}>
-        Enter link
-      </button>
-      <button type="button" onClick={onBack}>
-        Back to details
-      </button>
-      <div role="status" data-testid="did-method-notice">
-        {didMethodNotice}
-      </div>
-    </div>
-  ),
-}));
-
 const mockGet = apiClient.get as jest.Mock;
 const mockPost = apiClient.post as jest.Mock;
 
@@ -114,11 +54,28 @@ const renderWizard = (entry = '/') =>
     </MemoryRouter>
   );
 
+const LINK = 'https://stream.example/oob?oob=abc';
+
+const enterLink = (link = LINK) => {
+  fireEvent.change(screen.getByLabelText(/Connection Point Link/), { target: { value: link } });
+  fireEvent.change(screen.getByLabelText(/Connection Secret/), {
+    target: { value: 'test-secret' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: /Next/ }));
+};
+
+const enterDetails = async (name = 'Remote Stream') => {
+  const next = await screen.findByTestId('wizard-next');
+  await waitFor(() => expect(next).toBeEnabled());
+  fireEvent.change(screen.getByLabelText(/Agent Stream Name/), { target: { value: name } });
+  fireEvent.change(screen.getByLabelText(/Description/), { target: { value: 'A peer' } });
+  fireEvent.click(next);
+};
+
 const acceptTheLink = async () => {
   renderWizard();
-  await waitFor(() => expect(screen.getByText('Enter details')).toBeEnabled());
-  fireEvent.click(screen.getByText('Enter details'));
-  fireEvent.click(screen.getByText('Enter link'));
+  enterLink();
+  await enterDetails();
 };
 
 const SLOW = { timeout: 8000 };
@@ -129,8 +86,6 @@ describe('AddGatewayViaOOBWizardPage mediator access', () => {
     mockPost.mockReset();
     mockNavigate.mockReset();
     mockGet.mockResolvedValue({ data: {} });
-    mockPickedMethod = 'peer';
-    mockLink = 'https://stream.example/oob?oob=abc';
   });
 
   it('accepts the link paused, continues at once, and never shows the step when the mediator admits it', async () => {
@@ -146,9 +101,11 @@ describe('AddGatewayViaOOBWizardPage mediator access', () => {
       1,
       '/gateways/connect-via-oob',
       expect.objectContaining({
-        oob_url: 'https://stream.example/oob?oob=abc',
+        oob_url: LINK,
         secret: 'test-secret',
-        did_method: 'peer',
+        name: 'Remote Stream',
+        description: 'A peer',
+        did_method: 'web',
         await_mediator_access: true,
       })
     );
@@ -221,12 +178,13 @@ describe('AddGatewayViaOOBWizardPage mediator access', () => {
     expect(mockPost).toHaveBeenLastCalledWith('/gateways/gw-1/continue', {});
   }, 20000);
 
-  it('shows an error and stays on the link step when accepting the link fails', async () => {
+  it('shows an error and stays on the details step when accepting the link fails', async () => {
     mockPost.mockRejectedValue(new ApiError('Invalid invitation (400)', 400));
     await acceptTheLink();
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Invalid invitation (400)');
-    expect(screen.getByText('Enter link')).toBeInTheDocument();
+    expect(screen.getByTestId('wizard-next')).toBeInTheDocument();
+    expect(screen.getByLabelText(/Agent Stream Name/)).toHaveValue('Remote Stream');
   });
 
   it('opens a resumed gateway on the step with the same DIDs, without calling Continue', async () => {
@@ -293,15 +251,29 @@ describe('AddGatewayViaOOBWizardPage mediator access', () => {
     );
   });
 
+  it('asks for the link first, then the details', () => {
+    renderWizard();
+
+    expect(screen.getByLabelText(/Connection Point Link/)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Agent Stream Name/)).toBeNull();
+    expect(mockPost).not.toHaveBeenCalled();
+
+    enterLink();
+
+    expect(screen.getByLabelText(/Agent Stream Name/)).toBeInTheDocument();
+    expect(mockPost).not.toHaveBeenCalled();
+  });
+
   it('keeps Next disabled until the DID methods answer', async () => {
     let answer: (value: unknown) => void = () => {};
     mockGet.mockReturnValue(new Promise(resolve => (answer = resolve)));
     renderWizard();
+    enterLink();
 
-    expect(screen.getByText('Enter details')).toBeDisabled();
+    expect(screen.getByTestId('wizard-next')).toBeDisabled();
 
     answer({ data: {} });
-    await waitFor(() => expect(screen.getByText('Enter details')).toBeEnabled());
+    await waitFor(() => expect(screen.getByTestId('wizard-next')).toBeEnabled());
   });
 });
 
@@ -320,17 +292,29 @@ describe('AddGatewayViaOOBWizardPage DID method', () => {
     did_web_unresolvable: false,
     recommended: 'web',
   };
+  const HOSTED = 'https://mediator.example/oob?_oobid=abc';
+  const LOCAL = 'http://localhost:7037/oob?_oobid=abc';
 
-  const acceptWith = async (support: object, method: string, link: string) => {
+  const method = () => screen.getByTestId('wizard-oob-did-method-select') as HTMLSelectElement;
+  const option = (name: string) => screen.getByRole('option', { name }) as HTMLOptionElement;
+
+  // Opens the details step for `link`, picking `pick` there when given.
+  const reachDetails = async (support: object, link: string, pick?: string) => {
     mockGet.mockResolvedValue({ data: support });
     mockPost.mockResolvedValue({ data: { gateway: pendingGateway } });
-    mockPickedMethod = method;
-    mockLink = link;
     renderWizard();
-    await waitFor(() => expect(screen.getByText('Enter details')).toBeEnabled());
-    fireEvent.click(screen.getByText('Enter details'));
-    fireEvent.click(screen.getByText('Paste link'));
+    enterLink(link);
+    await waitFor(() => expect(screen.getByTestId('wizard-next')).toBeEnabled());
+    if (pick) fireEvent.change(method(), { target: { value: pick } });
   };
+
+  const expectSent = (didMethod: string) =>
+    waitFor(() =>
+      expect(mockPost).toHaveBeenCalledWith(
+        '/gateways/connect-via-oob',
+        expect.objectContaining({ did_method: didMethod })
+      )
+    );
 
   beforeEach(() => {
     mockGet.mockReset();
@@ -338,74 +322,93 @@ describe('AddGatewayViaOOBWizardPage DID method', () => {
     mockNavigate.mockReset();
   });
 
-  it('switches a picked WebVH to Peer for a hosted mediator, says why, and sends peer', async () => {
-    await acceptWith(loopbackSupport, 'webvh', 'https://mediator.example/oob?_oobid=abc');
+  it('disables Web and WebVH with the reason for a hosted mediator on a loopback domain, and sends peer', async () => {
+    await reachDetails(loopbackSupport, HOSTED);
 
-    expect(screen.getByTestId('did-method-notice')).toHaveTextContent(
-      "The inviter's mediator at mediator.example is hosted, so it can't fetch DIDs from localhost:8976. This connection uses did:peer."
+    expect(screen.getByTestId('oob-inviter-mediator')).toHaveTextContent('mediator.example');
+    expect(option('Web (did:web)').disabled).toBe(true);
+    expect(option('WebVH (did:webvh)').disabled).toBe(true);
+    expect(screen.getByTestId('did-method-local-host-reason')).toHaveTextContent(
+      'This gateway runs on localhost:8976, so a hosted mediator'
     );
-    fireEvent.click(screen.getByText('Enter link'));
+    expect(method().value).toBe('peer');
 
-    await waitFor(() =>
-      expect(mockPost).toHaveBeenCalledWith(
-        '/gateways/connect-via-oob',
-        expect.objectContaining({ did_method: 'peer' })
-      )
-    );
+    await enterDetails();
+    await expectSent('peer');
   });
 
-  it('keeps the user pick when going back, and tells the details step the link is hosted', async () => {
-    await acceptWith(loopbackSupport, 'webvh', 'https://mediator.example/oob?_oobid=abc');
+  it('enables WebVH for a mediator on the same machine and sends it', async () => {
+    await reachDetails(loopbackSupport, LOCAL, 'webvh');
 
-    fireEvent.click(screen.getByText('Back to details'));
+    expect(option('WebVH (did:webvh)').disabled).toBe(false);
+    expect(screen.queryByTestId('did-method-local-host-reason')).toBeNull();
 
-    expect(screen.getByTestId('details-did-method')).toHaveTextContent('webvh');
-    expect(screen.getByTestId('details-link-local')).toHaveTextContent('false');
-  });
-
-  it('sends WebVH again when a hosted link is replaced by a local one after Back and Next', async () => {
-    await acceptWith(loopbackSupport, 'webvh', 'https://mediator.example/oob?_oobid=abc');
-    fireEvent.click(screen.getByText('Back to details'));
-    fireEvent.click(screen.getByText('Enter details'));
-
-    mockLink = 'http://localhost:7037/oob?_oobid=abc';
-    fireEvent.click(screen.getByText('Paste link'));
-    expect(screen.getByTestId('did-method-notice')).toBeEmptyDOMElement();
-    fireEvent.click(screen.getByText('Enter link'));
-
-    await waitFor(() =>
-      expect(mockPost).toHaveBeenCalledWith(
-        '/gateways/connect-via-oob',
-        expect.objectContaining({ did_method: 'webvh' })
-      )
-    );
-  });
-
-  it('keeps WebVH for a mediator on the same machine', async () => {
-    await acceptWith(loopbackSupport, 'webvh', 'http://localhost:7037/oob?_oobid=abc');
-
-    expect(screen.getByTestId('did-method-notice')).toBeEmptyDOMElement();
-    fireEvent.click(screen.getByText('Enter link'));
-
-    await waitFor(() =>
-      expect(mockPost).toHaveBeenCalledWith(
-        '/gateways/connect-via-oob',
-        expect.objectContaining({ did_method: 'webvh' })
-      )
-    );
+    await enterDetails();
+    await expectSent('webvh');
   });
 
   it('changes nothing on a public DID domain', async () => {
-    await acceptWith(publicSupport, 'webvh', 'https://mediator.example/oob?_oobid=abc');
+    await reachDetails(publicSupport, HOSTED, 'webvh');
 
-    expect(screen.getByTestId('did-method-notice')).toBeEmptyDOMElement();
-    fireEvent.click(screen.getByText('Enter link'));
+    expect(option('WebVH (did:webvh)').disabled).toBe(false);
+    expect(screen.queryByTestId('did-method-local-host-reason')).toBeNull();
 
-    await waitFor(() =>
-      expect(mockPost).toHaveBeenCalledWith(
-        '/gateways/connect-via-oob',
-        expect.objectContaining({ did_method: 'webvh' })
-      )
+    await enterDetails();
+    await expectSent('webvh');
+  });
+
+  it('keeps the link when going back, and re-disables WebVH when it is changed to a hosted one', async () => {
+    await reachDetails(loopbackSupport, LOCAL, 'webvh');
+    expect(method().value).toBe('webvh');
+
+    fireEvent.click(screen.getByTestId('wizard-back'));
+    expect(screen.getByLabelText(/Connection Point Link/)).toHaveValue(LOCAL);
+    expect(screen.getByLabelText(/Connection Secret/)).toHaveValue('test-secret');
+
+    enterLink(HOSTED);
+
+    await waitFor(() => expect(option('WebVH (did:webvh)').disabled).toBe(true));
+    expect(option('Web (did:web)').disabled).toBe(true);
+    expect(method().value).toBe('peer');
+    expect(screen.getByTestId('did-method-local-host-reason')).toBeInTheDocument();
+    expect(mockPost).not.toHaveBeenCalled();
+
+    await enterDetails();
+    await expectSent('peer');
+  });
+
+  it('gives the user pick back when the link changes from a hosted to a local one', async () => {
+    await reachDetails(loopbackSupport, LOCAL, 'webvh');
+    fireEvent.click(screen.getByTestId('wizard-back'));
+    enterLink(HOSTED);
+    await waitFor(() => expect(option('WebVH (did:webvh)').disabled).toBe(true));
+
+    fireEvent.click(screen.getByTestId('wizard-back'));
+    enterLink(LOCAL);
+
+    await waitFor(() => expect(option('WebVH (did:webvh)').disabled).toBe(false));
+    expect(method().value).toBe('webvh');
+  });
+
+  it('keeps the user pick and clears the error when a connect fails and the link changes', async () => {
+    await reachDetails(loopbackSupport, LOCAL, 'webvh');
+    fireEvent.click(screen.getByTestId('wizard-back'));
+    enterLink(HOSTED);
+    await waitFor(() => expect(method().value).toBe('peer'));
+
+    mockPost.mockRejectedValueOnce(new ApiError('Wrong secret (400)', 400));
+    await enterDetails();
+    expect(await screen.findByText('Wrong secret (400)')).toBeInTheDocument();
+    expect(mockPost).toHaveBeenCalledWith(
+      '/gateways/connect-via-oob',
+      expect.objectContaining({ did_method: 'peer' })
     );
+
+    fireEvent.click(screen.getByTestId('wizard-back'));
+    expect(screen.queryByText('Wrong secret (400)')).toBeNull();
+    enterLink(LOCAL);
+
+    expect(screen.queryByText('Wrong secret (400)')).toBeNull();
+    await waitFor(() => expect(method().value).toBe('webvh'));
   });
 });

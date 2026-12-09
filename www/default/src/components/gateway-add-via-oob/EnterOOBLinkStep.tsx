@@ -3,28 +3,16 @@ import { decodeUrlInput, validateUrl } from '../../utils/urlValidation';
 
 interface EnterOOBLinkStepProps {
   onNext: (link: string, secret: string) => void;
-  onBack?: () => void;
   onCancel: () => void;
   initialLink?: string;
   initialSecret?: string;
-  /**
-   * Called with a complete link, when it is pasted or the field loses focus (never per
-   * keystroke), so the wizard can re-check the DID method and the notice isn't announced
-   * for a half-typed host.
-   */
-  onLinkChange?: (link: string) => void;
-  /** Why the DID method was switched for this link; shown under the link field. */
-  didMethodNotice?: string;
 }
 
 const EnterOOBLinkStep: React.FC<EnterOOBLinkStepProps> = ({
   onNext,
-  onBack,
   onCancel,
   initialLink = '',
   initialSecret = '',
-  onLinkChange,
-  didMethodNotice = '',
 }) => {
   const [link, setLink] = useState(initialLink);
   const [secret, setSecret] = useState(initialSecret);
@@ -93,15 +81,6 @@ const EnterOOBLinkStep: React.FC<EnterOOBLinkStepProps> = ({
               id="oobLink"
               value={link}
               onChange={e => setLink(e.target.value)}
-              onPaste={e => {
-                const pasted = e.clipboardData.getData('text').trim();
-                if (validateUrl(decodeUrlInput(pasted)).valid) onLinkChange?.(pasted);
-              }}
-              onBlur={e => {
-                if (validateUrl(decodeUrlInput(e.target.value.trim())).valid) {
-                  onLinkChange?.(e.target.value.trim());
-                }
-              }}
               placeholder="https://example.mediator.com/oob?_oobid=..."
               required
               autoFocus
@@ -109,14 +88,6 @@ const EnterOOBLinkStep: React.FC<EnterOOBLinkStepProps> = ({
             <small className="form-text text-muted">
               Example: https://apse1.mediator.affinidi.io/oob?_oobid=abc123...
             </small>
-            <div role="status" aria-live="polite" data-testid="oob-did-method-switch">
-              {didMethodNotice && (
-                <small className="form-text text-muted d-block">
-                  <i className="fas fa-info-circle me-1" aria-hidden="true"></i>
-                  {didMethodNotice}
-                </small>
-              )}
-            </div>
           </div>
 
           <div className="mb-4">
@@ -154,11 +125,6 @@ const EnterOOBLinkStep: React.FC<EnterOOBLinkStepProps> = ({
 
           <div className="d-flex justify-content-between mt-4">
             <div>
-              {onBack && (
-                <button type="button" className="btn btn-secondary me-2" onClick={onBack}>
-                  <i className="fas fa-arrow-left me-2"></i> Back
-                </button>
-              )}
               <button type="button" className="btn btn-secondary" onClick={onCancel}>
                 <i className="fas fa-times me-2"></i> Cancel
               </button>

@@ -21,12 +21,6 @@ interface DidMethodFieldProps {
   loading?: boolean;
   /** Whether the mediator is on a local host; `undefined` while it isn't known. */
   mediatorIsLocal?: boolean;
-  /**
-   * Whether another mediator that must also fetch the DID is still unknown (the
-   * inviter's, when accepting a link). The reason then shows while Web or WebVH is
-   * selected, even for a local `mediatorIsLocal`.
-   */
-  otherMediatorUnknown?: boolean;
   help: string;
   labelClassName?: string;
   testId?: string;
@@ -37,7 +31,7 @@ interface DidMethodFieldProps {
  * did:web and did:webvh for a mediator known to be hosted, and always explains why. On a
  * `localhost` name it disables did:web for every mediator, and always explains why. On a
  * local host (loopback or private) it explains the risk while did:web or did:webvh is
- * selected and the mediator, or another one it depends on, isn't known to be local; a
+ * selected and the mediator isn't known to be local; a
  * private host gets the softer wording, since a mediator on the same network might reach it.
  */
 const DidMethodField: React.FC<DidMethodFieldProps> = ({
@@ -47,7 +41,6 @@ const DidMethodField: React.FC<DidMethodFieldProps> = ({
   support,
   loading = false,
   mediatorIsLocal,
-  otherMediatorUnknown = false,
   help,
   labelClassName,
   testId,
@@ -58,7 +51,7 @@ const DidMethodField: React.FC<DidMethodFieldProps> = ({
   const showReason =
     blocked ||
     (Boolean(support?.did_host_is_local) &&
-      (mediatorIsLocal !== true || otherMediatorUnknown) &&
+      mediatorIsLocal !== true &&
       needsReachableDidHost(value) &&
       !(webBlocked && value === 'web'));
   // The hosted-mediator reason already covers did:web.

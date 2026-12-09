@@ -11,13 +11,7 @@ import {
   labelledDids,
   mediatorAccessExpired,
 } from '../utils/mediatorAccess';
-import { decodeUrlInput } from '../utils/urlValidation';
-import {
-  effectiveDidMethod,
-  hostedInviterMediatorReason,
-  isLocalMediatorUrl,
-  useDidMethodSupport,
-} from '../utils/didMethods';
+import { useDidMethodSupport } from '../utils/didMethods';
 
 // Import step components
 import EnterDetailsStep from '../components/gateway-add-via-oob/EnterDetailsStep';
@@ -26,13 +20,13 @@ import ConnectStep from '../components/gateway-add-via-oob/ConnectStep';
 import CompleteStep from '../components/gateway-add-via-oob/CompleteStep';
 
 // Define wizard steps
-type WizardStep = 'enter-details' | 'enter-link' | 'mediator-access' | 'connect' | 'complete';
+type WizardStep = 'enter-link' | 'enter-details' | 'mediator-access' | 'connect' | 'complete';
 
 interface WizardState {
   currentStep: WizardStep;
   name: string | null;
   description: string | null;
-  /** Empty until the details are entered, so the details step offers the default. */
+  /** The user's own pick; empty until made, so the details step offers the default. */
   didMethod: string;
   oobLink: string | null;
   secret: string | null;
@@ -46,7 +40,7 @@ const AddGatewayViaOOBWizardPage: React.FC = () => {
   const resumeId = searchParams.get('resume');
 
   const [wizardState, setWizardState] = useState<WizardState>({
-    currentStep: 'enter-details',
+    currentStep: 'enter-link',
     name: null,
     description: null,
     didMethod: '',
@@ -57,26 +51,6 @@ const AddGatewayViaOOBWizardPage: React.FC = () => {
   });
 
   const { support: didMethodSupport, loading: didMethodLoading } = useDidMethodSupport();
-  // `wizardState.didMethod` is the user's own pick. The method the connection uses is
-  // derived from the current link only: once its mediator's host is known, a picked
-  // did:web or did:webvh it can't work with becomes Peer, and the pick itself is kept.
-  const linkMediatorIsLocal = wizardState.oobLink
-    ? isLocalMediatorUrl(decodeUrlInput(wizardState.oobLink))
-    : undefined;
-  const didMethodForLink = (mediatorIsLocal: boolean | undefined) =>
-    effectiveDidMethod(wizardState.didMethod, didMethodSupport, mediatorIsLocal, didMethodLoading);
-  const didMethod = didMethodForLink(linkMediatorIsLocal);
-  const didMethodNotice = (() => {
-    if (!didMethodSupport || !wizardState.oobLink || didMethod === didMethodForLink(undefined)) {
-      return '';
-    }
-    try {
-      const mediatorHost = new URL(decodeUrlInput(wizardState.oobLink).trim()).host;
-      return hostedInviterMediatorReason(mediatorHost, didMethodSupport.did_host);
-    } catch {
-      return '';
-    }
-  })();
   const [error, setError] = useState('');
   const [pausing, setPausing] = useState(false);
   const [refusal, setRefusal] = useState<MediatorAccessRefusal | null>(null);
@@ -138,8 +112,8 @@ const AddGatewayViaOOBWizardPage: React.FC = () => {
   }, [wizardState.currentStep]);
 
   const steps: { key: WizardStep; label: string }[] = [
-    { key: 'enter-details', label: 'Enter Details' },
     { key: 'enter-link', label: 'Enter Connection Point Link' },
+    { key: 'enter-details', label: 'Enter Details' },
     ...(accessStepShown || wizardState.currentStep === 'mediator-access'
       ? [{ key: 'mediator-access' as WizardStep, label: 'Mediator Access' }]
       : []),
@@ -167,26 +141,37 @@ const AddGatewayViaOOBWizardPage: React.FC = () => {
     }
   };
 
-  const handleDetailsEntered = (name: string, description: string, didMethod: string) => {
-    setWizardState(prev => ({ ...prev, name, description, didMethod }));
+  const handleLinkEntered = (link: string, secret: string) => {
+    setError('');
+    setWizardState(prev => ({ ...prev, oobLink: link, secret }));
     nextStep();
+  };
+
+  const handleDetailsBack = (name: string, description: string, didMethod: string) => {
+    setError('');
+    setWizardState(prev => ({ ...prev, name, description, didMethod }));
+    prevStep();
   };
 
   // Accepts the link up to the pause: the gateway mints its DIDs and waits for the
   // mediator, then Connect tries them once before asking the user for anything.
-  const handleOOBLinkEntered = async (link: string, secret: string) => {
-    // The submitted link is authoritative: derive its method here, not from the typed state.
-    const linkDidMethod = didMethodForLink(isLocalMediatorUrl(link));
-    setWizardState(prev => ({ ...prev, oobLink: link, secret }));
+  const handleDetailsEntered = async (
+    name: string,
+    description: string,
+    didMethod: string,
+    pickedDidMethod: string
+  ) => {
+    // Keep the user's own pick: `didMethod` (Peer when the pick is blocked) is only sent.
+    setWizardState(prev => ({ ...prev, name, description, didMethod: pickedDidMethod }));
     try {
       setPausing(true);
       setError('');
       const response = await apiClient.post('/gateways/connect-via-oob', {
-        oob_url: link,
-        secret,
-        name: wizardState.name,
-        description: wizardState.description,
-        did_method: linkDidMethod || 'web',
+        oob_url: wizardState.oobLink,
+        secret: wizardState.secret,
+        name,
+        description,
+        did_method: didMethod || 'web',
         await_mediator_access: true,
       });
       const access: MediatorAccess | undefined = response.data.mediator_access;
@@ -256,29 +241,27 @@ const AddGatewayViaOOBWizardPage: React.FC = () => {
     }
 
     switch (wizardState.currentStep) {
+      case 'enter-link':
+        return (
+          <EnterOOBLinkStep
+            onNext={handleLinkEntered}
+            onCancel={handleCancel}
+            initialLink={wizardState.oobLink || ''}
+            initialSecret={wizardState.secret || ''}
+          />
+        );
       case 'enter-details':
         return (
           <EnterDetailsStep
             onNext={handleDetailsEntered}
+            onBack={handleDetailsBack}
             onCancel={handleCancel}
             initialName={wizardState.name || ''}
             initialDescription={wizardState.description || ''}
             initialDidMethod={wizardState.didMethod}
-            linkMediatorIsLocal={linkMediatorIsLocal}
+            oobLink={wizardState.oobLink || ''}
             didMethodSupport={didMethodSupport}
             didMethodLoading={didMethodLoading}
-          />
-        );
-      case 'enter-link':
-        return (
-          <EnterOOBLinkStep
-            onNext={handleOOBLinkEntered}
-            onBack={prevStep}
-            onCancel={handleCancel}
-            initialLink={wizardState.oobLink || ''}
-            initialSecret={wizardState.secret || ''}
-            onLinkChange={link => setWizardState(prev => ({ ...prev, oobLink: link }))}
-            didMethodNotice={didMethodNotice}
           />
         );
       case 'mediator-access':
