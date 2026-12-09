@@ -13,6 +13,11 @@ interface EnterDetailsStepProps {
   didMethodSupport?: DidMethodSupport | null;
   /** `didMethodSupport` is still loading: no default yet, and Next waits for it. */
   didMethodLoading?: boolean;
+  /**
+   * Whether the mediator of the link entered earlier is local; `undefined` when no link
+   * is known. A pick that link's mediator can't work with stays selected, with its reason.
+   */
+  linkMediatorIsLocal?: boolean;
 }
 
 const EnterDetailsStep: React.FC<EnterDetailsStepProps> = ({
@@ -23,6 +28,7 @@ const EnterDetailsStep: React.FC<EnterDetailsStepProps> = ({
   initialDidMethod = '',
   didMethodSupport = null,
   didMethodLoading = false,
+  linkMediatorIsLocal,
 }) => {
   const [name, setName] = useState(initialName);
   const [description, setDescription] = useState(initialDescription);
@@ -109,8 +115,9 @@ const EnterDetailsStep: React.FC<EnterDetailsStepProps> = ({
             onChange={setPickedDidMethod}
             support={didMethodSupport}
             loading={didMethodLoading}
-            otherMediatorUnknown
-            help="The DID method used to generate the identity for this connection."
+            mediatorIsLocal={linkMediatorIsLocal}
+            otherMediatorUnknown={linkMediatorIsLocal === undefined}
+            help="The DID method used to generate the identity for this connection. A did:web or did:webvh is checked again once you enter the link."
             testId="wizard-oob-did-method-select"
           />
 

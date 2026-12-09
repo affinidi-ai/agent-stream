@@ -251,8 +251,11 @@ buttons, empty states, list/table, page shell) and a new-page recipe, see
     domain, Web and WebVH are disabled, the reason is shown next to **DID Method**
     (`aria-describedby`), and a picked Web or WebVH switches to Peer. On a private domain a
     softer hint shows while Web or WebVH is selected. With `did_web_unresolvable`, Web is
-    disabled. Add Gateway does not know the inviter's mediator, so Web and WebVH stay enabled
-    there, with the hint.
+    disabled. Add Gateway does not know the inviter's mediator until the link is entered, so
+    Web and WebVH stay enabled with the hint; `isLocalMediatorUrl` then reads the link's host
+    (the backend's `is_local_url` tiers, no DNS), and a method that a hosted mediator can't
+    work with switches to Peer with a `role="status"` reason under the link field and in the
+    `connect-via-oob` request.
 
 ## Surface builder
 

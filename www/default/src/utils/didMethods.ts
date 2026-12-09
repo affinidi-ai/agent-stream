@@ -125,6 +125,88 @@ export function didMethodBlocked(
   );
 }
 
+/** The 16-bit groups of an IPv6 address as the URL parser serialises it, else `null`. */
+function ipv6Groups(address: string): number[] | null {
+  const halves = address.split('::');
+  if (halves.length > 2) return null;
+  const parse = (part: string) => (part === '' ? [] : part.split(':').map(g => parseInt(g, 16)));
+  const head = parse(halves[0]);
+  const tail = halves.length === 2 ? parse(halves[1]) : [];
+  const fill = 8 - head.length - tail.length;
+  if ((halves.length === 1 && fill !== 0) || fill < 0) return null;
+  const groups = [...head, ...new Array<number>(fill).fill(0), ...tail];
+  return groups.some(g => Number.isNaN(g)) ? null : groups;
+}
+
+/** The IPv4 octets an IPv6 address is delivered to: its mapped, compatible and NAT64 forms. */
+function embeddedIpv4(groups: number[]): number[] | null {
+  const octets = [groups[6] >> 8, groups[6] & 0xff, groups[7] >> 8, groups[7] & 0xff];
+  const zeros = groups.slice(0, 5).every(g => g === 0);
+  const loopbackOrUnspecified = groups.slice(0, 7).every(g => g === 0) && groups[7] <= 1;
+  if (zeros && groups[5] === 0xffff) return octets;
+  if (groups[0] === 0x64 && groups[1] === 0xff9b && groups.slice(2, 6).every(g => g === 0)) {
+    return octets;
+  }
+  if (zeros && groups[5] === 0 && !loopbackOrUnspecified) return octets;
+  return null;
+}
+
+function isLocalIpv4([a, b, c, d]: number[]): boolean {
+  return (
+    (a === 0 && b === 0 && c === 0 && d === 0) || // unspecified, 0.0.0.0 only
+    a === 127 || // loopback
+    a === 10 ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 169 && b === 254)
+  );
+}
+
+function isLocalIpv6(groups: number[]): boolean {
+  const loopback = groups.slice(0, 7).every(g => g === 0) && groups[7] === 1;
+  const unspecified = groups.every(g => g === 0);
+  if (loopback || unspecified) return true;
+  if ((groups[0] & 0xffc0) === 0xfe80) return true; // link-local fe80::/10
+  if ((groups[0] & 0xfe00) === 0xfc00) return true; // unique-local fc00::/7
+  const embedded = embeddedIpv4(groups);
+  return embedded !== null && isLocalIpv4(embedded);
+}
+
+/**
+ * Whether the host of `url`, such as an invitation link served by the inviter's mediator,
+ * is only reachable from this machine or its private network. Decided from the host name
+ * alone, with no DNS, by the same tiers as the backend's `is_local_url`: `localhost`,
+ * `*.localhost`, loopback and unspecified addresses, RFC 1918, link-local (`169.254/16`,
+ * `fe80::/10`) and unique-local (`fc00::/7`) addresses, and the IPv4 forms an IPv6
+ * address can carry. Like the backend, a mediator on a shared address space
+ * (`100.64/10`) or a `*.local` name counts as hosted. `undefined` when `url` has no host.
+ */
+export function isLocalMediatorUrl(url: string): boolean | undefined {
+  let hostname: string;
+  try {
+    hostname = new URL(url.trim()).hostname.toLowerCase();
+  } catch {
+    return undefined;
+  }
+  if (!hostname) return undefined;
+  if (hostname.startsWith('[') && hostname.endsWith(']')) {
+    const groups = ipv6Groups(hostname.slice(1, -1));
+    return groups ? isLocalIpv6(groups) : undefined;
+  }
+  const name = hostname.endsWith('.') ? hostname.slice(0, -1) : hostname;
+  if (name === 'localhost' || name.endsWith('.localhost')) return true;
+  const parts = name.split('.');
+  if (parts.length === 4 && parts.every(p => /^\d{1,3}$/.test(p))) {
+    return isLocalIpv4(parts.map(Number));
+  }
+  return false;
+}
+
+/** Why the connection switches to did:peer once the invitation's mediator is known to be hosted. */
+export function hostedInviterMediatorReason(mediatorHost: string, didHost: string): string {
+  return `The inviter's mediator at ${mediatorHost} is hosted, so it can't fetch DIDs from ${didHost}. This connection uses did:peer.`;
+}
+
 /** Why did:web can't work from a `localhost` DID host, whatever the mediator. */
 export function webDidReason(didHost: string): string {
   return `This gateway serves its DIDs on ${didHost} over plain HTTP, but a did:web is always fetched over HTTPS, so no mediator can resolve it. Use did:peer or did:webvh.`;

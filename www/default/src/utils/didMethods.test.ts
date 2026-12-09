@@ -7,6 +7,8 @@ import {
   didHostReason,
   didMethodBlocked,
   effectiveDidMethod,
+  hostedInviterMediatorReason,
+  isLocalMediatorUrl,
   useDidMethodSupport,
   webDidBlocked,
   webDidReason,
@@ -154,5 +156,67 @@ describe('DID method choice', () => {
     expect(effectiveDidMethod('', null, false, true)).toBe('');
     expect(effectiveDidMethod('webvh', null, false, true)).toBe('webvh');
     expect(effectiveDidMethod('', null, false, false)).toBe('web');
+  });
+});
+
+describe('isLocalMediatorUrl', () => {
+  it.each([
+    'http://localhost:7037/oob?_oobid=a',
+    'https://LOCALHOST./oob',
+    'https://mediator.localhost/oob',
+    'http://127.0.0.1:7037/oob',
+    'http://127.5.6.7/oob',
+    'http://0.0.0.0/oob',
+    'http://[::ffff:10.0.0.1]/oob',
+    'http://[::10.0.0.1]/oob',
+    'http://[64:ff9b::a00:1]/oob',
+    'http://[64:ff9b::7f00:1]/oob',
+    'http://[::1]:7037/oob',
+    'http://[::]/oob',
+    'http://[::ffff:127.0.0.1]/oob',
+    'http://10.1.2.3/oob',
+    'http://172.16.0.1/oob',
+    'http://172.31.255.254/oob',
+    'http://192.168.1.20/oob',
+    'http://169.254.10.20/oob',
+    'http://[fe80::1]/oob',
+    'http://[fd12:3456::1]/oob',
+    'http://[fc00::1]/oob',
+  ])('treats %s as local', url => {
+    expect(isLocalMediatorUrl(url)).toBe(true);
+  });
+
+  it.each([
+    'https://mediator.example/oob?_oobid=a',
+    'https://apse1.mediator.affinidi.io/oob',
+    'http://8.8.8.8/oob',
+    'http://0.1.2.3/oob',
+    'http://[::2]/oob',
+    'http://[::8.8.8.8]/oob',
+    'http://[::ffff:8.8.8.8]/oob',
+    'http://[64:ff9b::808:808]/oob',
+    'http://172.15.0.1/oob',
+    'http://172.32.0.1/oob',
+    'http://192.169.0.1/oob',
+    'http://[2001:db8::1]/oob',
+    'http://localhost.example.com/oob',
+    // Like the backend, a shared address space or an mDNS name counts as hosted.
+    'http://100.64.0.1/oob',
+    'http://mediator.local/oob',
+  ])('treats %s as hosted', url => {
+    expect(isLocalMediatorUrl(url)).toBe(false);
+  });
+
+  it.each(['', 'not a url', 'localhost:7037', '/oob?_oobid=a', 'https://'])(
+    'cannot tell for %p',
+    url => {
+      expect(isLocalMediatorUrl(url)).toBeUndefined();
+    }
+  );
+
+  it('names both hosts in the reason', () => {
+    expect(hostedInviterMediatorReason('mediator.example', 'localhost:8976')).toBe(
+      "The inviter's mediator at mediator.example is hosted, so it can't fetch DIDs from localhost:8976. This connection uses did:peer."
+    );
   });
 });

@@ -25,6 +25,9 @@ changes:
         `/{id}` and `/compatible` now carries `endpoint_is_local`, read from its stored DID
         document. Both dashboard wizards preselect the recommended method and disable Web and
         WebVH, with the reason, when a hosted mediator cannot reach a loopback DID domain.
+        Add Gateway reads the invitation link's host once it is entered and switches a Web or
+        WebVH pick to Peer, with the reason, when this gateway's DID domain is loopback and the
+        inviter's mediator is hosted.
     - timestamp: '2026-12-07T12:00:06.000Z'
       title: Pause adding an explicit_allow mediator until it admits the DID
       description: >-

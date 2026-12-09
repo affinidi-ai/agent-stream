@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { validateUrl } from '../../utils/urlValidation';
+import { decodeUrlInput, validateUrl } from '../../utils/urlValidation';
 
 interface EnterOOBLinkStepProps {
   onNext: (link: string, secret: string) => void;
@@ -7,6 +7,14 @@ interface EnterOOBLinkStepProps {
   onCancel: () => void;
   initialLink?: string;
   initialSecret?: string;
+  /**
+   * Called with a complete link, when it is pasted or the field loses focus (never per
+   * keystroke), so the wizard can re-check the DID method and the notice isn't announced
+   * for a half-typed host.
+   */
+  onLinkChange?: (link: string) => void;
+  /** Why the DID method was switched for this link; shown under the link field. */
+  didMethodNotice?: string;
 }
 
 const EnterOOBLinkStep: React.FC<EnterOOBLinkStepProps> = ({
@@ -15,6 +23,8 @@ const EnterOOBLinkStep: React.FC<EnterOOBLinkStepProps> = ({
   onCancel,
   initialLink = '',
   initialSecret = '',
+  onLinkChange,
+  didMethodNotice = '',
 }) => {
   const [link, setLink] = useState(initialLink);
   const [secret, setSecret] = useState(initialSecret);
@@ -30,13 +40,7 @@ const EnterOOBLinkStep: React.FC<EnterOOBLinkStepProps> = ({
     }
 
     // Validate that it's a URL
-    const decodedLink = (() => {
-      try {
-        return decodeURIComponent(link);
-      } catch {
-        return link;
-      }
-    })();
+    const decodedLink = decodeUrlInput(link);
     const linkCheck = validateUrl(decodedLink);
     if (!linkCheck.valid) {
       setError(linkCheck.error);
@@ -54,7 +58,7 @@ const EnterOOBLinkStep: React.FC<EnterOOBLinkStepProps> = ({
       return;
     }
 
-    onNext(decodeURIComponent(link), secret);
+    onNext(decodedLink, secret);
   };
 
   return (
@@ -89,6 +93,15 @@ const EnterOOBLinkStep: React.FC<EnterOOBLinkStepProps> = ({
               id="oobLink"
               value={link}
               onChange={e => setLink(e.target.value)}
+              onPaste={e => {
+                const pasted = e.clipboardData.getData('text').trim();
+                if (validateUrl(decodeUrlInput(pasted)).valid) onLinkChange?.(pasted);
+              }}
+              onBlur={e => {
+                if (validateUrl(decodeUrlInput(e.target.value.trim())).valid) {
+                  onLinkChange?.(e.target.value.trim());
+                }
+              }}
               placeholder="https://example.mediator.com/oob?_oobid=..."
               required
               autoFocus
@@ -96,6 +109,14 @@ const EnterOOBLinkStep: React.FC<EnterOOBLinkStepProps> = ({
             <small className="form-text text-muted">
               Example: https://apse1.mediator.affinidi.io/oob?_oobid=abc123...
             </small>
+            <div role="status" aria-live="polite" data-testid="oob-did-method-switch">
+              {didMethodNotice && (
+                <small className="form-text text-muted d-block">
+                  <i className="fas fa-info-circle me-1" aria-hidden="true"></i>
+                  {didMethodNotice}
+                </small>
+              )}
+            </div>
           </div>
 
           <div className="mb-4">
