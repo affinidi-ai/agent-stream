@@ -370,11 +370,15 @@ kind and a greyed **Text → base** option). `routing_rules` stays a base form f
 with variant-catalogue sync; the node carries only the enable flag and saves via
 `routerEnabledFromCanvas`. Variants never override `routing_rules`, so a Variant canvas
 saved without the Router gets the base canvas's Router node on load
-(`snapshotFromWireVariant`), including a canvas with no `nodes` array. The enable flag is
-shared: switching Variants or saving copies the active canvas's Router flag to every
+(`snapshotFromWireVariant`), including a canvas with no `nodes` array. The Router is
+shared: switching Variants or saving copies the active canvas's Router state to every
 snapshot, base included (`withRouterFrom`, using `withRouterEnabledFrom`), since save reads
-it from the base canvas. Deleting the Router on any canvas removes it from every snapshot
-the same way, so the base stops supplying it on save and routing turns off. On load a Variant canvas's own Router flag is set to the base's, so a stale stored
+it from the base canvas. A Router added on the active canvas is copied to snapshots without
+one, and its enable flag to those with one. A Router the active canvas had in its stored
+snapshot and no longer has was deleted: it is removed from every snapshot, its children
+re-linked to its parent as a canvas delete does. A snapshot that never had the Router is not
+read as a deletion. `buildPipePayload` saves `routing_enabled: false` when the canvas has a
+node list but no Router, and falls back to the form value only without a node list. On load a Variant canvas's own Router flag is set to the base's, so a stale stored
 flag cannot reach the base and change routing on save. Per-Variant modality and realtime settings round-trip through
 the Variant canvas snapshot and `buildPipeVariantOverrides`
 (`src/components/builder/pipe-variants/pipeVariantMapping.ts`).
@@ -467,12 +471,17 @@ answers `available: true`:
     `ModelListReviewDrawer.css`, first `CHIP_LIMIT` (12) then **and N more**
     (`llm-update-provider-toggle-<enum>`)), new models of switched-off providers folded in
     `llm-update-not-used`, and new providers, which arrive disabled and list their models as
-    the same chips.
+    the same chips. A chip's tag is **New**, or **New · Deprecated** / **New · Retired** for a
+    model the list adds already in that state (`isModelRetired`).
   - **Being removed** (`llm-update-removed`, rows `llm-update-removed-row-<provider>-<model>`,
     first `REMOVED_LIMIT` (5) then **Show all N** (`llm-update-removed-toggle`)).
   - **Affected Surfaces** (`llm-update-affected`), grouped by model, each Surface with
     **Open** (`llm-update-affected-open-<id>`) to its `config_url` plus `view=canvas`, or
-    `llm-update-affected-none`.
+    `llm-update-affected-none` ("No Surface you can view uses these models."). The backend
+    lists only Surfaces the caller may view, and none without `pipes.view`: the drawer
+    (`surfacesVisible`) then shows `llm-update-affected-unavailable` and a dash in the
+    affected tile instead.
+  - The header's close button is `llm-update-drawer-close-button`.
   - The footer shows `INSTALL_NOTE`, **Not now** (`llm-update-not-now-button`) and **Install
     model list {version}** (`llm-refresh-update`), which calls `POST /llm-providers/refresh`
     with the reviewed `version_id`, without a confirm dialog, and skips the retirement guard.

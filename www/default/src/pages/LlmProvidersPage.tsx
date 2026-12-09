@@ -481,6 +481,7 @@ const LlmProvidersPage: React.FC = () => {
           installed={showChanges}
           previousVersion={previousVersion}
           installing={updating}
+          surfacesVisible={hasPermission('pipes.view')}
           onInstall={handleInstall}
           onHide={() => setDrawerOpen(false)}
         />

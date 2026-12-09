@@ -9,8 +9,15 @@ import {
   removalPhrase,
   type AffectedPipe,
 } from '../../utils/modelLifecycle';
+import { isModelRetired } from '../../utils/modelVisibility';
 import { INSTALL_NOTE } from './refreshMessage';
-import type { RefreshStatus, RemovedModel, ReviewProvider, UpdateReview } from './updateReview';
+import type {
+  RefreshStatus,
+  RemovedModel,
+  ReviewModel,
+  ReviewProvider,
+  UpdateReview,
+} from './updateReview';
 import './ModelListReviewDrawer.css';
 
 interface Props {
@@ -22,9 +29,16 @@ interface Props {
   installed: boolean;
   previousVersion: string | null;
   installing: boolean;
+  surfacesVisible: boolean;
   onInstall: () => void;
   onHide: () => void;
 }
+
+const newModelTag = (model: ReviewModel): string => {
+  if (isModelRetired(model)) return 'New · Retired';
+  if (model.status === 'deprecated') return 'New · Deprecated';
+  return 'New';
+};
 
 const publishedText = (iso: string): string =>
   new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
@@ -46,7 +60,7 @@ const ModelChips: React.FC<{ provider: ReviewProvider }> = ({ provider }) => {
       {models.map(model => (
         <li key={model.value} className="llm-update-chip" title={model.name}>
           {model.value}
-          <span className="llm-update-chip-tag">New</span>
+          <span className="llm-update-chip-tag">{newModelTag(model)}</span>
         </li>
       ))}
       {hidden > 0 && (
@@ -76,7 +90,7 @@ const ProviderGroup: React.FC<{ provider: ReviewProvider }> = ({ provider }) => 
   </div>
 );
 
-const SummaryTile: React.FC<{ value: number; label: string; testId: string }> = ({
+const SummaryTile: React.FC<{ value: number | string; label: string; testId: string }> = ({
   value,
   label,
   testId,
@@ -159,10 +173,11 @@ const canvasUrlFor = (affected: AffectedPipe[], pipeId: string, model: string): 
   return `${reference.config_url}${separator}view=canvas`;
 };
 
-const AffectedSection: React.FC<{ affected: AffectedPipe[]; onOpen: () => void }> = ({
-  affected,
-  onOpen,
-}) => {
+const AffectedSection: React.FC<{
+  affected: AffectedPipe[];
+  surfacesVisible: boolean;
+  onOpen: () => void;
+}> = ({ affected, surfacesVisible, onOpen }) => {
   const groups = groupByRemovedModel(affected);
   return (
     <section data-testid="llm-update-affected">
@@ -170,9 +185,15 @@ const AffectedSection: React.FC<{ affected: AffectedPipe[]; onOpen: () => void }
       <p className="small text-muted mb-2">
         Surface owners are notified once the list is installed. Nothing here stops the install.
       </p>
-      {groups.length === 0 && (
+      {!surfacesVisible && (
+        <p className="small mb-0" data-testid="llm-update-affected-unavailable">
+          You can&apos;t view Surfaces, so this review can&apos;t show which Surfaces use these
+          models.
+        </p>
+      )}
+      {surfacesVisible && groups.length === 0 && (
         <p className="small mb-0" data-testid="llm-update-affected-none">
-          No Surface uses these models.
+          No Surface you can view uses these models.
         </p>
       )}
       {groups.map(group => (
@@ -224,6 +245,7 @@ const ModelListReviewDrawer: React.FC<Props> = ({
   installed,
   previousVersion,
   installing,
+  surfacesVisible,
   onInstall,
   onHide,
 }) => {
@@ -251,7 +273,7 @@ const ModelListReviewDrawer: React.FC<Props> = ({
       aria-labelledby="llm-update-drawer-title"
       data-testid="llm-update-drawer"
     >
-      <Offcanvas.Header closeButton closeLabel="Close">
+      <Offcanvas.Header>
         <div>
           <Offcanvas.Title id="llm-update-drawer-title" as="h5">
             <i className="fas fa-layer-group me-2 text-primary" aria-hidden="true"></i>
@@ -259,6 +281,13 @@ const ModelListReviewDrawer: React.FC<Props> = ({
           </Offcanvas.Title>
           <small className="text-muted">{subtitle}</small>
         </div>
+        <button
+          type="button"
+          className="btn-close"
+          aria-label="Close"
+          onClick={onHide}
+          data-testid="llm-update-drawer-close-button"
+        />
       </Offcanvas.Header>
 
       <Offcanvas.Body className="d-flex flex-column gap-3" data-testid="llm-update-review">
@@ -298,7 +327,7 @@ const ModelListReviewDrawer: React.FC<Props> = ({
                 testId="llm-update-removed-count"
               />
               <SummaryTile
-                value={affected.length}
+                value={surfacesVisible ? affected.length : '–'}
                 label={affected.length === 1 ? 'Surface affected' : 'Surfaces affected'}
                 testId="llm-update-affected-count"
               />
@@ -367,7 +396,13 @@ const ModelListReviewDrawer: React.FC<Props> = ({
             )}
 
             {removed.length > 0 && <RemovedSection removed={removed} />}
-            {removed.length > 0 && <AffectedSection affected={affected} onOpen={onHide} />}
+            {removed.length > 0 && (
+              <AffectedSection
+                affected={affected}
+                surfacesVisible={surfacesVisible}
+                onOpen={onHide}
+              />
+            )}
           </>
         )}
       </Offcanvas.Body>

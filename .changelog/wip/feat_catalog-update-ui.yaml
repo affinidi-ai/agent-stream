@@ -14,8 +14,10 @@ changes:
         In manual mode, a pending model list shows Update available on Models > Built-in Models,
         also when it is found while the page is open. It opens a review, reloaded each time it
         opens, of the models the list adds, deprecates and retires, the models of new providers,
-        and the Surfaces that use them, and installs the list on request. The "New model list
-        available" notification links catalog editors to that page.
+        and the Surfaces the editor can view that use them, and installs the list on request. New
+        models that are already deprecated or retired are tagged so, and an editor without
+        pipes.view is told the review cannot list Surfaces. The "New model list available"
+        notification links catalog editors to that page.
     - timestamp: '2026-12-08T14:00:00.000Z'
       title: Install only the reviewed model list with POST /llm-providers/refresh
       description: >-
@@ -28,8 +30,10 @@ changes:
     - timestamp: '2026-12-08T00:00:00.000Z'
       title: Turn routing off when the Router is deleted on a Variant
       description: >-
-        Deleting the Router on a Variant's canvas in the Surface editor now removes it from the base
-        too, so saving turns routing off. Before, the base kept its Router and routing stayed on.
+        Deleting the Router on any canvas in the Surface editor now removes it from every Variant
+        and the base, re-linking the blocks after it, and saving turns routing off. A Router added
+        on one canvas is copied to the others, so switching Variants no longer drops it. Before,
+        the base kept its Router and routing stayed on.
   removed: []
   security: []
   breaking: []

@@ -173,7 +173,7 @@ const openDrawer = async () => {
 describe('LlmProvidersPage', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockPermissions = { 'llm_catalog.edit': true };
+    mockPermissions = { 'llm_catalog.edit': true, 'pipes.view': true };
   });
 
   describe('model list version', () => {
@@ -542,11 +542,59 @@ describe('LlmProvidersPage', () => {
       await openDrawer();
 
       expect(screen.getByTestId('llm-update-affected-none')).toHaveTextContent(
-        'No Surface uses these models.'
+        'No Surface you can view uses these models.'
       );
       expect(screen.getByTestId('llm-update-affected-count')).toHaveTextContent(
         '0Surfaces affected'
       );
+    });
+
+    it('says the review cannot list Surfaces for an editor without pipes.view', async () => {
+      mockPermissions = { 'llm_catalog.edit': true };
+      serveReview({ ...REVIEW, affected_pipes: [] });
+      renderPage();
+      await openDrawer();
+
+      expect(screen.getByTestId('llm-update-affected-unavailable')).toHaveTextContent(
+        "You can't view Surfaces"
+      );
+      expect(screen.queryByTestId('llm-update-affected-none')).not.toBeInTheDocument();
+      expect(screen.getByTestId('llm-update-affected-count')).toHaveTextContent('–');
+    });
+
+    it('tags new models that are already deprecated or retired', async () => {
+      serveReview({
+        ...REVIEW,
+        providers: [
+          {
+            ...REVIEW.providers[0],
+            models: [
+              { value: 'gpt-5', name: 'GPT-5', status: 'active' },
+              { value: 'gpt-4.5', name: 'GPT-4.5', status: 'deprecated' },
+              { value: 'gpt-4', name: 'GPT-4', status: 'retired' },
+            ],
+          },
+        ],
+      });
+      renderPage();
+      await openDrawer();
+
+      const chips = within(screen.getByRole('list', { name: 'OpenAI new models' }));
+      expect(chips.getAllByRole('listitem').map(chip => chip.textContent)).toEqual([
+        'gpt-5New',
+        'gpt-4.5New · Deprecated',
+        'gpt-4New · Retired',
+      ]);
+    });
+
+    it('closes the drawer from its close button', async () => {
+      serve();
+      renderPage();
+      await openDrawer();
+
+      fireEvent.click(screen.getByTestId('llm-update-drawer-close-button'));
+
+      await waitFor(() => expect(screen.queryByTestId(DRAWER)).not.toBeInTheDocument());
     });
 
     it('shows no removal sections when the list removes nothing', async () => {

@@ -1308,10 +1308,14 @@ export function buildPipePayload(args: BuildPipePayloadArgs): Record<string, any
     // Enable-first list controls: if the list is empty, force the switch off on
     // save so an empty configuration can never persist in an "enabled" state.
     // The canvas Router element is the source of truth for the enable flag
-    // (delete/toggle it off to stop enforcement); fall back to the form value
-    // when no Router node is on the canvas (e.g. an API-authored config).
+    // (delete/toggle it off to stop enforcement). Load adds the Router to any
+    // canvas whose Surface routes, so a canvas without one does not route; the
+    // form value applies only when there is no canvas node list.
     routing_enabled:
-      (routerEnabledFromCanvas(canvas) ?? formData.routing_enabled) &&
+      (routerEnabledFromCanvas(canvas) ??
+        (Array.isArray((canvas as CanvasBlob | undefined)?.nodes)
+          ? false
+          : formData.routing_enabled)) &&
       (formData.routing_rules?.length ?? 0) > 0,
     failover: formData.failover || undefined,
     load_balancing: formData.load_balancing || undefined,

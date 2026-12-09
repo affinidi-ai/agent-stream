@@ -226,21 +226,38 @@ export function withRouterEnabledFrom(canvas: unknown, source: unknown): unknown
   return changed ? { ...canvas, nodes: next } : canvas;
 }
 
+type CanvasNode = { id?: string; type?: string; parentId?: string | null } | null;
+
+const routerNode = (nodes: CanvasNodes): CanvasNode | undefined =>
+  nodes.find(node => node?.type === 'pipe-router') as CanvasNode | undefined;
+
 /**
- * `canvas` with `source`'s Router state: without a Router node when `source`
- * has a node list but no Router (deleted there), else with `source`'s enable
- * flag. A Variant canvas always gets the base Router on load, so a missing one
- * was deleted, and the delete must reach the base canvas, which save reads.
+ * `canvas` with `source`'s Router state, where `previousSource` is the source
+ * canvas before its edit. A Router added on `source` is copied to `canvas`; one
+ * deleted there (present in `previousSource`, gone from `source`) is removed,
+ * its children re-linked to its parent as a canvas delete does; otherwise the
+ * enable flag is copied. Save reads the Router from the base canvas.
  */
-export function withRouterFrom(canvas: unknown, source: unknown): unknown {
+export function withRouterFrom(canvas: unknown, source: unknown, previousSource: unknown): unknown {
   const sourceNodes = canvasNodes(source);
   const nodes = canvasNodes(canvas);
-  if (!sourceNodes || sourceNodes.some(node => node?.type === 'pipe-router')) {
+  if (!sourceNodes || !nodes || !isCanvasObject(canvas)) {
     return withRouterEnabledFrom(canvas, source);
   }
-  if (!nodes || !isCanvasObject(canvas)) return canvas;
-  const kept = nodes.filter(node => node?.type !== 'pipe-router');
-  return kept.length === nodes.length ? canvas : { ...canvas, nodes: kept };
+  const sourceRouter = routerNode(sourceNodes);
+  const router = routerNode(nodes);
+  if (sourceRouter) {
+    return router
+      ? withRouterEnabledFrom(canvas, source)
+      : { ...canvas, nodes: [...nodes, sourceRouter] };
+  }
+  const previousNodes = canvasNodes(previousSource);
+  if (!router || !previousNodes || !routerNode(previousNodes)) return canvas;
+  const { id, parentId } = router;
+  const kept = (nodes as CanvasNode[])
+    .filter(node => node !== router)
+    .map(node => (node && id !== undefined && node.parentId === id ? { ...node, parentId } : node));
+  return { ...canvas, nodes: kept };
 }
 
 /** Strip a provider's version prefix from a wire `endpoint_path`. */

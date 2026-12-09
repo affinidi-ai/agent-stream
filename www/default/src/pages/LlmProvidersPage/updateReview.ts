@@ -19,12 +19,17 @@ export interface RefreshStatus {
   pending: PendingPublication | null;
 }
 
+export interface ReviewModel extends ModelLifecycleFields {
+  value: string;
+  name: string;
+}
+
 export interface ReviewProvider {
   enum_value: string;
   name: string;
   installed: boolean;
   switched_on: boolean;
-  models: { value: string; name: string }[];
+  models: ReviewModel[];
 }
 
 export interface RemovedModel extends ModelLifecycleFields {
