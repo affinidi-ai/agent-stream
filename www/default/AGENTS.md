@@ -374,11 +374,15 @@ saved without the Router gets the base canvas's Router node on load
 shared: switching Variants or saving copies the active canvas's Router state to every
 snapshot, base included (`withRouterFrom`, using `withRouterEnabledFrom`), since save reads
 it from the base canvas. A Router added on the active canvas is copied to snapshots without
-one, and its enable flag to those with one. A Router the active canvas had in its stored
+one, spliced first after the Access Point as an edge drop places it (`withRouterSpliced`:
+the first node of the request chain to the LLM is re-linked to it; without that chain it is
+appended, dropping a parent the snapshot lacks), and its enable flag to those with one. A Router the active canvas had in its stored
 snapshot and no longer has was deleted: it is removed from every snapshot, its children
 re-linked to its parent as a canvas delete does. A snapshot that never had the Router is not
 read as a deletion. `buildPipePayload` saves `routing_enabled: false` when the canvas has a
-node list but no Router, and falls back to the form value only without a node list. On load a Variant canvas's own Router flag is set to the base's, so a stale stored
+node list but no Router. A base canvas without a node list (a Surface created through the
+API) takes the Router from the active canvas, and the form value applies only when neither
+has a node list. On load a Variant canvas's own Router flag is set to the base's, so a stale stored
 flag cannot reach the base and change routing on save. Per-Variant modality and realtime settings round-trip through
 the Variant canvas snapshot and `buildPipeVariantOverrides`
 (`src/components/builder/pipe-variants/pipeVariantMapping.ts`).
@@ -475,8 +479,11 @@ answers `available: true`:
     model the list adds already in that state (`isModelRetired`).
   - **Being removed** (`llm-update-removed`, rows `llm-update-removed-row-<provider>-<model>`,
     first `REMOVED_LIMIT` (5) then **Show all N** (`llm-update-removed-toggle`)).
-  - **Affected Surfaces** (`llm-update-affected`), grouped by model, each Surface with
-    **Open** (`llm-update-affected-open-<id>`) to its `config_url` plus `view=canvas`, or
+  - **Affected Surfaces** (`llm-update-affected`), grouped by provider and model
+    (`llm-update-affected-group-<provider>-<model>`, `groupByRemovedModel` with `byProvider`,
+    so the same model ID at two providers makes two groups, each naming its provider), each
+    Surface with **Open** (`llm-update-affected-open-<id>`) to the `config_url` of its
+    reference for that provider and model plus `view=canvas`, or
     `llm-update-affected-none` ("No Surface you can view uses these models."). The backend
     lists only Surfaces the caller may view, and none without `pipes.view`: the drawer
     (`surfacesVisible`) then shows `llm-update-affected-unavailable` and a dash in the
@@ -484,8 +491,11 @@ answers `available: true`:
   - The header's close button is `llm-update-drawer-close-button`.
   - The footer shows `INSTALL_NOTE`, **Not now** (`llm-update-not-now-button`) and **Install
     model list {version}** (`llm-refresh-update`), which calls `POST /llm-providers/refresh`
-    with the reviewed `version_id`, without a confirm dialog, and skips the retirement guard.
-    The backend answers `409` when the source now serves another list. An install error stays
+    with the reviewed `version_id`, `publication_sequence` and `sha256`, without a confirm
+    dialog, and skips the retirement guard. The backend answers `409` when the source now
+    serves another list or other content under that `version_id`. `INSTALL_NOTE` points
+    local prices to a Surface's declared price or cost tracking override and your own
+    providers to the Custom tab. An install error stays
     in the drawer (`llm-install-error`) and reloads the status; on success the drawer closes,
     `refreshMessage` shows in the card (`llm-refresh-msg`, dismissed with
     `llm-refresh-dismiss-button`), and the providers and status reload.

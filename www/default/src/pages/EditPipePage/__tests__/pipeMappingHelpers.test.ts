@@ -782,6 +782,43 @@ describe('router element round-trip', () => {
     expect(routingPayload(withRouter).routing_enabled).toBe(true);
     expect(routingPayload(undefined).routing_enabled).toBe(true);
   });
+
+  it('takes the Router from the active canvas when the base has no node list', () => {
+    const variantCanvas = (enabled: boolean | null) => ({
+      ...spineBlob(),
+      nodes: [
+        ...spineBlob().nodes,
+        ...(enabled === null
+          ? []
+          : [{ id: 'pipe-router', type: 'pipe-router', config: { enabled } }]),
+      ],
+    });
+    const save = (canvas: unknown, routing_enabled: boolean) =>
+      buildPipePayload({
+        formData: {
+          ...EMPTY_PIPE_FORM,
+          routing_enabled,
+          routing_rules: [
+            { match: { kind: 'modality', has: 'image' }, target: { variant: 'vision' } },
+          ],
+          canvas,
+        } as any,
+        integrations: [],
+        llmProviders: [],
+        isNew: false,
+        pipeId: 'p',
+        variantsSlice: {
+          variants: [],
+          defaultVariantId: null,
+          baseSnapshot: { ...EMPTY_PIPE_FORM, canvas: undefined },
+        },
+      } as any);
+
+    expect(save(variantCanvas(true), false).routing_enabled).toBe(true);
+    expect(save(variantCanvas(false), true).routing_enabled).toBe(false);
+    expect(save(variantCanvas(null), true).routing_enabled).toBe(false);
+    expect(save(undefined, true).routing_enabled).toBe(true);
+  });
 });
 
 describe('drift harness element round-trip', () => {

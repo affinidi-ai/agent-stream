@@ -324,6 +324,26 @@ describe('modelLifecycle', () => {
       ]);
     });
 
+    it('keeps the same model at two providers apart when grouping by provider', () => {
+      const affected = [
+        pipe('a', [ref('/pipe_type/provider/model', { provider_type: 'openai' })]),
+        pipe('b', [
+          ref('/pipe_type/provider/model', {
+            provider_type: 'azure_openai',
+            retires_at: '2027-03-31T00:00:00Z',
+          }),
+        ]),
+      ];
+
+      expect(
+        groupByRemovedModel(affected, NOW, true).map(g => [g.provider_type, g.retires_at, g.pipes])
+      ).toEqual([
+        ['openai', '2027-01-15T00:00:00Z', [{ id: 'a', name: 'Surface a' }]],
+        ['azure_openai', '2027-03-31T00:00:00Z', [{ id: 'b', name: 'Surface b' }]],
+      ]);
+      expect(groupByRemovedModel(affected, NOW)).toHaveLength(1);
+    });
+
     it('marks a group retired once its retirement date has passed', () => {
       const affected = [pipe('a', [ref('/pipe_type/provider/model')])];
       expect(groupByRemovedModel(affected, NOW)[0].status).toBe('deprecated');

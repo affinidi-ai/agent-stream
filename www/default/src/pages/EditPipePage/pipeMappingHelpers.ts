@@ -1172,6 +1172,9 @@ export function buildPipePayload(args: BuildPipePayloadArgs): Record<string, any
     ? ((baseSnap.surface_usage_limit ?? null) as PipeUsageLimitEntry | null)
     : formData.surface_usage_limit;
   const canvas = baseSnap ? baseSnap.canvas : (formData as any).canvas;
+  const routerCanvas: unknown = Array.isArray((canvas as CanvasBlob | undefined)?.nodes)
+    ? canvas
+    : formData.canvas;
   // The Jury, like the Decider, is canvas-sourced: each juror (carrying its
   // required `llm`) is a first-class `pipe-juror` node, so reassemble the jury
   // from the canvas to keep the payload's jurors in lock-step and never send a
@@ -1309,11 +1312,12 @@ export function buildPipePayload(args: BuildPipePayloadArgs): Record<string, any
     // save so an empty configuration can never persist in an "enabled" state.
     // The canvas Router element is the source of truth for the enable flag
     // (delete/toggle it off to stop enforcement). Load adds the Router to any
-    // canvas whose Surface routes, so a canvas without one does not route; the
-    // form value applies only when there is no canvas node list.
+    // canvas whose Surface routes, so a canvas without one does not route. The
+    // Router is shared by every Variant, so a base without a node list takes it
+    // from the active canvas; the form value applies only when neither has one.
     routing_enabled:
-      (routerEnabledFromCanvas(canvas) ??
-        (Array.isArray((canvas as CanvasBlob | undefined)?.nodes)
+      (routerEnabledFromCanvas(routerCanvas) ??
+        (Array.isArray((routerCanvas as CanvasBlob | undefined)?.nodes)
           ? false
           : formData.routing_enabled)) &&
       (formData.routing_rules?.length ?? 0) > 0,

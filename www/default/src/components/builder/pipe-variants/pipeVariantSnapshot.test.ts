@@ -499,6 +499,27 @@ describe('withRouterFrom', () => {
     });
   });
 
+  it('splices a copied Router first into the request chain to the LLM', () => {
+    const source = { id: 'pipe-source', type: 'pipe-source', parentId: null };
+    const guard = { id: 'pipe-guard', type: 'pipe-prompt-guard', parentId: 'pipe-source' };
+    const upstream = { ...llm, parentId: 'pipe-guard' };
+    const added = { ...router(true), parentId: 'pipe-source' };
+
+    expect(
+      withRouterFrom({ nodes: [source, guard, upstream] }, { nodes: [added] }, { nodes: [] })
+    ).toEqual({
+      nodes: [source, { ...guard, parentId: 'pipe-router' }, upstream, added],
+    });
+  });
+
+  it('drops a parent the destination canvas does not have', () => {
+    const added = { ...router(true), parentId: 'pipe-guard-v1' };
+
+    expect(withRouterFrom({ nodes: [llm] }, { nodes: [added] }, { nodes: [] })).toEqual({
+      nodes: [llm, { ...added, parentId: null }],
+    });
+  });
+
   it("copies the source Router's enable flag when both have one", () => {
     expect(
       withRouterFrom({ nodes: [llm, router(true)] }, { nodes: [router(false)] }, hadRouter)

@@ -396,6 +396,8 @@ pub async fn review_update(
         Json(serde_json::json!({
             "version": pending.version,
             "version_id": pending.version_id,
+            "publication_sequence": pending.publication_sequence,
+            "sha256": pending.sha256,
             "new_model_count": counted_new_models(&providers),
             "providers": providers,
             "removed_models": removed,
@@ -470,6 +472,28 @@ pub async fn set_refresh_mode(
 #[derive(Deserialize)]
 pub struct RefreshRequest {
     version_id: String,
+    #[serde(default)]
+    publication_sequence: Option<u64>,
+    #[serde(default)]
+    sha256: Option<String>,
+}
+
+impl RefreshRequest {
+    /// Whether `candidate` is the publication this request reviewed: the same
+    /// `version_id`, and the same sequence and catalog digest where given.
+    fn names(
+        &self,
+        candidate: &CatalogManifest,
+    ) -> bool {
+        self.version_id == candidate.version_id
+            && self
+                .publication_sequence
+                .is_none_or(|sequence| sequence == candidate.publication_sequence)
+            && self
+                .sha256
+                .as_deref()
+                .is_none_or(|sha256| sha256.eq_ignore_ascii_case(&candidate.sha256))
+    }
 }
 
 /// POST /api/v1/llm-providers/refresh
@@ -482,8 +506,10 @@ pub struct RefreshRequest {
 /// install a publication they held back. After an accepted publication the
 /// [`PostInstall`] steps run in the background, so a caller that disconnects
 /// cannot cancel them once `llm.json` is replaced. A body naming the reviewed
-/// `version_id` refuses, with `409`, a source now serving another publication;
-/// a body that names none is a `400`. Without a body any publication installs.
+/// `version_id`, and optionally its `publication_sequence` and `sha256`,
+/// refuses, with `409`, a source now serving another publication or other
+/// content under that ID; a body that names none is a `400`. Without a body
+/// any publication installs.
 pub async fn refresh_builtin(
     State(state): State<LlmCatalogState>,
     request: axum::body::Bytes,
@@ -495,11 +521,13 @@ pub async fn refresh_builtin(
         None
     } else {
         match serde_json::from_slice::<RefreshRequest>(&request) {
-            Ok(request) => Some(request.version_id),
+            Ok(request) => Some(request),
             Err(_) => {
                 return (
                     StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({ "error": "`version_id` must be a string." })),
+                    Json(serde_json::json!({
+                        "error": "`version_id` must be a string, `publication_sequence` a number and `sha256` a string."
+                    })),
                 )
                     .into_response();
             }
@@ -507,7 +535,7 @@ pub async fn refresh_builtin(
     };
     let guard = |candidate: &CatalogManifest, _: &[Value], _: &[Value]| -> Result<(), GuardRefusal> {
         match &reviewed {
-            Some(version_id) if *version_id != candidate.version_id => Err(GuardRefusal {
+            Some(request) if !request.names(candidate) => Err(GuardRefusal {
                 reason: HoldReason::Superseded,
                 models: Vec::new(),
                 surfaces: Vec::new(),
@@ -1269,9 +1297,9 @@ mod tests {
 
     async fn install_reviewed(
         state: &LlmCatalogState,
-        payload: &'static str,
+        payload: &str,
     ) -> (StatusCode, Value) {
-        let response = refresh_builtin(State(state.clone()), axum::body::Bytes::from_static(payload.as_bytes()))
+        let response = refresh_builtin(State(state.clone()), axum::body::Bytes::from(payload.to_owned()))
             .await
             .into_response();
         let status = response.status();
@@ -1293,6 +1321,59 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{answer}");
         assert_eq!(answer["outcome"], "updated");
         assert_eq!(status_of(&state).await["installed_version"], "1.0.2");
+    }
+
+    #[tokio::test]
+    async fn test_an_install_of_the_reviewed_sequence_and_digest_succeeds() {
+        use crate::llm_catalog::update_check::tests::Well;
+        let well = Well::start().await;
+        let _allowed = well.allow();
+        well.publish(2, 0.001);
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(&directory, Some(&well.manifest_url())).await;
+        check(&state).await;
+        let (_, reviewed) = review(&state, None).await;
+        assert_eq!(reviewed["publication_sequence"], 2);
+        assert_eq!(
+            reviewed["sha256"]
+                .as_str()
+                .map(str::len),
+            Some(64)
+        );
+
+        let payload = json!({
+            "version_id": reviewed["version_id"],
+            "publication_sequence": reviewed["publication_sequence"],
+            "sha256": reviewed["sha256"],
+        })
+        .to_string();
+        let (status, answer) = install_reviewed(&state, &payload).await;
+
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(status_of(&state).await["installed_version"], "1.0.2");
+    }
+
+    #[tokio::test]
+    async fn test_an_install_refuses_other_content_under_the_reviewed_version_id() {
+        use crate::llm_catalog::update_check::tests::Well;
+        let well = Well::start().await;
+        let _allowed = well.allow();
+        well.publish(2, 0.001);
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(&directory, Some(&well.manifest_url())).await;
+        check(&state).await;
+        let before = status_of(&state).await["installed_version"].clone();
+        let (_, reviewed) = review(&state, None).await;
+
+        for payload in [
+            json!({ "version_id": "agent-stream:2", "sha256": "0".repeat(64) }),
+            json!({ "version_id": "agent-stream:2", "publication_sequence": 3 }),
+            json!({ "version_id": "agent-stream:2", "publication_sequence": 3, "sha256": reviewed["sha256"] }),
+        ] {
+            let (status, answer) = install_reviewed(&state, &payload.to_string()).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{payload}: {answer}");
+        }
+        assert_eq!(status_of(&state).await["installed_version"], before);
     }
 
     #[tokio::test]
@@ -1319,7 +1400,13 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let state = state(&directory, Some(MANIFEST_URL)).await;
 
-        for payload in ["{}", r#"{"version_id":2}"#, "not json"] {
+        for payload in [
+            "{}",
+            r#"{"version_id":2}"#,
+            r#"{"version_id":"agent-stream:2","publication_sequence":"2"}"#,
+            r#"{"version_id":"agent-stream:2","sha256":2}"#,
+            "not json",
+        ] {
             let (status, answer) = install_reviewed(&state, payload).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}: {answer}");
         }

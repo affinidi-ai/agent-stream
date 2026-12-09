@@ -232,8 +232,32 @@ const routerNode = (nodes: CanvasNodes): CanvasNode | undefined =>
   nodes.find(node => node?.type === 'pipe-router') as CanvasNode | undefined;
 
 /**
+ * `nodes` with `router` placed first after the Access Point, as an edge drop
+ * places it: the first node of the request chain to the LLM is re-linked to
+ * it. Without that chain the Router is appended, dropping a parent `nodes`
+ * does not have.
+ */
+function withRouterSpliced(nodes: CanvasNode[], router: NonNullable<CanvasNode>): CanvasNode[] {
+  const byId = new Map(nodes.map(node => [node?.id, node]));
+  const source = nodes.find(node => node?.type === 'pipe-source');
+  let successor = nodes.find(node => node?.type === 'pipe-upstream');
+  for (let i = 0; source && successor && successor.parentId !== source.id && i < 32; i++) {
+    successor = successor.parentId ? byId.get(successor.parentId) : undefined;
+  }
+  if (!source?.id || !successor || successor.parentId !== source.id || !router.id) {
+    const parentKnown = !router.parentId || byId.has(router.parentId);
+    return [...nodes, parentKnown ? router : { ...router, parentId: null }];
+  }
+  const routerId = router.id;
+  return [
+    ...nodes.map(node => (node === successor ? { ...node, parentId: routerId } : node)),
+    { ...router, parentId: source.id },
+  ];
+}
+
+/**
  * `canvas` with `source`'s Router state, where `previousSource` is the source
- * canvas before its edit. A Router added on `source` is copied to `canvas`; one
+ * canvas before its edit. A Router added on `source` is spliced into `canvas`; one
  * deleted there (present in `previousSource`, gone from `source`) is removed,
  * its children re-linked to its parent as a canvas delete does; otherwise the
  * enable flag is copied. Save reads the Router from the base canvas.
@@ -249,7 +273,7 @@ export function withRouterFrom(canvas: unknown, source: unknown, previousSource:
   if (sourceRouter) {
     return router
       ? withRouterEnabledFrom(canvas, source)
-      : { ...canvas, nodes: [...nodes, sourceRouter] };
+      : { ...canvas, nodes: withRouterSpliced(nodes as CanvasNode[], sourceRouter) };
   }
   const previousNodes = canvasNodes(previousSource);
   if (!router || !previousNodes || !routerNode(previousNodes)) return canvas;

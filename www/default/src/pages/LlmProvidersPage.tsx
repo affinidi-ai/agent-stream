@@ -229,9 +229,16 @@ const LlmProvidersPage: React.FC = () => {
     setInstallError(null);
     setRefreshMsg(null);
     try {
-      const res = await apiClient.post<RefreshResponse>('/llm-providers/refresh', {
-        version_id: review?.version_id ?? pendingVersionId,
-      });
+      const res = await apiClient.post<RefreshResponse>(
+        '/llm-providers/refresh',
+        review
+          ? {
+              version_id: review.version_id,
+              publication_sequence: review.publication_sequence,
+              sha256: review.sha256,
+            }
+          : { version_id: pendingVersionId }
+      );
       setRefreshMsg(refreshMessage(res.data));
       setPreviousVersion(status?.installed_version ?? null);
       setInstalledReview(review?.version === res.data.version ? review : null);

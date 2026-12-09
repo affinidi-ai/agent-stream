@@ -323,14 +323,17 @@ check or install; without it, update `llm.json` by hand. An operator can run a
 refresh at any time with `POST /api/v1/llm-providers/refresh`, which skips the
 guard, and switch the mode with `PUT /api/v1/llm-providers/refresh/mode`. A
 refresh body of `{"version_id": "..."}` installs only that publication: when the
-source now serves another, the refresh answers `409` and installs nothing. On
+source now serves another, the refresh answers `409` and installs nothing. The
+body may also name the reviewed `publication_sequence` and `sha256`; when the
+source serves another sequence or catalog under that `version_id`, the refresh
+also answers `409`. On
 Models > Built-in Models, holders of `llm_catalog.edit` see the installed
 version and an **Automatically apply model list** strip to choose **Manual** or
 **Automatic**. In manual mode, a pending publication shows **Update available ·
 {version}**, which opens a review of the
 models it adds, deprecates and retires and the Surfaces that use them, with an
 install button that calls `POST /api/v1/llm-providers/refresh` with the reviewed
-`version_id`. The strip is hidden when `refresh_url` is unset. The dashboard has
+`version_id`, `publication_sequence` and `sha256`. The strip is hidden when `refresh_url` is unset. The dashboard has
 no rollback control.
 
 A refresh replaces the models and prices of built-in providers, so keep local
@@ -364,7 +367,8 @@ local providers in `custom_llm.json`, which a refresh never touches.
   instance's next check does.
 - `GET /api/v1/llm-providers/refresh/review` downloads the pending
   publication and runs the checks an install applies, without installing it,
-  and answers `version`, `version_id`, `providers` (per provider, the models
+  and answers `version`, `version_id`, `publication_sequence`, `sha256` (the
+  catalog digest the manifest names), `providers` (per provider, the models
   it adds, each with its `status` and any `deprecated_at`, `retires_at` and
   `replacement`, and whether the provider is `installed` and `switched_on`),
   `new_model_count` (active new models of switched-on providers only; an

@@ -8,6 +8,7 @@ import {
   removalDateText,
   removalPhrase,
   type AffectedPipe,
+  type RemovalGroup,
 } from '../../utils/modelLifecycle';
 import { isModelRetired } from '../../utils/modelVisibility';
 import { INSTALL_NOTE } from './refreshMessage';
@@ -162,10 +163,13 @@ const RemovedSection: React.FC<{ removed: RemovedModel[] }> = ({ removed }) => {
 };
 
 /** The Surface canvas, on the variant that uses the model, without opening its config. */
-const canvasUrlFor = (affected: AffectedPipe[], pipeId: string, model: string): string => {
+const canvasUrlFor = (affected: AffectedPipe[], pipeId: string, group: RemovalGroup): string => {
   const reference = affected
     .find(pipe => pipe.pipe_id === pipeId)
-    ?.references.find(r => r.model === model);
+    ?.references.find(
+      r =>
+        r.model === group.model && (!group.provider_type || r.provider_type === group.provider_type)
+    );
   if (!reference || !isDashboardPath(reference.config_url)) {
     return `/llm/${encodeURIComponent(pipeId)}`;
   }
@@ -173,12 +177,18 @@ const canvasUrlFor = (affected: AffectedPipe[], pipeId: string, model: string): 
   return `${reference.config_url}${separator}view=canvas`;
 };
 
+const groupKey = (group: RemovalGroup): string =>
+  group.provider_type ? `${group.provider_type}-${group.model}` : group.model;
+
 const AffectedSection: React.FC<{
   affected: AffectedPipe[];
+  removed: RemovedModel[];
   surfacesVisible: boolean;
   onOpen: () => void;
-}> = ({ affected, surfacesVisible, onOpen }) => {
-  const groups = groupByRemovedModel(affected);
+}> = ({ affected, removed, surfacesVisible, onOpen }) => {
+  const groups = groupByRemovedModel(affected, Date.now(), true);
+  const providerName = (provider: string): string =>
+    removed.find(model => model.provider === provider)?.provider_name ?? provider;
   return (
     <section data-testid="llm-update-affected">
       <h6 className="text-uppercase small fw-bold text-muted">Affected Surfaces</h6>
@@ -198,16 +208,17 @@ const AffectedSection: React.FC<{
       )}
       {groups.map(group => (
         <details
-          key={group.model}
+          key={groupKey(group)}
           open={groups.length === 1}
           className="mb-2"
-          data-testid={`llm-update-affected-group-${group.model}`}
+          data-testid={`llm-update-affected-group-${groupKey(group)}`}
         >
           <summary
             className="small fw-semibold text-primary"
-            data-testid={`llm-update-affected-toggle-${group.model}`}
+            data-testid={`llm-update-affected-toggle-${groupKey(group)}`}
           >
             <code>{group.model}</code>
+            {group.provider_type ? ` · ${providerName(group.provider_type)}` : ''}
             {group.retires_at ? ` · ${removalDateText(group.retires_at)}` : ''} ·{' '}
             {group.pipes.length} {group.pipes.length === 1 ? 'Surface' : 'Surfaces'}
           </summary>
@@ -220,7 +231,7 @@ const AffectedSection: React.FC<{
               >
                 <strong>{pipe.name}</strong>
                 <Link
-                  to={canvasUrlFor(affected, pipe.id, group.model)}
+                  to={canvasUrlFor(affected, pipe.id, group)}
                   className="btn btn-link btn-sm p-0"
                   onClick={onOpen}
                   data-testid={`llm-update-affected-open-${pipe.id}`}
@@ -399,6 +410,7 @@ const ModelListReviewDrawer: React.FC<Props> = ({
             {removed.length > 0 && (
               <AffectedSection
                 affected={affected}
+                removed={removed}
                 surfacesVisible={surfacesVisible}
                 onOpen={onHide}
               />

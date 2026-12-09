@@ -17,7 +17,7 @@ export type RefreshResponse =
 export const INSTALL_NOTE =
   'Models, endpoints and prices of built-in providers are replaced, including changes you made to them. ' +
   'Base URLs and API key settings stay as they are. New providers are added disabled. ' +
-  'Keep your own models and prices on the Custom tab.';
+  "Keep local prices in a Surface's declared price or cost tracking override, and your own providers on the Custom tab.";
 
 export const apiErrorText = (message: string): string => {
   const dash = message.indexOf(' - ');

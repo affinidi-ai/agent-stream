@@ -42,6 +42,8 @@ export interface RemovedModel extends ModelLifecycleFields {
 export interface UpdateReview {
   version: string;
   version_id: string;
+  publication_sequence: number;
+  sha256: string;
   new_model_count: number;
   providers: ReviewProvider[];
   removed_models?: RemovedModel[];

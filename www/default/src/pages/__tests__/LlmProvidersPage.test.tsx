@@ -52,6 +52,8 @@ const PENDING = {
 const REVIEW = {
   version: '1.0.4',
   version_id: 'agent-stream:4',
+  publication_sequence: 4,
+  sha256: 'a'.repeat(64),
   new_model_count: 2,
   providers: [
     {
@@ -493,8 +495,8 @@ describe('LlmProvidersPage', () => {
       expect(screen.getByTestId('llm-update-removed-row-openai-o4-mini')).toHaveTextContent(
         'It will be removed on 15 Jan 2027.'
       );
-      expect(screen.getByTestId('llm-update-affected-group-o4-mini')).toHaveTextContent(
-        'o4-mini · 15 Jan 2027 · 1 Surface'
+      expect(screen.getByTestId('llm-update-affected-group-openai-o4-mini')).toHaveTextContent(
+        'o4-mini · OpenAI · 15 Jan 2027 · 1 Surface'
       );
       expect(screen.getByTestId('llm-update-affected-row-s1')).toHaveTextContent('Support triage');
       expect(screen.getByTestId('llm-update-affected-open-s1')).toHaveAttribute(
@@ -659,7 +661,11 @@ describe('LlmProvidersPage', () => {
 
       fireEvent.click(screen.getByTestId(INSTALL));
 
-      expect(mockPost).toHaveBeenCalledWith(STATUS_PATH, { version_id: PENDING.version_id });
+      expect(mockPost).toHaveBeenCalledWith(STATUS_PATH, {
+        version_id: PENDING.version_id,
+        publication_sequence: REVIEW.publication_sequence,
+        sha256: REVIEW.sha256,
+      });
       expect(await screen.findByTestId('llm-refresh-msg')).toHaveTextContent(
         'Built-in models refreshed to catalog 1.0.4 — 12 providers, 1 added disabled.'
       );
