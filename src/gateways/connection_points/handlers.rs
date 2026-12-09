@@ -2886,7 +2886,7 @@ mod tests {
                 .await
                 .unwrap();
             let status = response.status();
-            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
                 .await
                 .unwrap();
             (

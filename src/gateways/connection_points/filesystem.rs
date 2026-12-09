@@ -47,6 +47,11 @@ impl FileSystemConnectionPointStore {
     /// stored connection point still names it as its `reserved_permanent`. Nothing is
     /// removed while a stored record cannot be read, since it may name a directory.
     pub async fn cleanup_orphaned_directories(&self) -> Result<usize> {
+        // Holds the lock `create_reserved` takes, so a reservation being created can't be mistaken for an orphan.
+        let _guard = self
+            .invitation_mutation
+            .lock()
+            .await;
         let reserved: std::collections::HashSet<String> = self
             .list_all_checked()
             .await?
