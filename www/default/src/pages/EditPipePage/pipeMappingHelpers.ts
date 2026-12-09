@@ -319,6 +319,79 @@ export function routerEnabledFromCanvas(canvas: unknown): boolean | null {
   return c.enabled !== false;
 }
 
+export type ChainNode = {
+  id?: string;
+  type?: string;
+  parentId?: string | null;
+  config?: Record<string, unknown>;
+} | null;
+
+const routerNodeFor = (enabled: boolean) => ({
+  id: 'pipe-router',
+  type: 'pipe-router',
+  label: 'Router',
+  position: { x: -200, y: 110 },
+  config: { enabled },
+});
+
+/**
+ * `nodes` with `router` placed first after the Access Point, as an edge drop
+ * places it: the first node of the request chain to the LLM is re-linked to
+ * it. Without that chain the Router is appended, dropping a parent `nodes`
+ * does not have.
+ */
+export function withRouterSpliced(nodes: ChainNode[], router: NonNullable<ChainNode>): ChainNode[] {
+  const byId = new Map(nodes.map(node => [node?.id, node]));
+  const source = nodes.find(node => node?.type === 'pipe-source');
+  let successor = nodes.find(node => node?.type === 'pipe-upstream');
+  for (let i = 0; source && successor && successor.parentId !== source.id && i < 32; i++) {
+    successor = successor.parentId ? byId.get(successor.parentId) : undefined;
+  }
+  if (!source?.id || !successor || successor.parentId !== source.id || !router.id) {
+    const parentKnown = !router.parentId || byId.has(router.parentId);
+    return [...nodes, parentKnown ? router : { ...router, parentId: null }];
+  }
+  const routerId = router.id;
+  return [
+    ...nodes.map(node => (node === successor ? { ...node, parentId: routerId } : node)),
+    { ...router, parentId: source.id },
+  ];
+}
+
+/** `nodes` without `router`, its children re-linked to its parent as a canvas delete does. */
+export function withoutRouter(nodes: ChainNode[], router: NonNullable<ChainNode>): ChainNode[] {
+  const { id, parentId } = router;
+  return nodes
+    .filter(node => node !== router)
+    .map(node => (node && id !== undefined && node.parentId === id ? { ...node, parentId } : node));
+}
+
+/**
+ * `canvas` with its Router matching the form's `routing_enabled` and
+ * `routing_rules`, as load builds it: present while routing is on or has rules,
+ * carrying the enable flag, and absent otherwise. A canvas without a node list
+ * is unchanged, since save then reads the form value.
+ */
+function withRouterFromForm(canvas: unknown, form: PipeFormData): unknown {
+  const blob = canvas as { nodes?: unknown } | null | undefined;
+  if (!blob || typeof blob !== 'object' || !Array.isArray(blob.nodes)) return canvas;
+  const nodes = blob.nodes as ChainNode[];
+  const enabled = form.routing_enabled === true;
+  const wanted = enabled || (form.routing_rules?.length ?? 0) > 0;
+  const router = nodes.find(node => node?.type === 'pipe-router');
+  if (!router) {
+    return wanted ? { ...blob, nodes: withRouterSpliced(nodes, routerNodeFor(enabled)) } : canvas;
+  }
+  if (!wanted) return { ...blob, nodes: withoutRouter(nodes, router) };
+  if ((router.config?.enabled !== false) === enabled) return canvas;
+  return {
+    ...blob,
+    nodes: nodes.map(node =>
+      node === router ? { ...router, config: { ...router.config, enabled } } : node
+    ),
+  };
+}
+
 /**
  * Whether the surface's drift monitoring is enabled, per the canvas
  * `pipe-drift-harness` node (the Drift Harness element's enable flag). `null`
@@ -710,13 +783,7 @@ export function reconcilePipeCanvasGuards(canvas: unknown, pipe: PipeConfig): un
     : [];
   const routingEnabled = (pipe as any).routing_enabled === true;
   if ((routingEnabled || routingRules.length > 0) && !existingTypes.has('pipe-router')) {
-    additions.push({
-      id: 'pipe-router',
-      type: 'pipe-router',
-      label: 'Router',
-      position: { x: -200, y: 110 },
-      config: { enabled: routingEnabled },
-    });
+    additions.push(routerNodeFor(routingEnabled));
   }
 
   // Drift Harness: rebuild the LLM-bound monitoring element from the base-pipe
@@ -1402,6 +1469,8 @@ export function buildPipeForCanvas(
  * duplicate listener/route or clobber the surface id. Accepts either a
  * `formData`-shaped payload (what the Config tab renders) or a full backend
  * wire config (carrying `pipe_type`), which is first mapped back to form shape.
+ * When the import changes `routing_enabled` or `routing_rules`, the canvas
+ * Router is added, toggled or removed to match, since save reads the flag from it.
  * Pure — the caller owns React state and the canvas reseed. Returns the merged
  * form on success or an error string surfaced inline by the Config editor.
  */
@@ -1418,11 +1487,15 @@ export function mergeImportedPipeConfig(
     obj.pipe_type && typeof obj.pipe_type === 'object'
       ? mapPipeToFormData(obj as unknown as PipeConfig, llmProviders).formData
       : (obj as Partial<PipeFormData>);
-  return {
+  const merged = {
     ...current,
     ...incoming,
     id: current.id,
     route: current.route,
     listen_address: current.listen_address,
   } as PipeFormData;
+  const routingEdited =
+    merged.routing_enabled !== current.routing_enabled ||
+    JSON.stringify(merged.routing_rules ?? []) !== JSON.stringify(current.routing_rules ?? []);
+  return routingEdited ? { ...merged, canvas: withRouterFromForm(merged.canvas, merged) } : merged;
 }

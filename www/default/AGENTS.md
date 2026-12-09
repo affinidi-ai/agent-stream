@@ -382,7 +382,10 @@ re-linked to its parent as a canvas delete does. A snapshot that never had the R
 read as a deletion. `buildPipePayload` saves `routing_enabled: false` when the canvas has a
 node list but no Router. A base canvas without a node list (a Surface created through the
 API) takes the Router from the active canvas, and the form value applies only when neither
-has a node list. On load a Variant canvas's own Router flag is set to the base's, so a stale stored
+has a node list. A Config JSON apply that changes `routing_enabled` or `routing_rules`
+adds, toggles or removes the Router to match, as load would (`mergeImportedPipeConfig`):
+present while routing is on or has rules, spliced as an edge drop places it; an apply that
+leaves both unchanged keeps the canvas as is. On load a Variant canvas's own Router flag is set to the base's, so a stale stored
 flag cannot reach the base and change routing on save. Per-Variant modality and realtime settings round-trip through
 the Variant canvas snapshot and `buildPipeVariantOverrides`
 (`src/components/builder/pipe-variants/pipeVariantMapping.ts`).

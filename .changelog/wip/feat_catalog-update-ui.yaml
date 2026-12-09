@@ -39,6 +39,12 @@ changes:
         through the API without a canvas, saving reads the Router from the open Variant's canvas,
         so a Router added there saves routing on. Before,
         the base kept its Router and routing stayed on.
+    - timestamp: '2026-12-09T00:00:00.000Z'
+      title: Keep routing changes made in the Config JSON view on save
+      description: >-
+        Turning routing on, off, or changing its rules in a Surface's Config JSON view now adds,
+        toggles or removes the Router on the canvas to match, as loading the Surface does. Before,
+        on a canvas without a Router, routing turned on in Config JSON saved as off.
   removed: []
   security: []
   breaking: []

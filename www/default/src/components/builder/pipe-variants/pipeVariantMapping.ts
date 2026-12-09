@@ -12,7 +12,10 @@ import {
   realtimeFromCanvas,
   routerEnabledFromCanvas,
   storedProviderUrl,
+  withoutRouter,
+  withRouterSpliced,
 } from '../../../pages/EditPipePage/pipeMappingHelpers';
+import type { ChainNode } from '../../../pages/EditPipePage/pipeMappingHelpers';
 import { applySnapshotToFormData, snapshotFromFormData } from './pipeVariantSnapshot';
 import type { PipeSnapshot } from './pipeVariantSnapshot';
 import type { PipeVariantMeta, PipeVariantOverridesWire } from './usePipeVariantSnapshots';
@@ -226,34 +229,8 @@ export function withRouterEnabledFrom(canvas: unknown, source: unknown): unknown
   return changed ? { ...canvas, nodes: next } : canvas;
 }
 
-type CanvasNode = { id?: string; type?: string; parentId?: string | null } | null;
-
-const routerNode = (nodes: CanvasNodes): CanvasNode | undefined =>
-  nodes.find(node => node?.type === 'pipe-router') as CanvasNode | undefined;
-
-/**
- * `nodes` with `router` placed first after the Access Point, as an edge drop
- * places it: the first node of the request chain to the LLM is re-linked to
- * it. Without that chain the Router is appended, dropping a parent `nodes`
- * does not have.
- */
-function withRouterSpliced(nodes: CanvasNode[], router: NonNullable<CanvasNode>): CanvasNode[] {
-  const byId = new Map(nodes.map(node => [node?.id, node]));
-  const source = nodes.find(node => node?.type === 'pipe-source');
-  let successor = nodes.find(node => node?.type === 'pipe-upstream');
-  for (let i = 0; source && successor && successor.parentId !== source.id && i < 32; i++) {
-    successor = successor.parentId ? byId.get(successor.parentId) : undefined;
-  }
-  if (!source?.id || !successor || successor.parentId !== source.id || !router.id) {
-    const parentKnown = !router.parentId || byId.has(router.parentId);
-    return [...nodes, parentKnown ? router : { ...router, parentId: null }];
-  }
-  const routerId = router.id;
-  return [
-    ...nodes.map(node => (node === successor ? { ...node, parentId: routerId } : node)),
-    { ...router, parentId: source.id },
-  ];
-}
+const routerNode = (nodes: CanvasNodes): ChainNode | undefined =>
+  nodes.find(node => node?.type === 'pipe-router') as ChainNode | undefined;
 
 /**
  * `canvas` with `source`'s Router state, where `previousSource` is the source
@@ -273,15 +250,11 @@ export function withRouterFrom(canvas: unknown, source: unknown, previousSource:
   if (sourceRouter) {
     return router
       ? withRouterEnabledFrom(canvas, source)
-      : { ...canvas, nodes: withRouterSpliced(nodes as CanvasNode[], sourceRouter) };
+      : { ...canvas, nodes: withRouterSpliced(nodes as ChainNode[], sourceRouter) };
   }
   const previousNodes = canvasNodes(previousSource);
   if (!router || !previousNodes || !routerNode(previousNodes)) return canvas;
-  const { id, parentId } = router;
-  const kept = (nodes as CanvasNode[])
-    .filter(node => node !== router)
-    .map(node => (node && id !== undefined && node.parentId === id ? { ...node, parentId } : node));
-  return { ...canvas, nodes: kept };
+  return { ...canvas, nodes: withoutRouter(nodes as ChainNode[], router) };
 }
 
 /** Strip a provider's version prefix from a wire `endpoint_path`. */

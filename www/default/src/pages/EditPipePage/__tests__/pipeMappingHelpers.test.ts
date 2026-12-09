@@ -1846,4 +1846,78 @@ describe('mergeImportedPipeConfig', () => {
     );
     expect(mergeImportedPipeConfig(current, null, [])).toBe('Configuration must be a JSON object');
   });
+
+  const rules = [
+    { match: { kind: 'modality', has: 'image' }, target: { variant: 'vision' } },
+  ] as any;
+  const routerOf = (form: unknown) =>
+    ((form as { canvas: { nodes: any[] } }).canvas.nodes ?? []).find(n => n.type === 'pipe-router');
+  const withChain = (nodes: unknown[]) => ({ ...current, canvas: { version: 1, nodes } });
+
+  it('adds a Router spliced after the Access Point when the import enables routing', () => {
+    const form = withChain([
+      { id: 'pipe-source', type: 'pipe-source', parentId: null },
+      { id: 'pipe-upstream', type: 'pipe-upstream', parentId: 'pipe-source' },
+    ]);
+    const merged = mergeImportedPipeConfig(
+      form,
+      { routing_enabled: true, routing_rules: rules },
+      []
+    ) as typeof form;
+    expect(routerOf(merged)).toMatchObject({ parentId: 'pipe-source', config: { enabled: true } });
+    expect(routerEnabledFromCanvas(merged.canvas)).toBe(true);
+    expect(merged.canvas.nodes.find((n: any) => n.id === 'pipe-upstream').parentId).toBe(
+      'pipe-router'
+    );
+    const payload = buildPipePayload({
+      formData: merged,
+      integrations: [],
+      llmProviders: [],
+      isNew: false,
+      pipeId: 'p',
+    });
+    expect(payload.routing_enabled).toBe(true);
+  });
+
+  it('sets an existing Router flag from the imported routing_enabled', () => {
+    const form = {
+      ...withChain([{ id: 'pipe-router', type: 'pipe-router', config: { enabled: true } }]),
+      routing_enabled: true,
+      routing_rules: rules,
+    };
+    const merged = mergeImportedPipeConfig(form, { routing_enabled: false }, []);
+    expect(routerOf(merged)?.config.enabled).toBe(false);
+  });
+
+  it('removes the Router and re-links its child when the import clears routing', () => {
+    const form = {
+      ...withChain([
+        { id: 'pipe-source', type: 'pipe-source', parentId: null },
+        {
+          id: 'pipe-router',
+          type: 'pipe-router',
+          parentId: 'pipe-source',
+          config: { enabled: true },
+        },
+        { id: 'pipe-upstream', type: 'pipe-upstream', parentId: 'pipe-router' },
+      ]),
+      routing_enabled: true,
+      routing_rules: rules,
+    };
+    const merged = mergeImportedPipeConfig(
+      form,
+      { routing_enabled: false, routing_rules: [] },
+      []
+    ) as typeof form;
+    expect(routerOf(merged)).toBeUndefined();
+    expect(merged.canvas.nodes.find((n: any) => n.id === 'pipe-upstream').parentId).toBe(
+      'pipe-source'
+    );
+  });
+
+  it('leaves the canvas alone when the import does not change routing', () => {
+    const form = withChain([{ id: 'pipe-router', type: 'pipe-router', config: { enabled: true } }]);
+    const merged = mergeImportedPipeConfig(form, { name: 'Renamed' }, []) as typeof form;
+    expect(merged.canvas).toBe(form.canvas);
+  });
 });
