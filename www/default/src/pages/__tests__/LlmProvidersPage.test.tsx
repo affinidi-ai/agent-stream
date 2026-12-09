@@ -726,5 +726,38 @@ describe('LlmProvidersPage', () => {
         )
       );
     });
+
+    it('reviews other content republished under the same version_id after a refused install', async () => {
+      const republished = { ...REVIEW, publication_sequence: 5, sha256: 'b'.repeat(64) };
+      let refused = false;
+      mockGet.mockImplementation((url: string) =>
+        url === REVIEW_PATH
+          ? Promise.resolve({ data: refused ? republished : REVIEW })
+          : serveResponse(url)
+      );
+      mockPost.mockImplementationOnce(() => {
+        refused = true;
+        return Promise.reject(
+          new Error('Request failed 409 - {"error":"the source now serves other content"}')
+        );
+      });
+      renderPage();
+      await openDrawer();
+
+      fireEvent.click(screen.getByTestId(INSTALL));
+
+      expect(await screen.findByTestId('llm-install-error')).toHaveTextContent(
+        'the source now serves other content'
+      );
+      await waitFor(() => expect(reviewCalls()).toBe(2));
+      await waitFor(() => expect(screen.getByTestId(INSTALL)).toBeEnabled());
+      mockPost.mockReturnValue(new Promise(() => {}));
+      fireEvent.click(screen.getByTestId(INSTALL));
+      expect(mockPost).toHaveBeenLastCalledWith(STATUS_PATH, {
+        version_id: PENDING.version_id,
+        publication_sequence: 5,
+        sha256: republished.sha256,
+      });
+    });
   });
 });

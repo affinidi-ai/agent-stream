@@ -368,7 +368,13 @@ backend order. It has a sidebar summary (`RouterPanel`) and a full-page rule edi
 (`RouterFullscreenPanel`, reusing `RoutingRulesControls`, with the **Attachment type** match
 kind and a greyed **Text → base** option). `routing_rules` stays a base form field, shared
 with variant-catalogue sync; the node carries only the enable flag and saves via
-`routerEnabledFromCanvas`. Variants never override `routing_rules`, so a Variant canvas
+`routerEnabledFromCanvas`. The form's `routing_enabled` follows the live canvas's Router
+through the `readRouter` node seam in `usePipeBuilder`: a Router added, deleted, toggled
+or restored by undo sets it to the Router's enable flag, or `false` without one, so the
+Config JSON view never shows a stale flag; a load, reseed or Variant switch re-baselines
+the seam and leaves the form unmodified. A dropped Router starts enabled, so dropping one,
+or undoing its delete, blocks save until it has rules or is toggled off, as the panel toggle
+does. Variants never override `routing_rules`, so a Variant canvas
 saved without the Router gets the base canvas's Router node on load
 (`snapshotFromWireVariant`), including a canvas with no `nodes` array. The Router is
 shared: switching Variants or saving copies the active canvas's Router state to every
@@ -382,10 +388,17 @@ re-linked to its parent as a canvas delete does. A snapshot that never had the R
 read as a deletion. `buildPipePayload` saves `routing_enabled: false` when the canvas has a
 node list but no Router. A base canvas without a node list (a Surface created through the
 API) takes the Router from the active canvas, and the form value applies only when neither
-has a node list. A Config JSON apply that changes `routing_enabled` or `routing_rules`
-adds, toggles or removes the Router to match, as load would (`mergeImportedPipeConfig`):
-present while routing is on or has rules, spliced as an edge drop places it; an apply that
-leaves both unchanged keeps the canvas as is. On load a Variant canvas's own Router flag is set to the base's, so a stale stored
+has a node list. A Config JSON apply (`mergeImportedPipeConfig`) starts from the live
+canvas (`getCanvasBlob`), so a Surface with no saved canvas still has a node list; a pasted
+canvas replaces it only when it differs from the one the Config view shows, and a wire-shaped
+paste without one gets only the nodes its own config needs, as load builds them, so a block
+the paste leaves out does not survive from the live canvas. An apply that changes
+`routing_enabled` or `routing_rules` adds, toggles or removes the Router to match, as load
+would: present while routing is on or has rules, spliced as an edge drop places it. An apply
+that leaves both unchanged keeps the live canvas's Router, so one deleted on the canvas stays
+deleted. On load the base canvas's Router flag is set to the saved `routing_enabled`
+(`mapPipeToFormData`), so a flag saved off for lack of rules or set through the API is what
+the canvas, the Config JSON view and the next save show. A Variant canvas's own Router flag is set to the base's, so a stale stored
 flag cannot reach the base and change routing on save. Per-Variant modality and realtime settings round-trip through
 the Variant canvas snapshot and `buildPipeVariantOverrides`
 (`src/components/builder/pipe-variants/pipeVariantMapping.ts`).
@@ -496,10 +509,12 @@ answers `available: true`:
     model list {version}** (`llm-refresh-update`), which calls `POST /llm-providers/refresh`
     with the reviewed `version_id`, `publication_sequence` and `sha256`, without a confirm
     dialog, and skips the retirement guard. The backend answers `409` when the source now
-    serves another list or other content under that `version_id`. `INSTALL_NOTE` points
+    serves another list or other content under that `version_id`, after recording what the
+    source serves now as the pending list. `INSTALL_NOTE` points
     local prices to a Surface's declared price or cost tracking override and your own
     providers to the Custom tab. An install error stays
-    in the drawer (`llm-install-error`) and reloads the status; on success the drawer closes,
+    in the drawer (`llm-install-error`) and reloads the status, then the review, so other
+    content republished under the same `version_id` is reviewed before the next install; on success the drawer closes,
     `refreshMessage` shows in the card (`llm-refresh-msg`, dismissed with
     `llm-refresh-dismiss-button`), and the providers and status reload.
 - after an install, **What changed** (`llm-update-changes-button`) reopens the drawer for the

@@ -73,6 +73,16 @@ export function readOpaPolicy(nodes: CanvasNode[]): PipeOpaPolicyChange {
   };
 }
 
+export interface PipeRouterChange {
+  present: boolean;
+  enabled: boolean;
+}
+
+export function readRouter(nodes: CanvasNode[]): PipeRouterChange {
+  const router = nodes.find(n => n.type === 'pipe-router');
+  return { present: !!router, enabled: router?.config?.enabled !== false };
+}
+
 export function readUsageLimits(nodes: CanvasNode[]): PipeUsageLimitsChange {
   const limits: PipeUsageLimitEntry[] = [];
   const read = (

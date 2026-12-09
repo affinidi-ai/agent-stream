@@ -508,8 +508,9 @@ impl RefreshRequest {
 /// cannot cancel them once `llm.json` is replaced. A body naming the reviewed
 /// `version_id`, and optionally its `publication_sequence` and `sha256`,
 /// refuses, with `409`, a source now serving another publication or other
-/// content under that ID; a body that names none is a `400`. Without a body
-/// any publication installs.
+/// content under that ID, and then checks the source again so the pending
+/// publication names what it serves now; a body that names none is a `400`.
+/// Without a body any publication installs.
 pub async fn refresh_builtin(
     State(state): State<LlmCatalogState>,
     request: axum::body::Bytes,
@@ -547,6 +548,13 @@ pub async fn refresh_builtin(
     let result = refresher
         .refresh_guarded(&state.catalog, &guard)
         .await;
+    if matches!(&result, Err(failure) if matches!(failure.kind, RefreshFailureKind::Superseded))
+        && let Err(failure) = refresher
+            .check_for_update(&state.catalog)
+            .await
+    {
+        tracing::warn!(error = %failure.message, "Pending model list not updated after a superseded install");
+    }
     if let Ok(outcome) = &result {
         let post_install = state.post_install.clone();
         let outcome = outcome.clone();
@@ -1393,6 +1401,29 @@ mod tests {
         assert_eq!(status, StatusCode::CONFLICT, "{answer}");
         assert_eq!(answer["error"], "the source now serves publication 3, not the pending one");
         assert_eq!(status_of(&state).await["installed_version"], before);
+    }
+
+    #[tokio::test]
+    async fn test_a_superseded_install_records_the_publication_the_source_now_serves() {
+        use crate::llm_catalog::update_check::tests::Well;
+        let well = Well::start().await;
+        let _allowed = well.allow();
+        well.publish(2, 0.001);
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(&directory, Some(&well.manifest_url())).await;
+        check(&state).await;
+        assert_eq!(status_of(&state).await["pending"]["version_id"], "agent-stream:2");
+        well.publish(3, 0.002);
+
+        let (status, answer) = install_reviewed(&state, r#"{"version_id":"agent-stream:2"}"#).await;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+        let pending = status_of(&state).await["pending"].clone();
+        assert_eq!(pending["version_id"], "agent-stream:3", "{pending}");
+        assert_eq!(pending["version"], "1.0.3", "{pending}");
+        let (status, reviewed) = review(&state, None).await;
+        assert_eq!(status, StatusCode::OK, "{reviewed}");
+        assert_eq!(reviewed["version_id"], "agent-stream:3");
     }
 
     #[tokio::test]

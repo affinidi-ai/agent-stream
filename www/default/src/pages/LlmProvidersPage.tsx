@@ -60,6 +60,8 @@ const LlmProvidersPage: React.FC = () => {
   const [review, setReview] = useState<UpdateReview | null>(null);
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [installError, setInstallError] = useState<string | null>(null);
+  /** Bumped after a failed install, so the review reloads even when the `version_id` stays. */
+  const [reviewRound, setReviewRound] = useState(0);
   const [installedReview, setInstalledReview] = useState<UpdateReview | null>(null);
   const [previousVersion, setPreviousVersion] = useState<string | null>(null);
   const [refreshMsg, setRefreshMsg] = useState<string | null>(null);
@@ -145,7 +147,7 @@ const LlmProvidersPage: React.FC = () => {
     if (drawerOpen && updateShown && pendingVersionId) {
       loadReview(pendingVersionId);
     }
-  }, [drawerOpen, updateShown, pendingVersionId, loadReview]);
+  }, [drawerOpen, updateShown, pendingVersionId, reviewRound, loadReview]);
 
   // After a switch to automatic, the backend installs the pending list in the background:
   // follow it until the list is installed or held back, then reload the providers.
@@ -248,7 +250,9 @@ const LlmProvidersPage: React.FC = () => {
       await Promise.all([loadProviders(), loadRefreshStatus()]);
     } catch (e) {
       setInstallError(e instanceof Error ? apiErrorText(e.message) : 'Failed to update model list');
-      loadRefreshStatus();
+      // The source may now serve other content under the same `version_id`.
+      await loadRefreshStatus();
+      setReviewRound(round => round + 1);
     } finally {
       setUpdating(false);
     }

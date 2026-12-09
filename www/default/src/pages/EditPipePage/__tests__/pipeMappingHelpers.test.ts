@@ -1,7 +1,9 @@
 import { nodesFromPipe } from '../../../components/builder/elements/pipe/nodesFromPipe';
 import { deriveEdges } from '../../../components/builder/elements/edges/deriveEdges';
-import { readOpaPolicy, readRateLimit, readUsageLimits } from '../pipeBuilderHelpers';
+import { readOpaPolicy, readRateLimit, readRouter, readUsageLimits } from '../pipeBuilderHelpers';
+import { buildCanvasBlob } from '../../../components/builder/elements';
 import {
+  buildPipeForCanvas,
   buildPipePayload,
   mapPipeToFormData,
   mergeImportedPipeConfig,
@@ -9,6 +11,8 @@ import {
   realtimeFromCanvas,
   routerEnabledFromCanvas,
   driftHarnessEnabledFromCanvas,
+  withoutRouter,
+  withRouterSpliced,
 } from '../pipeMappingHelpers';
 import { EMPTY_PIPE_FORM } from '../types';
 import type { PipeConfig } from '../types';
@@ -1919,5 +1923,241 @@ describe('mergeImportedPipeConfig', () => {
     const form = withChain([{ id: 'pipe-router', type: 'pipe-router', config: { enabled: true } }]);
     const merged = mergeImportedPipeConfig(form, { name: 'Renamed' }, []) as typeof form;
     expect(merged.canvas).toBe(form.canvas);
+  });
+});
+
+describe('Config JSON apply saves routing_enabled from the canvas it leaves', () => {
+  type Form = typeof EMPTY_PIPE_FORM;
+  const rules = [
+    { match: { kind: 'modality', has: 'image' }, target: { variant: 'vision' } },
+  ] as any;
+  const provider = { type: 'llm', provider: { provider_type: 'openai', model: 'gpt-4o' } };
+  const blobOf = (form: Form) =>
+    buildCanvasBlob(nodesFromPipe(buildPipeForCanvas(form, '', '')) as any) as any;
+  const load = (wire: Record<string, unknown>) =>
+    mapPipeToFormData({ id: 'p', name: 'Surface', pipe_type: provider, ...wire } as any, [])
+      .formData;
+  const spine = blobOf({ ...EMPTY_PIPE_FORM, provider: 'openai', model: 'gpt-4o' });
+  const routedCanvas = (enabled: boolean) => ({
+    ...spine,
+    nodes: withRouterSpliced(spine.nodes, {
+      id: 'pipe-router',
+      type: 'pipe-router',
+      config: { enabled },
+    }),
+  });
+
+  const states: Array<[string, Form, boolean]> = [
+    ['a new Surface', { ...EMPTY_PIPE_FORM }, false],
+    ['an API-created Surface with no canvas', load({}), false],
+    ['a saved canvas without a Router', load({ canvas: spine }), false],
+    [
+      'a saved canvas with the Router on',
+      load({ canvas: routedCanvas(true), routing_enabled: true, routing_rules: rules }),
+      true,
+    ],
+    [
+      'a saved canvas with the Router off',
+      load({ canvas: routedCanvas(false), routing_enabled: false, routing_rules: rules }),
+      false,
+    ],
+  ];
+
+  const echo = (form: Form) => JSON.parse(JSON.stringify(form));
+  const wireEnable = { id: 'other', name: 'Pasted', pipe_type: provider, routing_enabled: true };
+  const withoutRouterNode = (canvas: any) => {
+    const router = canvas.nodes.find((n: any) => n.type === 'pipe-router');
+    return router ? { ...canvas, nodes: withoutRouter(canvas.nodes, router) } : canvas;
+  };
+  type Edit = {
+    paste: (form: Form) => Record<string, unknown>;
+    live?: (canvas: unknown) => unknown;
+    saves: (initial: boolean) => boolean;
+  };
+  const edits: Array<[string, Edit]> = [
+    [
+      'a form-shaped enable with rules',
+      {
+        paste: f => ({ ...echo(f), routing_enabled: true, routing_rules: rules }),
+        saves: () => true,
+      },
+    ],
+    [
+      'a form-shaped disable',
+      { paste: f => ({ ...echo(f), routing_enabled: false }), saves: () => false },
+    ],
+    [
+      'a form-shaped apply that leaves routing unchanged',
+      { paste: f => ({ ...echo(f), name: 'Renamed' }), saves: initial => initial },
+    ],
+    [
+      'a wire-shaped enable without a canvas',
+      { paste: () => ({ ...wireEnable, routing_rules: rules }), saves: () => true },
+    ],
+    [
+      'a wire-shaped enable with its own canvas',
+      { paste: () => ({ ...wireEnable, routing_rules: rules, canvas: spine }), saves: () => true },
+    ],
+    [
+      'an unrelated apply after the Router was deleted on the canvas',
+      {
+        paste: f => ({ ...echo(f), name: 'Renamed' }),
+        live: withoutRouterNode,
+        saves: () => false,
+      },
+    ],
+  ];
+
+  const applyAndSave = (form: Form, edit: Edit) => {
+    const seeded = blobOf(form);
+    const live = edit.live ? edit.live(seeded) : seeded;
+    const merged = mergeImportedPipeConfig(form, edit.paste(form), [], live) as Form;
+    expect(typeof merged).not.toBe('string');
+    const reseeded = blobOf(merged);
+    const payload = buildPipePayload({
+      formData: { ...merged, canvas: reseeded } as any,
+      integrations: [],
+      llmProviders: [],
+      isNew: false,
+      pipeId: 'p',
+    });
+    return { payload, reseeded };
+  };
+
+  describe.each(states)('on %s', (_name, form, initial) => {
+    it.each(edits)('%s', (_edit, edit) => {
+      expect(applyAndSave(form, edit).payload.routing_enabled).toBe(edit.saves(initial));
+    });
+  });
+
+  it('drops canvas blocks a wire-shaped paste without a canvas leaves out', () => {
+    const form = load({
+      server_tools: { web_search: { enabled: true, engine: 'tavily', engine_secret: 's1' } },
+    });
+    const kept = { paste: (f: Form) => ({ ...echo(f), name: 'Renamed' }), saves: () => false };
+    expect(applyAndSave(form, kept).payload.server_tools?.web_search?.enabled).toBe(true);
+
+    const { payload, reseeded } = applyAndSave(form, {
+      paste: () => ({ id: 'other', name: 'Pasted', pipe_type: provider }),
+      saves: () => false,
+    });
+
+    expect(payload.server_tools).toBeUndefined();
+    expect(reseeded.nodes.some((n: any) => n.type === 'pipe-web-search')).toBe(false);
+  });
+
+  describe('with the form flag following the live canvas Router', () => {
+    const routedForm = load({
+      canvas: routedCanvas(true),
+      routing_enabled: true,
+      routing_rules: rules,
+    });
+    const synced = (live: { nodes: any[] }): Form => {
+      const router = readRouter(live.nodes);
+      return { ...routedForm, routing_enabled: router.present && router.enabled };
+    };
+    const routerIn = (canvas: { nodes: any[] }) =>
+      canvas.nodes.find((n: any) => n.type === 'pipe-router');
+
+    it('re-enables routing from JSON after the Router was deleted on the canvas', () => {
+      const live = withoutRouterNode(blobOf(routedForm));
+      const form = synced(live);
+      expect(form.routing_enabled).toBe(false);
+
+      const merged = mergeImportedPipeConfig(
+        form,
+        { ...echo(form), routing_enabled: true },
+        [],
+        live
+      ) as Form;
+      const reseeded = blobOf(merged);
+      const payload = buildPipePayload({
+        formData: { ...merged, canvas: reseeded } as any,
+        integrations: [],
+        llmProviders: [],
+        isNew: false,
+        pipeId: 'p',
+      });
+
+      expect(routerIn(reseeded)).toMatchObject({
+        parentId: 'pipe-source',
+        config: { enabled: true },
+      });
+      expect(payload.routing_enabled).toBe(true);
+    });
+
+    it('keeps routing off on a rules-only JSON apply after the Router was toggled off', () => {
+      const seeded = blobOf(routedForm);
+      const live = {
+        ...seeded,
+        nodes: seeded.nodes.map((n: any) =>
+          n.type === 'pipe-router' ? { ...n, config: { ...n.config, enabled: false } } : n
+        ),
+      };
+      const form = synced(live);
+      expect(form.routing_enabled).toBe(false);
+
+      const moreRules = [
+        ...rules,
+        { match: { kind: 'header', name: 'x', equals: 'y' }, target: {} },
+      ];
+      const merged = mergeImportedPipeConfig(
+        form,
+        { ...echo(form), routing_rules: moreRules },
+        [],
+        live
+      ) as Form;
+      const reseeded = blobOf(merged);
+      const payload = buildPipePayload({
+        formData: { ...merged, canvas: reseeded } as any,
+        integrations: [],
+        llmProviders: [],
+        isNew: false,
+        pipeId: 'p',
+      });
+
+      expect(merged.routing_enabled).toBe(false);
+      expect(routerIn(reseeded)?.config.enabled).toBe(false);
+      expect(payload.routing_enabled).toBe(false);
+    });
+  });
+
+  it.each([
+    ['saved off for lack of rules', routedCanvas(true), false, [], false],
+    ['set on through the API', routedCanvas(false), true, rules, true],
+  ])(
+    'loads a Router flag that disagrees with a routing_enabled %s as the saved value',
+    (_name, canvas, routingEnabled, routingRules, saved) => {
+      const form = load({ canvas, routing_enabled: routingEnabled, routing_rules: routingRules });
+      const router = readRouter((form as any).canvas.nodes);
+      expect(router).toEqual({ present: true, enabled: saved });
+      expect(form.routing_enabled).toBe(saved);
+
+      const { payload } = applyAndSave(form, {
+        paste: f => ({ ...echo(f), name: 'Renamed' }),
+        saves: () => saved,
+      });
+      expect(payload.routing_enabled).toBe(saved);
+
+      const withRules = mergeImportedPipeConfig(
+        form,
+        { ...echo(form), routing_rules: [...rules, ...rules] },
+        [],
+        blobOf(form)
+      ) as Form;
+      expect(readRouter((withRules as any).canvas.nodes)).toEqual({
+        present: true,
+        enabled: saved,
+      });
+    }
+  );
+
+  it('splices the Router after the Access Point on a Surface with no saved canvas', () => {
+    const { reseeded } = applyAndSave({ ...EMPTY_PIPE_FORM }, edits[0][1]);
+    const router = reseeded.nodes.find((n: any) => n.type === 'pipe-router');
+    expect(router).toMatchObject({ parentId: 'pipe-source', config: { enabled: true } });
+    expect(reseeded.nodes.find((n: any) => n.id === 'pipe-prompt-guard-request').parentId).toBe(
+      'pipe-router'
+    );
   });
 });

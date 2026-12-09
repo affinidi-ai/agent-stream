@@ -45,6 +45,36 @@ changes:
         Turning routing on, off, or changing its rules in a Surface's Config JSON view now adds,
         toggles or removes the Router on the canvas to match, as loading the Surface does. Before,
         on a canvas without a Router, routing turned on in Config JSON saved as off.
+    - timestamp: '2026-12-09T12:00:00.000Z'
+      title: Save Config JSON routing on Surfaces without a saved canvas
+      description: >-
+        A Config JSON apply now starts from the canvas on screen, except a pasted backend config
+        without a canvas, which gets the canvas its own config builds, as loading it does. Routing
+        turned on or off there saves as set on a new Surface or one created through the API without
+        a canvas, where it used to save as off. An apply that leaves routing unchanged keeps the
+        canvas's Router, so a Router deleted on the canvas no longer comes back and turns routing
+        on again.
+    - timestamp: '2026-12-09T15:00:00.000Z'
+      title: Show the canvas Router's routing state in the Config JSON view
+      description: >-
+        Adding, deleting or toggling the Router on the canvas, or undoing it, now updates
+        routing_enabled in the Config JSON view. Before, the view kept the old value, so after a
+        canvas delete routing could not be turned back on from Config JSON, and after a canvas
+        toggle off a Config JSON apply that changed only the rules turned the Router back on.
+        Loading a Surface whose saved routing_enabled disagrees with its Router, such as routing
+        saved off for lack of rules or turned on through the API, now shows the Router as saved,
+        so adding rules no longer turns routing on unseen and an unrelated save no longer turns
+        it off. A Router dropped on the canvas, or restored by undo, starts enabled, so save asks
+        for routing rules until some are added or the Router is toggled off, as turning it on in
+        its panel does.
+    - timestamp: '2026-12-09T12:00:00.000Z'
+      title: Offer the current model list after an install the source superseded
+      description: >-
+        When POST /api/v1/llm-providers/refresh answers 409 because the source now serves another
+        model list, the appliance checks the source again and records that list as pending, so
+        Update available and the review offer it at once. The open review reloads after a failed
+        install, so other content republished under the same version_id is reviewed too. Before,
+        they kept offering the old list and every install answered 409 until the next daily check.
   removed: []
   security: []
   breaking: []

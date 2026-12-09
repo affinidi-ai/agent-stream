@@ -326,7 +326,11 @@ refresh body of `{"version_id": "..."}` installs only that publication: when the
 source now serves another, the refresh answers `409` and installs nothing. The
 body may also name the reviewed `publication_sequence` and `sha256`; when the
 source serves another sequence or catalog under that `version_id`, the refresh
-also answers `409`. On
+also answers `409`. Before either `409` answers, the appliance checks the source
+again and records what it serves now as the pending publication, so **Update
+available** and its review offer that one at once. If that check fails, the
+`409` still answers, the failure is logged at `warn`, and the old pending
+publication stays until the next check. On
 Models > Built-in Models, holders of `llm_catalog.edit` see the installed
 version and an **Automatically apply model list** strip to choose **Manual** or
 **Automatic**. In manual mode, a pending publication shows **Update available ·
