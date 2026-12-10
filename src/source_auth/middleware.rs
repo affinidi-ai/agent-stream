@@ -560,7 +560,8 @@ fn extract_credential(
 /// The API key a request presents: the header's value as sent and, when it
 /// carries a `Bearer` scheme, as OpenAI clients send it in `Authorization`,
 /// the token after the scheme. The scheme matches in any case, as HTTP
-/// authentication schemes do.
+/// authentication schemes do. Both copies are wiped when it is dropped.
+#[derive(zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
 struct PresentedApiKey {
     as_sent: String,
     bearer_token: Option<String>,
@@ -598,7 +599,18 @@ impl PresentedApiKey {
     }
 }
 
+/// The token after a `Bearer` scheme, unless the token starts with the scheme
+/// too. `Bearer Bearer <key>` is compared only as sent: the check that keeps a
+/// front-door credential from going upstream as the caller's provider key
+/// removes one scheme, so it would not withhold a key found under a second.
 fn bearer_token(value: &str) -> Option<&str> {
+    let token = strip_bearer_scheme(value)?;
+    strip_bearer_scheme(token)
+        .is_none()
+        .then_some(token)
+}
+
+fn strip_bearer_scheme(value: &str) -> Option<&str> {
     let (scheme, token) = value.split_once(' ')?;
     let token = token.trim();
     (scheme.eq_ignore_ascii_case("Bearer") && !token.is_empty()).then_some(token)
@@ -1240,7 +1252,54 @@ mod tests {
                 "{accepted}"
             );
         }
-        for refused in ["Bearer wrong-key", "Basic secret-123", "Bearer ", "bearer ", "Bearersecret-123"] {
+        for refused in [
+            "Bearer wrong-key",
+            "Basic secret-123",
+            "Bearer ",
+            "bearer ",
+            "Bearersecret-123",
+            "Bearer Bearer secret-123",
+            "Bearer Bearer stored-with-scheme",
+            "bearer BEARER stored-with-scheme",
+        ] {
+            let err = mw
+                .authenticate(&config, &authorization(refused), "test-channel", None, None)
+                .await
+                .expect_err(refused);
+            assert!(matches!(err, SourceAuthError::InvalidCredential { .. }), "{refused}: {err:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stored_key_starting_with_bearer_is_accepted_only_where_its_token_is_withheld() {
+        let (secrets_store, strategy_store) = default_stores();
+        secrets_store
+            .add_secret("my-secret", "Bearer secret-123")
+            .await;
+        let mw = build_middleware(Some(secrets_store), None, strategy_store, default_jwks_client());
+        let config = SourceAuthConfig::ApiKey(ApiKeyAuthConfig {
+            extraction: CredentialExtraction::HttpHeader {
+                field: "Authorization".to_string(),
+            },
+            secret_id: "my-secret".to_string(),
+        });
+
+        assert_eq!(
+            mw.authenticate(&config, &authorization("Bearer secret-123"), "test-channel", None, None)
+                .await
+                .expect("the stored key as sent"),
+            AuthenticatedIdentity::ApiKey {
+                key_name: "my-secret".to_string(),
+            }
+        );
+        for candidate in ["secret-123", "Bearer secret-123"] {
+            assert!(
+                mw.is_front_door_credential(&config, &authorization("Bearer secret-123"), None, candidate)
+                    .await,
+                "{candidate} is withheld from upstream"
+            );
+        }
+        for refused in ["Bearer Bearer secret-123", "bearer Bearer secret-123", "secret-123"] {
             let err = mw
                 .authenticate(&config, &authorization(refused), "test-channel", None, None)
                 .await
@@ -1277,7 +1336,8 @@ mod tests {
                 "{value}"
             );
         }
-        let refused = ["Bearer bad-key", "Basic provider-key-123", "Bearer ", "bearer bad-key"];
+        let refused =
+            ["Bearer bad-key", "Basic provider-key-123", "Bearer ", "bearer bad-key", "Bearer Bearer provider-key-123"];
         for value in refused {
             let err = mw
                 .authenticate(&config, &authorization(value), "test-channel", None, None)
@@ -1678,6 +1738,18 @@ mod tests {
         assert_eq!(presented("key-1"), ("key-1".to_string(), vec!["key-1".to_string()]));
         assert_eq!(presented("Basic key-1"), ("Basic key-1".to_string(), vec!["Basic key-1".to_string()]));
         assert_eq!(presented("Bearer "), ("Bearer ".to_string(), vec!["Bearer ".to_string()]));
+        assert_eq!(
+            presented("Bearer Bearer key-1"),
+            ("Bearer Bearer key-1".to_string(), vec!["Bearer Bearer key-1".to_string()])
+        );
+        assert_eq!(
+            presented("bearer BEARER key-1"),
+            ("bearer BEARER key-1".to_string(), vec!["bearer BEARER key-1".to_string()])
+        );
+        assert_eq!(
+            presented("Bearer Bearerkey-1"),
+            ("Bearerkey-1".to_string(), vec!["Bearerkey-1".to_string(), "Bearer Bearerkey-1".to_string()])
+        );
         assert!(matches!(
             PresentedApiKey::from_request(&extraction, &HeaderMap::new()),
             Err(SourceAuthError::MissingCredential { .. })
