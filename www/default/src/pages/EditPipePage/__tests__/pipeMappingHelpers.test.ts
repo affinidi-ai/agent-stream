@@ -11,6 +11,7 @@ import {
   realtimeFromCanvas,
   routerEnabledFromCanvas,
   driftHarnessEnabledFromCanvas,
+  withLiveRouterSeeded,
   withoutRouter,
   withRouterSpliced,
 } from '../pipeMappingHelpers';
@@ -2065,6 +2066,41 @@ describe('Config JSON apply saves routing_enabled from the canvas it leaves', ()
       expect(reseeded.nodes.some((n: any) => n.parentId === 'pipe-router')).toBe(true);
     }
   );
+
+  describe('switching to a canvas without a node list', () => {
+    const base = { ...load({}), routing_enabled: true, routing_rules: rules };
+    const switchTo = (form: Form, live: unknown) =>
+      buildCanvasBlob(
+        nodesFromPipe(withLiveRouterSeeded(buildPipeForCanvas(form, '', ''), live)) as any
+      ) as any;
+
+    it('splices the live Router into the reseeded spine, so save keeps routing on', () => {
+      expect(base.canvas).toBeUndefined();
+      const reseeded = switchTo(base, routedCanvas(true));
+
+      const router = reseeded.nodes.find((n: any) => n.type === 'pipe-router');
+      expect(router?.parentId).toBe('pipe-source');
+      expect(reseeded.nodes.some((n: any) => n.parentId === 'pipe-router')).toBe(true);
+      const payload = buildPipePayload({
+        formData: { ...base, canvas: reseeded } as any,
+        integrations: [],
+        llmProviders: [],
+        isNew: false,
+        pipeId: 'p',
+      });
+      expect(payload.routing_enabled).toBe(true);
+    });
+
+    it('keeps the projection when the live canvas has no Router', () => {
+      const projection = buildPipeForCanvas(base, '', '');
+      expect(withLiveRouterSeeded(projection, spine)).toBe(projection);
+    });
+
+    it('keeps a target canvas that has a node list', () => {
+      const projection = buildPipeForCanvas({ ...base, canvas: spine } as Form, '', '');
+      expect(withLiveRouterSeeded(projection, routedCanvas(true))).toBe(projection);
+    });
+  });
 
   describe('with the form flag following the live canvas Router', () => {
     const routedForm = load({

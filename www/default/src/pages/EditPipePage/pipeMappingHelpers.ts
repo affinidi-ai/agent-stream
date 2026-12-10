@@ -414,6 +414,27 @@ function withRouterOf(canvas: unknown, source: unknown): unknown {
 }
 
 /**
+ * `projection` for a reseed whose canvas has no node list, carrying the Router
+ * of `liveCanvas` spliced into the spine the reseed builds. The Router is shared
+ * by every canvas, and a canvas without a node list cannot hold it, so a switch
+ * to one would otherwise drop it. Unchanged when the projection has a node list
+ * or the live canvas has no Router.
+ */
+export function withLiveRouterSeeded(
+  projection: PipeConfigLike,
+  liveCanvas: unknown
+): PipeConfigLike {
+  const target = (projection as { canvas?: unknown }).canvas;
+  if (hasNodeList(target) || !hasNodeList(liveCanvas)) return projection;
+  const router = routerIn(liveCanvas);
+  if (!router) return projection;
+  const spine = buildCanvasBlob(nodesFromPipe(projection)) as unknown as NodeListBlob;
+  const seeded = withRouterSet(spine, router);
+  const kept = target && typeof target === 'object' ? (target as Record<string, unknown>) : {};
+  return { ...projection, canvas: { ...seeded, ...kept, nodes: seeded.nodes } };
+}
+
+/**
  * Whether the surface's drift monitoring is enabled, per the canvas
  * `pipe-drift-harness` node (the Drift Harness element's enable flag). `null`
  * when the node is absent, so the caller falls back to the form value. The full

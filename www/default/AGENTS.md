@@ -388,7 +388,9 @@ re-linked to its parent as a canvas delete does. A snapshot that never had the R
 read as a deletion. `buildPipePayload` saves `routing_enabled: false` when the canvas has a
 node list but no Router. A base canvas without a node list (a Surface created through the
 API) takes the Router from the active canvas, and the form value applies only when neither
-has a node list. A Config JSON apply (`mergeImportedPipeConfig`) starts from the live
+has a node list. A Variant switch to a canvas without a node list splices the live Router
+into the spine the reseed builds (`withLiveRouterSeeded`), so switching to such a base and
+saving keeps routing on. A Config JSON apply (`mergeImportedPipeConfig`) starts from the live
 canvas (`getCanvasBlob`), so a Surface with no saved canvas still has a node list; a pasted
 canvas replaces it only when it differs from the one the Config view shows, and a wire-shaped
 paste without one gets only the nodes its own config needs, as load builds them, so a block
