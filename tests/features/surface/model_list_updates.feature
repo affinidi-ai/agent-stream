@@ -32,3 +32,10 @@ Feature: Model list updates
     And the appliance has restarted
     When Affinidi Well publishes model list "1.0.4" adding model "gpt-5-mini"
     Then model list "1.0.4" is installed with model "gpt-5-mini"
+
+  Scenario: A model list installs without a new provider whose address the appliance refuses
+    Given Affinidi Well publishes model lists for the appliance
+    And model list updates are automatic
+    When Affinidi Well publishes model list "1.0.4" adding model "gpt-5-mini" and new provider "intranet-llm" at an internal address
+    Then model list "1.0.4" is installed with model "gpt-5-mini"
+    And the appliance has no built-in provider "intranet-llm"
