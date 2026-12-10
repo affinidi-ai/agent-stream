@@ -2091,6 +2091,26 @@ describe('Config JSON apply saves routing_enabled from the canvas it leaves', ()
       expect(payload.routing_enabled).toBe(true);
     });
 
+    it.each([
+      ['an empty node list', () => []],
+      [
+        'a lone Router a propagation could not splice',
+        () => [
+          {
+            ...routedCanvas(true).nodes.find((n: any) => n.type === 'pipe-router'),
+            parentId: null,
+          },
+        ],
+      ],
+    ])('splices the live Router into the spine of a canvas with %s', (_case, nodes) => {
+      const reseeded = switchTo({ ...base, canvas: { nodes: nodes() } } as Form, routedCanvas(true));
+
+      const routers = reseeded.nodes.filter((n: any) => n.type === 'pipe-router');
+      expect(routers).toHaveLength(1);
+      expect(routers[0].parentId).toBe('pipe-source');
+      expect(reseeded.nodes.some((n: any) => n.parentId === 'pipe-router')).toBe(true);
+    });
+
     it('keeps the projection when the live canvas has no Router', () => {
       const projection = buildPipeForCanvas(base, '', '');
       expect(withLiveRouterSeeded(projection, spine)).toBe(projection);

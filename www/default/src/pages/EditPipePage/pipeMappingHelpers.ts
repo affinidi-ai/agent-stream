@@ -413,24 +413,35 @@ function withRouterOf(canvas: unknown, source: unknown): unknown {
   return withRouterSet(canvas, routerIn(source) ?? null);
 }
 
+const hasSpine = (canvas: unknown): boolean =>
+  hasNodeList(canvas) && canvas.nodes.some(node => node?.type === 'pipe-source');
+
 /**
- * `projection` for a reseed whose canvas has no node list, carrying the Router
- * of `liveCanvas` spliced into the spine the reseed builds. The Router is shared
- * by every canvas, and a canvas without a node list cannot hold it, so a switch
- * to one would otherwise drop it. Unchanged when the projection has a node list
- * or the live canvas has no Router.
+ * `projection` for a reseed whose canvas has no spine (no node list, or one
+ * without an Access Point, such as `[]` or a lone Router a propagation could
+ * not splice), carrying the Router of `liveCanvas` spliced into the spine the
+ * reseed builds. The Router is shared by every canvas, and a canvas without a
+ * spine cannot hold it on its request path, so a switch to one would otherwise
+ * drop or detach it. The canvas's other nodes are kept. Unchanged when the
+ * projection's canvas has a spine or the live canvas has no Router.
  */
 export function withLiveRouterSeeded(
   projection: PipeConfigLike,
   liveCanvas: unknown
 ): PipeConfigLike {
   const target = (projection as { canvas?: unknown }).canvas;
-  if (hasNodeList(target) || !hasNodeList(liveCanvas)) return projection;
+  if (hasSpine(target) || !hasNodeList(liveCanvas)) return projection;
   const router = routerIn(liveCanvas);
   if (!router) return projection;
-  const spine = buildCanvasBlob(nodesFromPipe(projection)) as unknown as NodeListBlob;
-  const seeded = withRouterSet(spine, router);
   const kept = target && typeof target === 'object' ? (target as Record<string, unknown>) : {};
+  const withoutOwnRouter = hasNodeList(target)
+    ? {
+        ...projection,
+        canvas: { ...target, nodes: target.nodes.filter(node => node?.type !== 'pipe-router') },
+      }
+    : projection;
+  const spine = buildCanvasBlob(nodesFromPipe(withoutOwnRouter)) as unknown as NodeListBlob;
+  const seeded = withRouterSet(spine, router);
   return { ...projection, canvas: { ...seeded, ...kept, nodes: seeded.nodes } };
 }
 
