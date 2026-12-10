@@ -473,6 +473,35 @@ impl Serialize for LLMProvider {
     }
 }
 
+/// The `provider_type`s [`LLMProvider`] deserialises itself. Any other type is
+/// resolved against the catalog ([`resolve_custom_catalog_provider`]).
+pub(crate) const BUILT_IN_PROVIDER_TYPES: [&str; 24] = [
+    "openai",
+    "anthropic",
+    "gemini",
+    "bedrock",
+    "azure",
+    "cohere",
+    "mistral",
+    "together_ai",
+    "groq",
+    "xai",
+    "openrouter",
+    "fireworks",
+    "cerebras",
+    "deepseek",
+    "moonshot",
+    "sambanova",
+    "hyperbolic",
+    "nvidia",
+    "nebius",
+    "replicate",
+    "huggingface",
+    "ollama",
+    "custom",
+    "m365_copilot",
+];
+
 // Custom deserializer for LLMProvider
 /// Build the concrete `LLMProvider` variant implied by a catalog `api_schema`
 /// for a provider whose `provider_type` isn't one of the hardcoded built-ins
@@ -881,35 +910,7 @@ impl<'de> Deserialize<'de> for LLMProvider {
                         {
                             return Ok(mapped);
                         }
-                        Err(de::Error::unknown_variant(
-                            &provider_type,
-                            &[
-                                "openai",
-                                "anthropic",
-                                "gemini",
-                                "bedrock",
-                                "azure",
-                                "cohere",
-                                "mistral",
-                                "together_ai",
-                                "groq",
-                                "xai",
-                                "openrouter",
-                                "fireworks",
-                                "cerebras",
-                                "deepseek",
-                                "moonshot",
-                                "sambanova",
-                                "hyperbolic",
-                                "nvidia",
-                                "nebius",
-                                "replicate",
-                                "huggingface",
-                                "ollama",
-                                "custom",
-                                "m365_copilot",
-                            ],
-                        ))
+                        Err(de::Error::unknown_variant(&provider_type, &BUILT_IN_PROVIDER_TYPES))
                     }
                 }
             }

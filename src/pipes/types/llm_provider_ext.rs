@@ -46,6 +46,24 @@ pub trait LLMProviderExt {
     /// Returns false for providers with fixed endpoint structures
     fn supports_path_suffix(&self) -> bool;
 
+    /// The URL a request on the caller's `path_suffix` is sent to: the
+    /// endpoint with [`defaults::upstream_path`] appended where the provider
+    /// appends the caller's path, else the endpoint alone.
+    fn endpoint_for_path(
+        &self,
+        path_suffix: Option<&str>,
+    ) -> String {
+        let endpoint = self.get_endpoint();
+        match path_suffix.filter(|_| self.supports_path_suffix()) {
+            Some(suffix) => format!(
+                "{}{}",
+                endpoint.trim_end_matches('/'),
+                defaults::upstream_path(self.provider_type_str(), suffix)
+            ),
+            None => endpoint,
+        }
+    }
+
     /// Build provider-specific HTTP headers
     fn build_headers(&self) -> Vec<(String, String)>;
 
@@ -619,5 +637,24 @@ mod tests {
         assert_eq!(p.api_schema(), "openai");
         assert!(p.supports_path_suffix());
         assert_eq!(p.get_endpoint(), "https://bedrock-mantle.us-east-1.api.aws");
+    }
+
+    #[test]
+    fn the_callers_path_is_appended_where_the_provider_takes_one() {
+        let p = bedrock("mistral.ministral-3-3b-instruct");
+        for suffix in ["/v1/chat/completions", "v1/chat/completions"] {
+            assert_eq!(
+                p.endpoint_for_path(Some(suffix)),
+                "https://bedrock-mantle.us-east-1.api.aws/v1/chat/completions",
+                "{suffix}"
+            );
+        }
+        assert_eq!(p.endpoint_for_path(None), p.get_endpoint());
+    }
+
+    #[test]
+    fn a_fixed_endpoint_ignores_the_callers_path() {
+        let p = bedrock("us.anthropic.claude-sonnet-4-5-20250929-v1:0");
+        assert_eq!(p.endpoint_for_path(Some("/v1/chat/completions")), p.get_endpoint());
     }
 }

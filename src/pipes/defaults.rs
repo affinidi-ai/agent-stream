@@ -183,7 +183,8 @@ pub fn provider_defaults(provider_type: &str) -> Option<ProviderDefaults> {
 ///
 /// If `endpoint_url` starts with '/', it's treated as a relative path and resolved
 /// against the provider's `default_base_url` + `api_version_prefix` from the provider
-/// defaults (which mirror the pipes.json configuration).
+/// defaults (which mirror the pipes.json configuration), or from the catalog for a
+/// provider that is not a built-in type.
 ///
 /// If `endpoint_url` is already an absolute URL (starts with http:// or https://),
 /// it's returned as-is.
@@ -197,27 +198,15 @@ pub fn resolve_endpoint_url(
     }
 
     match provider_defaults(provider_type) {
-        Some(defaults) => {
-            let base = defaults
-                .base_url
-                .trim_end_matches('/');
-            let prefix = defaults.api_version_prefix;
-            // Avoid doubling the prefix: if the path already starts with the
-            // api_version_prefix, don't add it again.
-            if !prefix.is_empty() && endpoint_url.starts_with(prefix) {
-                format!("{}{}", base, endpoint_url)
-            } else {
-                format!("{}{}{}", base, prefix, endpoint_url)
-            }
-        }
+        Some(defaults) => versioned_url(defaults.base_url, defaults.api_version_prefix, endpoint_url),
         None => {
-            // Not a built-in provider — it may be a user-defined catalog
-            // provider. Resolve the base URL from the catalog's
-            // `default_base_url` so a relative endpoint still yields an absolute
-            // URL (used by save-time SSRF validation). Path exactness is not
-            // required here — the runtime builds the concrete provider variant.
-            if let Some(base) = catalog_base_url(provider_type) {
-                return format!("{}{}", base.trim_end_matches('/'), endpoint_url);
+            // Not a provider with defaults in code: it may be a catalog
+            // provider, whose `default_base_url` and `api_version_prefix` then
+            // apply as a built-in provider's defaults do.
+            let providers = catalog_providers();
+            if let Some(base) = catalog_provider_text(&providers, provider_type, "default_base_url") {
+                let prefix = catalog_version_prefix(&providers, provider_type).unwrap_or_default();
+                return versioned_url(&base, &prefix, endpoint_url);
             }
             tracing::warn!(
                 "Cannot resolve relative endpoint '{}' — unknown provider '{}'; using as-is",
@@ -229,13 +218,70 @@ pub fn resolve_endpoint_url(
     }
 }
 
-/// Look up a custom catalog provider's `default_base_url` by `provider_type`
-/// (case-insensitive on `enum_value`). Returns `None` when no catalog is
-/// registered or the provider is absent — callers then fall back to treating a
-/// relative endpoint as unresolvable.
-fn catalog_base_url(provider_type: &str) -> Option<String> {
-    let catalog = crate::llm_catalog::global_catalog()?;
-    let providers = catalog.cached_providers();
+/// `base`, then `prefix` unless `path` already starts with it, then `path`.
+fn versioned_url(
+    base: &str,
+    prefix: &str,
+    path: &str,
+) -> String {
+    let base = base.trim_end_matches('/');
+    if !prefix.is_empty() && path.starts_with(prefix) {
+        format!("{base}{path}")
+    } else {
+        format!("{base}{prefix}{path}")
+    }
+}
+
+/// The version segment an OpenAI-compatible client starts its path with.
+const CLIENT_VERSION_PREFIX: &str = "/v1";
+
+/// The path sent upstream for the path a caller chose, on a provider that
+/// appends it to its base URL. An OpenAI-compatible client starts its path
+/// with `/v1`. A catalog provider that is not a built-in type and whose API
+/// sits under another `api_version_prefix` gets that prefix in its place, so
+/// `/v1/chat/completions` reaches a provider with the prefix `/v3` as
+/// `/v3/chat/completions`. Every other path, and every path to a built-in
+/// provider type, is sent as the caller wrote it.
+pub fn upstream_path(
+    provider_type: &str,
+    caller_path: &str,
+) -> String {
+    let prefix = catalog_version_prefix(&catalog_providers(), provider_type);
+    path_under_prefix(prefix.as_deref(), caller_path)
+}
+
+/// `caller_path` with a leading `/`, and with `prefix` in place of its leading
+/// [`CLIENT_VERSION_PREFIX`] segment when both are there.
+fn path_under_prefix(
+    prefix: Option<&str>,
+    caller_path: &str,
+) -> String {
+    let path = if caller_path.starts_with('/') {
+        caller_path.to_string()
+    } else {
+        format!("/{caller_path}")
+    };
+    match (prefix, path.strip_prefix(CLIENT_VERSION_PREFIX)) {
+        (Some(prefix), Some(rest)) if rest.is_empty() || rest.starts_with('/') => format!("{prefix}{rest}"),
+        _ => path,
+    }
+}
+
+/// The merged catalog's providers, or none when no catalog is registered.
+fn catalog_providers() -> std::sync::Arc<Vec<serde_json::Value>> {
+    crate::llm_catalog::global_catalog()
+        .map(|catalog| catalog.cached_providers())
+        .unwrap_or_default()
+}
+
+/// A text field of the catalog provider whose `enum_value` is `provider_type`,
+/// ignoring case. `None` when the provider is absent or the field is missing
+/// or empty.
+fn catalog_provider_text(
+    providers: &[serde_json::Value],
+    provider_type: &str,
+    field: &str,
+) -> Option<String> {
     providers
         .iter()
         .find(|p| {
@@ -243,10 +289,25 @@ fn catalog_base_url(provider_type: &str) -> Option<String> {
                 .and_then(|v| v.as_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case(provider_type))
         })
-        .and_then(|p| p.get("default_base_url"))
+        .and_then(|p| p.get(field))
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
         .map(str::to_string)
+}
+
+/// The `api_version_prefix` of a catalog provider that is not a built-in
+/// type, with one leading `/` and no trailing one. `None` for a built-in type,
+/// whose paths are fixed in code, and for a provider that names no prefix.
+fn catalog_version_prefix(
+    providers: &[serde_json::Value],
+    provider_type: &str,
+) -> Option<String> {
+    if crate::pipes::types::llm::BUILT_IN_PROVIDER_TYPES.contains(&provider_type) {
+        return None;
+    }
+    let prefix = catalog_provider_text(providers, provider_type, "api_version_prefix")?;
+    let prefix = prefix.trim_matches('/');
+    (!prefix.is_empty()).then(|| format!("/{prefix}"))
 }
 
 #[cfg(test)]
@@ -293,5 +354,83 @@ mod tests {
     #[test]
     fn resolve_endpoint_url_returns_relative_path_unchanged_for_unknown_provider() {
         assert_eq!(resolve_endpoint_url("not-a-provider", "/messages"), "/messages");
+    }
+
+    fn catalog() -> Vec<serde_json::Value> {
+        vec![
+            serde_json::json!({ "enum_value": "ark", "default_base_url": "https://ark.example/api", "api_version_prefix": "/v3" }),
+            serde_json::json!({ "enum_value": "paas", "api_version_prefix": "api/paas/v4/" }),
+            serde_json::json!({ "enum_value": "plain", "api_version_prefix": "" }),
+            serde_json::json!({ "enum_value": "slash", "api_version_prefix": "/" }),
+            serde_json::json!({ "enum_value": "unset" }),
+            serde_json::json!({ "enum_value": "openai", "api_version_prefix": "/v2" }),
+        ]
+    }
+
+    #[test]
+    fn a_catalog_providers_version_prefix_is_read_with_one_leading_slash() {
+        let providers = catalog();
+        assert_eq!(catalog_version_prefix(&providers, "ark").as_deref(), Some("/v3"));
+        assert_eq!(catalog_version_prefix(&providers, "ARK").as_deref(), Some("/v3"));
+        assert_eq!(catalog_version_prefix(&providers, "paas").as_deref(), Some("/api/paas/v4"));
+    }
+
+    #[test]
+    fn a_provider_without_a_version_prefix_has_none() {
+        let providers = catalog();
+        for provider_type in ["plain", "slash", "unset", "absent"] {
+            assert_eq!(catalog_version_prefix(&providers, provider_type), None, "{provider_type}");
+        }
+        assert_eq!(catalog_version_prefix(&[], "ark"), None);
+    }
+
+    #[test]
+    fn a_built_in_provider_type_never_takes_the_catalog_prefix() {
+        let providers = catalog();
+        assert_eq!(catalog_provider_text(&providers, "openai", "api_version_prefix").as_deref(), Some("/v2"));
+        assert_eq!(catalog_version_prefix(&providers, "openai"), None);
+    }
+
+    #[test]
+    fn the_callers_version_segment_is_replaced_by_the_providers_prefix() {
+        assert_eq!(path_under_prefix(Some("/v3"), "/v1/chat/completions"), "/v3/chat/completions");
+        assert_eq!(path_under_prefix(Some("/api/paas/v4"), "v1/embeddings"), "/api/paas/v4/embeddings");
+        assert_eq!(path_under_prefix(Some("/v3"), "/v1"), "/v3");
+        assert_eq!(path_under_prefix(Some("/v1"), "/v1/chat/completions"), "/v1/chat/completions");
+    }
+
+    #[test]
+    fn a_path_without_the_client_version_segment_is_sent_as_written() {
+        for path in ["/chat/completions", "/v1beta/models", "/v2/chat/completions", "/v3/chat/completions", "/v10/x"] {
+            assert_eq!(path_under_prefix(Some("/v3"), path), path);
+        }
+    }
+
+    #[test]
+    fn a_path_is_sent_as_written_when_the_provider_has_no_prefix() {
+        assert_eq!(path_under_prefix(None, "/v1/chat/completions"), "/v1/chat/completions");
+        assert_eq!(path_under_prefix(None, "v1/chat/completions"), "/v1/chat/completions");
+    }
+
+    #[test]
+    fn upstream_path_leaves_a_built_in_providers_path_alone() {
+        assert_eq!(upstream_path("openai", "/v1/chat/completions"), "/v1/chat/completions");
+        assert_eq!(upstream_path("groq", "v1/chat/completions"), "/v1/chat/completions");
+    }
+
+    #[test]
+    fn a_relative_endpoint_is_joined_under_the_base_and_prefix() {
+        assert_eq!(
+            versioned_url("https://ark.example/api/", "/v3", "/chat/completions"),
+            "https://ark.example/api/v3/chat/completions"
+        );
+        assert_eq!(
+            versioned_url("https://ark.example/api", "/v3", "/v3/chat/completions"),
+            "https://ark.example/api/v3/chat/completions"
+        );
+        assert_eq!(
+            versioned_url("https://plain.example", "", "/chat/completions"),
+            "https://plain.example/chat/completions"
+        );
     }
 }

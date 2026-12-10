@@ -1,0 +1,19 @@
+branch: fix/catalog-provider-version-prefix
+changes:
+  added: []
+  changed: []
+  fixed:
+    - timestamp: '2026-12-10T10:35:00.000Z'
+      title: Send a catalog provider's requests under its API version prefix
+      description: >-
+        A catalog provider that is not a built-in type was always called at its base URL
+        plus the caller's path, so an OpenAI-compatible provider whose API sits under
+        another version (for example /api/v3 or /api/paas/v4) received /v1/chat/completions
+        and answered 404. Its api_version_prefix now replaces the caller's leading /v1, on
+        the chat, embeddings, upload, GET and text-to-speech paths alike, and a relative
+        endpoint_url on a Judge, juror, Decider, merger, failover or load-balancing target
+        of such a provider resolves under the prefix too. A provider whose prefix is /v1,
+        empty or absent, and every built-in provider type, are called as before.
+  removed: []
+  security: []
+  breaking: []
