@@ -83,5 +83,15 @@ changes:
         the model list. Before, the review listed those Surfaces and said their owners would be
         notified, but the installed notice and the lifecycle notices after it left them out.
   removed: []
-  security: []
+  security:
+    - timestamp: '2026-12-10T14:00:00.000Z'
+      title: Upgrade lettre to 0.11.26 and p521 to 0.14.1 to fix advisories
+      description: >-
+        Upgrade lettre from 0.11.24 to 0.11.26 (RUSTSEC-2026-0665, RUSTSEC-2026-0666,
+        RUSTSEC-2026-0667, RUSTSEC-2026-0668, RUSTSEC-2026-0669). Versions before 0.11.26 allow SMTP
+        command and header injection through CR and LF, a quadratic line-ending conversion denial
+        of service, path traversal in FileTransport::read, and predictable MIME boundaries on
+        wasm32. Upgrade p521 from 0.14.0 to 0.14.1 (RUSTSEC-2026-0662), whose digest and prehash
+        signing APIs can leak private keys. ecdsa (0.17.1), elliptic-curve (0.14.3) and
+        email-encoding (0.4.4) move to the versions they require.
   breaking: []
