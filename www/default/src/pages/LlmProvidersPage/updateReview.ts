@@ -37,6 +37,8 @@ export interface RemovedModel extends ModelLifecycleFields {
   provider_name: string;
   value: string;
   name: string;
+  /** The list omits the model, so installing it removes the model from the catalog. */
+  omitted?: boolean;
 }
 
 export interface UpdateReview {

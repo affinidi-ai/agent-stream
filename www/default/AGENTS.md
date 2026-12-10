@@ -500,7 +500,9 @@ answers `available: true`:
     the same chips. A chip's tag is **New**, or **New · Deprecated** / **New · Retired** for a
     model the list adds already in that state (`isModelRetired`).
   - **Being removed** (`llm-update-removed`, rows `llm-update-removed-row-<provider>-<model>`,
-    first `REMOVED_LIMIT` (5) then **Show all N** (`llm-update-removed-toggle`)).
+    first `REMOVED_LIMIT` (5) then **Show all N** (`llm-update-removed-toggle`)). A model the
+    list omits (`omitted: true`) is tagged **Not in list** and says installing the list
+    removes it from the catalog; it counts in the tile and its Surfaces appear below.
   - **Affected Surfaces** (`llm-update-affected`), grouped by provider and model
     (`llm-update-affected-group-<provider>-<model>`, `groupByRemovedModel` with `byProvider`,
     so the same model ID at two providers makes two groups, each naming its provider), each

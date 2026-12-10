@@ -110,7 +110,22 @@ const earliestRemoval = (removed: RemovedModel[]): string | undefined =>
     .filter((date): date is string => Boolean(date))
     .sort()[0];
 
-const RemovedSection: React.FC<{ removed: RemovedModel[] }> = ({ removed }) => {
+const removedBadge = (model: RemovedModel): string => {
+  if (model.omitted) return 'Not in list';
+  return model.status === 'retired' ? 'Retired' : 'Deprecated';
+};
+
+const removedText = (model: RemovedModel, installed: boolean): string => {
+  if (!model.omitted) return `It ${removalPhrase(model)}.`;
+  return installed
+    ? 'The list omits it, so the install removed it from the catalog.'
+    : 'The list omits it, so installing the list removes it from the catalog.';
+};
+
+const RemovedSection: React.FC<{ removed: RemovedModel[]; installed: boolean }> = ({
+  removed,
+  installed,
+}) => {
   const [showAll, setShowAll] = useState(false);
   const earliest = earliestRemoval(removed);
   const shown = showAll ? removed : removed.slice(0, REMOVED_LIMIT);
@@ -135,11 +150,9 @@ const RemovedSection: React.FC<{ removed: RemovedModel[] }> = ({ removed }) => {
                 <code>{model.value}</code>{' '}
                 <small className="text-muted">· {model.provider_name}</small>
               </span>
-              <span className="badge text-bg-warning">
-                {model.status === 'retired' ? 'Retired' : 'Deprecated'}
-              </span>
+              <span className="badge text-bg-warning">{removedBadge(model)}</span>
             </div>
-            <small className="text-muted">It {removalPhrase(model)}.</small>
+            <small className="text-muted">{removedText(model, installed)}</small>
           </li>
         ))}
       </ul>
@@ -406,7 +419,7 @@ const ModelListReviewDrawer: React.FC<Props> = ({
               </section>
             )}
 
-            {removed.length > 0 && <RemovedSection removed={removed} />}
+            {removed.length > 0 && <RemovedSection removed={removed} installed={installed} />}
             {removed.length > 0 && (
               <AffectedSection
                 affected={affected}

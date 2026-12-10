@@ -543,7 +543,10 @@ impl CatalogRefresher {
             return Err(RefreshFailure::held_back(candidate, refusal));
         }
         let changes = InstallChanges {
-            removed: removed_models(&stored, published),
+            removed: removed_models(&stored, published)
+                .into_iter()
+                .filter(|model| !model.omitted)
+                .collect(),
             overwritten: read_published(catalog)
                 .map(|baseline| overwritten_edits(&baseline, &stored, published))
                 .unwrap_or_default(),

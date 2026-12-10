@@ -377,7 +377,9 @@ local providers in `custom_llm.json`, which a refresh never touches.
   `replacement`, and whether the provider is `installed` and `switched_on`),
   `new_model_count` (active new models of switched-on providers only; an
   install adds the others disabled), `removed_models` (installed models it
-  newly marks deprecated or retired) and `affected_pipes` (the Surfaces the
+  newly marks deprecated or retired, and enabled `active` models a provider it
+  lists omits, which the install removes; those carry `omitted: true` and
+  `status: retired` with no dates, and come first) and `affected_pipes` (the Surfaces the
   caller may list that use them). A new provider whose id matches a custom
   provider is left out, as the install skips it. `affected_pipes` is empty
   unless the caller's role holds `pipes.view` and the access token used, if

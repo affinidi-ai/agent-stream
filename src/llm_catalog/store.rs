@@ -984,10 +984,7 @@ fn keep_withdrawn_models(
         .map(Vec::as_slice)
         .unwrap_or_default()
         .iter()
-        .filter(|stored| {
-            !model_is_enabled(stored)
-                || model_lifecycle(stored).is_ok_and(|lifecycle| lifecycle.status != ModelStatus::Active)
-        })
+        .filter(|stored| kept_when_omitted(stored))
         .filter(|stored| {
             let value = stored
                 .get("value")
@@ -1003,6 +1000,13 @@ fn keep_withdrawn_models(
         .cloned()
         .collect();
     models.extend(kept);
+}
+
+/// Whether a refresh keeps a stored model its download omits: one that is
+/// disabled or carries a `deprecated` or `retired` status. Any other omitted
+/// model is removed.
+pub(crate) fn kept_when_omitted(model: &Value) -> bool {
+    !model_is_enabled(model) || model_lifecycle(model).is_ok_and(|lifecycle| lifecycle.status != ModelStatus::Active)
 }
 
 /// Give each downloaded model the `enabled` switch of the stored model with the

@@ -329,6 +329,7 @@ async fn affected_by(
 /// `new_model_count` counts only active models of switched-on providers: an
 /// install adds the models of the others disabled. `removed_models` lists the
 /// installed models the publication newly marks deprecated or retired, and
+/// those it omits that the install removes (`omitted: true`), and
 /// `affected_pipes` the Surfaces the caller may list that use them; it is
 /// empty for a caller without `pipes.view`. Answers `404` while no
 /// publication is pending.

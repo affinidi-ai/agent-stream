@@ -593,6 +593,31 @@ describe('LlmProvidersPage', () => {
       expect(screen.getByTestId('llm-update-removed-row-openai-old6')).toBeInTheDocument();
     });
 
+    it('lists a model the list omits as being removed by the install', async () => {
+      const omitted = {
+        provider: 'openai',
+        provider_name: 'OpenAI',
+        value: 'gone',
+        name: 'Gone',
+        status: 'retired' as const,
+        omitted: true,
+      };
+      serveReview({ ...REVIEW, removed_models: [omitted, ...REVIEW.removed_models] });
+      renderPage();
+      await openDrawer();
+
+      const row = screen.getByTestId('llm-update-removed-row-openai-gone');
+      expect(row).toHaveTextContent('Not in list');
+      expect(row).toHaveTextContent(
+        'The list omits it, so installing the list removes it from the catalog.'
+      );
+      expect(screen.getByTestId('llm-update-removed-count')).toHaveTextContent('2');
+      const listed = screen.getByTestId(
+        `llm-update-removed-row-openai-${REVIEW.removed_models[0].value}`
+      );
+      expect(listed).not.toHaveTextContent('Not in list');
+    });
+
     it('says no Surface is affected when none uses a model being removed', async () => {
       serveReview({ ...REVIEW, affected_pipes: [] });
       renderPage();
