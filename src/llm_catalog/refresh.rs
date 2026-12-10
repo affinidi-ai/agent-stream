@@ -128,7 +128,8 @@ fn installed_sha256(catalog: &LlmProviderCatalog) -> Option<String> {
 /// What an install changed, read before `llm.json` was replaced.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct InstallChanges {
-    /// Installed models the publication newly marks deprecated or retired.
+    /// Installed models the publication newly marks deprecated or retired,
+    /// and those it omits that the install removed (`omitted`).
     pub removed: Vec<RemovedModel>,
     /// Local edits to built-in models the install replaced. Empty when no
     /// earlier install left its published catalog to compare with.
@@ -543,10 +544,7 @@ impl CatalogRefresher {
             return Err(RefreshFailure::held_back(candidate, refusal));
         }
         let changes = InstallChanges {
-            removed: removed_models(&stored, published)
-                .into_iter()
-                .filter(|model| !model.omitted)
-                .collect(),
+            removed: removed_models(&stored, published),
             overwritten: read_published(catalog)
                 .map(|baseline| overwritten_edits(&baseline, &stored, published))
                 .unwrap_or_default(),
@@ -3208,6 +3206,41 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(read_published(&catalog), None);
+    }
+
+    #[tokio::test]
+    async fn an_install_lists_the_models_it_removes_among_its_changes() {
+        let source = Source::start().await;
+        let _allowed = source.allow();
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = store(&directory);
+        let refresher = refresher(&source);
+        source.publish(
+            1,
+            "1.0.3",
+            &json!({ "providers": [{
+                "enum_value": "openai",
+                "name": "OpenAI",
+                "default_base_url": "https://api.openai.com/v1",
+                "models": [{ "name": "gpt-new", "value": "gpt-new" }]
+            }] }),
+            |_| {},
+        );
+
+        let outcome = refresher
+            .refresh(&catalog)
+            .await
+            .unwrap();
+        let RefreshOutcome::Updated { changes, .. } = outcome else {
+            panic!("expected an update, got {outcome:?}");
+        };
+        let removed: Vec<(&str, bool)> = changes
+            .removed
+            .iter()
+            .map(|model| (model.value.as_str(), model.omitted))
+            .collect();
+        assert_eq!(removed, vec![("gpt-4o", true)]);
+        assert_eq!(catalog.model_enabled("openai", "gpt-4o"), None);
     }
 
     #[test]

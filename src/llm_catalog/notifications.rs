@@ -60,12 +60,15 @@ impl UpdateOutcome {
     }
 }
 
-/// A model an install newly deprecates or retires, with the Surfaces using it.
+/// A model an install newly deprecates, retires or removes, with the Surfaces
+/// using it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RetiringModel {
     pub model: String,
     pub retires_at: Option<DateTime<Utc>>,
     pub surfaces: Vec<String>,
+    /// The list omits the model, so the install removed it from the catalog.
+    pub removed: bool,
 }
 
 /// What a model list notice reports.
@@ -75,7 +78,8 @@ pub(crate) struct UpdateNotice {
     pub outcome: UpdateOutcome,
     /// Installed: whether the daily check, not an operator, installed it.
     pub automatic: bool,
-    /// Installed: models newly deprecated or retired. Held back: the models
+    /// Installed: models newly deprecated or retired, and those the list
+    /// omits that the install removed. Held back: the models
     /// that tripped the guard.
     pub models: Vec<String>,
     /// Names of the Surfaces using those models, one per Surface.
@@ -167,8 +171,12 @@ fn date_text(at: DateTime<Utc>) -> String {
         .to_string()
 }
 
-/// "retires on {date}", or "is deprecated" for a model without a date.
+/// "was removed from the model list" for a removed model, else "retires on
+/// {date}", or "is deprecated" for a model without a date.
 fn retirement_text(model: &RetiringModel) -> String {
+    if model.removed {
+        return "was removed from the model list".to_string();
+    }
     model
         .retires_at
         .map_or_else(|| "is deprecated".to_string(), |at| format!("retires on {}", date_text(at)))
@@ -222,7 +230,10 @@ fn affected_surfaces_text(notice: &UpdateNotice) -> String {
             Some(date) => format!(
                 " Action needed by {date}: \"{name}\" uses {model_name}, which retires on that date. Choose another model for it before then. After {date}, requests to the old model fail."
             ),
-            None => format!(" Action needed: \"{name}\" uses {model_name}, which is deprecated. Choose another model for it."),
+            None => format!(
+                " Action needed: \"{name}\" uses {model_name}, which {}. Choose another model for it.",
+                retirement_text(model)
+            ),
         });
         return text;
     }
@@ -732,6 +743,17 @@ pub(crate) mod tests {
                 .iter()
                 .map(|surface| surface.to_string())
                 .collect(),
+            removed: false,
+        }
+    }
+
+    fn removed(
+        model: &str,
+        surfaces: &[&str],
+    ) -> RetiringModel {
+        RetiringModel {
+            removed: true,
+            ..retiring(model, None, surfaces)
         }
     }
 
@@ -969,6 +991,25 @@ pub(crate) mod tests {
             affected(vec![retiring("gpt-4o", None, &["alpha"])]),
             format!(
                 "{STILL_WORKING} Action needed: \"alpha\" uses gpt-4o, which is deprecated. Choose another model for it."
+            )
+        );
+    }
+
+    #[test]
+    fn surfaces_using_a_removed_model_are_told_it_was_removed() {
+        assert_eq!(
+            affected(vec![removed("gpt-gone", &["alpha"])]),
+            format!(
+                "{STILL_WORKING} Action needed: \"alpha\" uses gpt-gone, which was removed from the model list. Choose another model for it."
+            )
+        );
+        assert_eq!(
+            affected(vec![
+                removed("gpt-gone", &["alpha"]),
+                retiring("claude", Some("2027-03-01T00:00:00Z"), &["beta"]),
+            ]),
+            format!(
+                "{STILL_WORKING} Action needed: 2 Surfaces on this appliance use 2 models that are retiring. \"beta\" uses claude, which retires on 2027-03-01. \"alpha\" uses gpt-gone, which was removed from the model list.{ANY_DATE}"
             )
         );
     }

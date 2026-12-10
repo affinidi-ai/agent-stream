@@ -11,7 +11,7 @@ use super::notifications::{
     RetiringModel, UpdateNotice, mark_update_notifications_read, named_models, notify_update, update_notified,
 };
 use super::refresh::RefreshOutcome;
-use super::review::lifecycle_providers;
+use super::review::{RemovedModel, lifecycle_providers};
 use super::store::LlmProviderCatalog;
 use crate::auth::storage::PasskeyStorage;
 use crate::auth::types::UserStatus;
@@ -21,9 +21,13 @@ use crate::pipes::model_lifecycle::{AffectedPipe, affected_pipes};
 use crate::pipes::model_usage::{ModelUsageIndex, scan, scan_after_catalog_publish};
 use crate::rbac::{Feature, RbacConfig};
 
-/// Each model the `affected` Surfaces use, with its earliest retirement date
-/// and the name of every Surface using it, once per Surface.
-fn retiring_models(affected: &[AffectedPipe]) -> Vec<RetiringModel> {
+/// Each model the `affected` Surfaces use, with its earliest retirement date,
+/// the name of every Surface using it, once per Surface, and whether the
+/// install removed it, as an `omitted` model of `removed`.
+fn retiring_models(
+    affected: &[AffectedPipe],
+    removed: &[RemovedModel],
+) -> Vec<RetiringModel> {
     let mut models: BTreeMap<&str, RetiringModel> = BTreeMap::new();
     for pipe in affected {
         let mut named: BTreeSet<&str> = BTreeSet::new();
@@ -34,6 +38,9 @@ fn retiring_models(affected: &[AffectedPipe]) -> Vec<RetiringModel> {
                     model: reference.model.clone(),
                     retires_at: None,
                     surfaces: Vec::new(),
+                    removed: removed
+                        .iter()
+                        .any(|model| model.omitted && model.value == reference.model),
                 });
             model.retires_at = match (model.retires_at, reference.lifecycle.retires_at) {
                 (Some(a), Some(b)) => Some(a.min(b)),
@@ -137,7 +144,7 @@ impl PostInstall {
             .catalog
             .cached_providers();
         let affected = affected_pipes(&usage, &lifecycle_providers(&changes.removed, &[catalog.as_slice()])).pipes;
-        let retiring = retiring_models(&affected);
+        let retiring = retiring_models(&affected, &changes.removed);
         let covered = surface_models(&affected);
         let surfaces: Vec<String> = affected
             .into_iter()
@@ -334,6 +341,45 @@ mod tests {
             surface_models(&[pipe("p1", &["gpt-old", "gpt-old"]), pipe("p2", &["gpt-new"])]),
             BTreeSet::from([("p1".to_string(), "gpt-old".to_string()), ("p2".to_string(), "gpt-new".to_string()),])
         );
+    }
+
+    #[test]
+    fn test_retiring_models_mark_the_models_the_install_removed() {
+        use crate::pipes::model_lifecycle::LifecycleReference;
+        let reference = |model: &str| LifecycleReference {
+            model: model.to_string(),
+            reference: crate::pipes::model_usage::ModelReference {
+                kind: crate::pipes::model_usage::ModelReferenceKind::Provider,
+                path: "/pipe_type/provider/model".to_string(),
+                variant: None,
+                provider_type: Some("openai".to_string()),
+                member_model_id: None,
+            },
+            lifecycle: Default::default(),
+            config_url: String::new(),
+        };
+        let removed = |value: &str, omitted: bool| RemovedModel {
+            provider: "openai".to_string(),
+            provider_name: "OpenAI".to_string(),
+            value: value.to_string(),
+            name: value.to_string(),
+            lifecycle: Default::default(),
+            omitted,
+        };
+        let affected = [AffectedPipe {
+            tenant_id: None,
+            pipe_id: "p1".to_string(),
+            pipe_name: "alpha".to_string(),
+            references: vec![reference("gpt-gone"), reference("gpt-old")],
+        }];
+
+        let marks: Vec<(String, bool)> =
+            retiring_models(&affected, &[removed("gpt-gone", true), removed("gpt-old", false)])
+                .into_iter()
+                .map(|model| (model.model, model.removed))
+                .collect();
+
+        assert_eq!(marks, vec![("gpt-gone".to_string(), true), ("gpt-old".to_string(), false)]);
     }
 
     #[tokio::test]

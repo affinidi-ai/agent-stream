@@ -75,6 +75,13 @@ changes:
         Update available and the review offer it at once. The open review reloads after a failed
         install, so other content republished under the same version_id is reviewed too. Before,
         they kept offering the old list and every install answered 409 until the next daily check.
+    - timestamp: '2026-12-10T12:00:00.000Z'
+      title: Notify owners of Surfaces whose model an installed list removes
+      description: >-
+        The installed notice now names the Surfaces that use an enabled active model the list
+        omits, which the install removes from the catalog, and says the model was removed from
+        the model list. Before, the review listed those Surfaces and said their owners would be
+        notified, but the installed notice and the lifecycle notices after it left them out.
   removed: []
   security: []
   breaking: []
