@@ -6,6 +6,7 @@ export type RefreshResponse =
       providers: number;
       added: number;
       skipped: string[];
+      refused: string[];
       backup: boolean;
     }
   | {
@@ -36,7 +37,13 @@ export const refreshMessage = (response: RefreshResponse): string => {
     return `Built-in models are already up to date (catalog ${response.version}).`;
   }
   const refreshed = `Built-in models refreshed to catalog ${response.version} — ${response.providers} providers, ${response.added} added disabled.`;
-  return response.skipped.length > 0
-    ? `${refreshed} Skipped because a custom provider uses the same id: ${response.skipped.join(', ')}.`
-    : refreshed;
+  const notes = [
+    response.skipped.length > 0
+      ? `Skipped because a custom provider uses the same id: ${response.skipped.join(', ')}.`
+      : '',
+    response.refused.length > 0
+      ? `Left out because the base URL did not pass the public-address check: ${response.refused.join(', ')}.`
+      : '',
+  ];
+  return [refreshed, ...notes].filter(Boolean).join(' ');
 };

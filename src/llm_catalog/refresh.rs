@@ -1307,6 +1307,7 @@ mod tests {
                 providers: 1,
                 added: 0,
                 skipped: vec![],
+                refused: vec![],
                 sha256: installed_sha256(&catalog).unwrap()
             }
         );
@@ -2338,6 +2339,7 @@ mod tests {
                 providers: 1,
                 added: 0,
                 skipped: vec!["Acme".to_string()],
+                refused: vec![],
                 sha256: installed_sha256(&catalog).unwrap()
             }
         );

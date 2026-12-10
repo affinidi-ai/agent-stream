@@ -573,6 +573,7 @@ pub async fn refresh_builtin(
                 "providers": refresh.providers,
                 "added": refresh.added,
                 "skipped": refresh.skipped,
+                "refused": refresh.refused,
                 "version": manifest.version,
                 "publication_sequence": manifest.publication_sequence,
                 "backup": true,
@@ -1118,6 +1119,47 @@ mod tests {
         let status = status_of(&state).await;
         assert_eq!(status["installed_version"], "1.0.2");
         assert_eq!(status["pending"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn test_an_install_names_the_new_provider_it_leaves_out_and_installs_the_rest() {
+        use crate::llm_catalog::review::tests::provider;
+        use crate::llm_catalog::update_check::tests::Well;
+        let well = Well::start().await;
+        let _allowed = well.allow();
+        well.publish_document(
+            2,
+            &json!({ "providers": [
+                provider("openai", &["gpt-4o", "gpt-5"], json!({})),
+                provider("acme", &["a1"], json!({ "default_base_url": "http://10.0.0.5:8000" })),
+            ] }),
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(&directory, Some(&well.manifest_url())).await;
+
+        let response = refresh_builtin(State(state.clone()), axum::body::Bytes::new())
+            .await
+            .into_response();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let answer = body(response).await;
+        assert_eq!(answer["outcome"], "updated", "{answer}");
+        assert_eq!(answer["refused"], json!(["acme"]));
+        assert_eq!(answer["skipped"], json!([]));
+        assert_eq!((&answer["providers"], &answer["added"]), (&json!(1), &json!(0)));
+        let stored = state
+            .catalog
+            .list_providers()
+            .unwrap();
+        assert_eq!(stored.len(), 1);
+        let models: Vec<&str> = stored[0]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|model| model["value"].as_str())
+            .collect();
+        assert_eq!(models, vec!["gpt-4o", "gpt-5"]);
+        assert_eq!(status_of(&state).await["installed_version"], "1.0.2");
     }
 
     #[tokio::test]

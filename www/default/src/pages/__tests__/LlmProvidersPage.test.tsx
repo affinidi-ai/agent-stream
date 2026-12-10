@@ -731,6 +731,7 @@ describe('LlmProvidersPage', () => {
             providers: 12,
             added: 1,
             skipped: [],
+            refused: [],
             backup: true,
           },
         });

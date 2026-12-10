@@ -507,7 +507,10 @@ impl LlmProviderCatalog {
     /// a provider's key is sent or how it is sent. A provider only in the
     /// download is added disabled, after its `default_base_url` passes the
     /// public-address check, with the provider and each of its models
-    /// disabled. A provider only in the download whose id matches a custom
+    /// disabled; one whose `default_base_url` fails that check is left out
+    /// and the rest of the download is installed, so a host this appliance
+    /// cannot resolve never holds back the other providers' models and
+    /// prices. A provider only in the download whose id matches a custom
     /// provider is skipped, so the download never takes over that id. A
     /// provider only in storage is kept.
     ///
@@ -542,6 +545,7 @@ impl LlmProviderCatalog {
         };
         let mut added = 0;
         let mut skipped = Vec::new();
+        let mut refused = Vec::new();
         for downloaded in downloads {
             let id = provider_enum_value(&downloaded).map(str::to_ascii_lowercase);
             match providers
@@ -560,18 +564,21 @@ impl LlmProviderCatalog {
                     );
                     skipped.push(skipped_id.to_string());
                 }
-                None => {
-                    let provider = id
-                        .and_then(|id| checked.get(&id))
-                        .cloned()
-                        .ok_or_else(|| {
-                            CatalogError::Conflict(
-                                "the built-in LLM catalog changed during the refresh; try again".to_string(),
-                            )
-                        })?;
-                    providers.push(provider);
-                    added += 1;
-                }
+                None => match id
+                    .as_ref()
+                    .map(|id| (checked.accepted.get(id), checked.refused.get(id)))
+                {
+                    Some((Some(provider), _)) => {
+                        providers.push(provider.clone());
+                        added += 1;
+                    }
+                    Some((None, Some(enum_value))) => refused.push(enum_value.clone()),
+                    _ => {
+                        return Err(CatalogError::Conflict(
+                            "the built-in LLM catalog changed during the refresh; try again".to_string(),
+                        ));
+                    }
+                },
             }
         }
         let merged = serde_json::json!({ "providers": &providers });
@@ -595,6 +602,7 @@ impl LlmProviderCatalog {
                 providers: providers.len(),
                 added,
                 skipped,
+                refused,
                 sha256: sha256_hex(&serialized),
             });
         }
@@ -618,6 +626,7 @@ impl LlmProviderCatalog {
             providers: providers.len(),
             added,
             skipped,
+            refused,
             sha256: sha256_hex(&serialized),
         })
     }
@@ -629,7 +638,7 @@ impl LlmProviderCatalog {
     pub(crate) async fn check_refresh(
         &self,
         doc: &Value,
-    ) -> Result<HashMap<String, Value>, CatalogError> {
+    ) -> Result<AddedProviders, CatalogError> {
         validate_catalog_document(doc)?;
         validate_models_present(doc)?;
         validate_endpoint_paths(doc)?;
@@ -638,44 +647,60 @@ impl LlmProviderCatalog {
     }
 
     /// Check every provider the download adds (not stored, not matching any
-    /// entry of `custom_llm.json`): its `default_base_url` must pass the
-    /// public-address check and its `models` must not be empty, since a
-    /// provider without listed models takes any model name. Each is disabled.
-    /// Returns the checked providers keyed by lowercased `enum_value`.
+    /// entry of `custom_llm.json`). Its `models` must not be empty, since a
+    /// provider without listed models takes any model name: the download is
+    /// refused. Its `default_base_url` must pass the public-address check: one
+    /// that fails is left out, since what a host resolves to depends on this
+    /// appliance's network, not on the download. Each provider that passes is
+    /// disabled.
     async fn check_added_providers(
         &self,
         doc: &Value,
-    ) -> Result<HashMap<String, Value>, CatalogError> {
+    ) -> Result<AddedProviders, CatalogError> {
         let stored = self.read_doc()?;
         let downloads = extract_providers(doc);
+        let mut added = AddedProviders::default();
         if !adds_providers(&stored, &downloads) {
-            return Ok(HashMap::new());
+            return Ok(added);
         }
         let builtin_enums = lowered_enum_values(&stored);
         let custom_enums = self.custom_enum_values()?;
-        let mut checked = HashMap::new();
         for mut provider in downloads {
-            let Some(id) = provider_enum_value(&provider).map(str::to_ascii_lowercase) else {
+            let Some(enum_value) = provider_enum_value(&provider).map(str::to_string) else {
                 continue;
             };
+            let id = enum_value.to_ascii_lowercase();
             if builtin_enums.contains(&id) || custom_enums.contains(&id) {
                 continue;
             }
-            check_base_url(&mut provider, None).await?;
             if provider
                 .get("models")
                 .and_then(Value::as_array)
                 .is_some_and(Vec::is_empty)
             {
                 return Err(CatalogError::Validation(format!(
-                    "provider '{}' new in the refreshed catalog lists no models",
-                    provider_enum_value(&provider).unwrap_or_default()
+                    "provider '{enum_value}' new in the refreshed catalog lists no models"
                 )));
             }
+            if check_base_url(&mut provider, None)
+                .await
+                .is_err()
+            {
+                warn!(
+                    provider = enum_value.as_str(),
+                    "Left out a provider new in the refreshed LLM catalog whose default_base_url failed the public-address check"
+                );
+                added
+                    .refused
+                    .insert(id, enum_value);
+                continue;
+            }
             disable_added_provider(&mut provider);
-            checked.insert(id, provider);
+            added
+                .accepted
+                .insert(id, provider);
         }
-        Ok(checked)
+        Ok(added)
     }
 
     /// Restore the previous built-in catalog from `llm.json.bak` by renaming
@@ -909,9 +934,36 @@ pub struct BuiltinRefresh {
     /// Ids of providers new in the download that were skipped because a
     /// custom provider uses the same id.
     pub skipped: Vec<String>,
+    /// Ids of providers new in the download that were left out because their
+    /// `default_base_url` failed the public-address check.
+    pub refused: Vec<String>,
     /// SHA-256 of the `llm.json` this refresh wrote, taken while the catalog
     /// was locked, so a later edit is never recorded as the refresh's catalog.
     pub sha256: String,
+}
+
+/// The providers a download adds, as [`LlmProviderCatalog::check_refresh`]
+/// found them. Both maps are keyed by lowercased `enum_value`.
+#[derive(Debug, Default)]
+pub(crate) struct AddedProviders {
+    /// Providers to add, each disabled.
+    accepted: HashMap<String, Value>,
+    /// The `enum_value` of each provider left out because its
+    /// `default_base_url` failed the public-address check.
+    refused: HashMap<String, String>,
+}
+
+impl AddedProviders {
+    /// Whether an install leaves `provider` out for its `default_base_url`.
+    pub(crate) fn leaves_out(
+        &self,
+        provider: &Value,
+    ) -> bool {
+        provider_enum_value(provider).is_some_and(|enum_value| {
+            self.refused
+                .contains_key(&enum_value.to_ascii_lowercase())
+        })
+    }
 }
 
 /// Lowercase hex SHA-256 of `bytes`.
@@ -2311,6 +2363,7 @@ mod tests {
                 providers: 3,
                 added: 2,
                 skipped: vec![],
+                refused: vec![],
                 sha256: installed(&store)
             }
         );
@@ -2450,6 +2503,7 @@ mod tests {
                 providers: 2,
                 added: 0,
                 skipped: vec![],
+                refused: vec![],
                 sha256: installed(&store)
             }
         );
@@ -2551,6 +2605,7 @@ mod tests {
                 providers: 2,
                 added: 1,
                 skipped: vec![],
+                refused: vec![],
                 sha256: installed(&store)
             }
         );
@@ -2921,6 +2976,7 @@ mod tests {
                 providers: 1,
                 added: 0,
                 skipped: vec!["ACME".to_string()],
+                refused: vec![],
                 sha256: installed(&store)
             }
         );
@@ -2985,6 +3041,7 @@ mod tests {
                 providers: 1,
                 added: 0,
                 skipped: vec!["Acme".to_string()],
+                refused: vec![],
                 sha256: installed(&store)
             }
         );
@@ -3017,6 +3074,7 @@ mod tests {
                 providers: 1,
                 added: 0,
                 skipped: vec![],
+                refused: vec![],
                 sha256: installed(&store)
             }
         );
@@ -3071,21 +3129,137 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refresh_refuses_a_new_provider_with_an_internal_base_url() {
-        let (store, _custom) = store_with_builtin("refresh_new_internal");
+    async fn refresh_leaves_out_a_new_provider_with_an_internal_base_url() {
+        for (index, url) in INTERNAL_BASE_URLS
+            .iter()
+            .enumerate()
+        {
+            let (store, _custom) = store_with_builtin(&format!("refresh_new_internal_{index}"));
+            let mut openai = provider("openai");
+            openai["description"] = json!("Refreshed");
+
+            let refresh = store
+                .refresh_builtin(json!({ "providers": [openai, with_base_url(listed("acme"), url)] }))
+                .await
+                .unwrap_or_else(|e| panic!("{url} must not refuse the download: {e:?}"));
+
+            assert_eq!(
+                refresh,
+                BuiltinRefresh {
+                    providers: 1,
+                    added: 0,
+                    skipped: vec![],
+                    refused: vec!["acme".to_string()],
+                    sha256: installed(&store)
+                },
+                "{url}"
+            );
+            let stored = store
+                .list_providers()
+                .unwrap();
+            assert_eq!(stored.len(), 1, "{url} must not be stored");
+            assert_eq!(stored[0]["enum_value"], "openai");
+            assert_eq!(stored[0]["description"], "Refreshed", "{url} must not hold back the other providers");
+        }
+    }
+
+    #[tokio::test]
+    async fn refresh_leaves_out_only_the_new_provider_whose_host_resolves_to_an_internal_address() {
+        let _sinkhole = crate::url_validation::test_dns::answer("llm.sinkhole.test", &[[10, 0, 0, 7].into()]);
+        let _public = crate::url_validation::test_dns::answer("llm.public.test", &[[93, 184, 216, 34].into()]);
+        let (store, _custom) = store_with_builtin("refresh_new_sinkhole");
+
+        let refresh = store
+            .refresh_builtin(json!({ "providers": [
+                with_base_url(listed("Sinkholed"), "https://llm.sinkhole.test/v1"),
+                provider("openai"),
+                with_base_url(listed("reachable"), "https://llm.public.test/v1"),
+            ] }))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            refresh,
+            BuiltinRefresh {
+                providers: 2,
+                added: 1,
+                skipped: vec![],
+                refused: vec!["Sinkholed".to_string()],
+                sha256: installed(&store)
+            }
+        );
+        let stored: Vec<Value> = store
+            .list_providers()
+            .unwrap()
+            .iter()
+            .map(|provider| provider["enum_value"].clone())
+            .collect();
+        assert_eq!(stored, vec![json!("openai"), json!("reachable")]);
+        let added = stored_provider(&store, "reachable");
+        assert_eq!(added["enabled"], false);
+        assert_eq!(added[AWAITING_APPROVAL_MARKER], true);
+        assert_eq!(added[PUBLIC_BASE_URL_MARKER], true);
+    }
+
+    #[tokio::test]
+    async fn a_later_refresh_adds_a_provider_left_out_once_its_host_resolves_publicly() {
+        let (store, _custom) = store_with_builtin("refresh_new_recovers");
+        let download =
+            json!({ "providers": [provider("openai"), with_base_url(listed("acme"), "https://llm.recovers.test/v1")] });
+
+        let left_out = {
+            let _sinkhole = crate::url_validation::test_dns::answer("llm.recovers.test", &[[192, 168, 1, 10].into()]);
+            store
+                .refresh_builtin(download.clone())
+                .await
+                .unwrap()
+        };
+        assert_eq!((left_out.added, left_out.refused), (0, vec!["acme".to_string()]));
+
+        let _public = crate::url_validation::test_dns::answer("llm.recovers.test", &[[93, 184, 216, 34].into()]);
+        let added = store
+            .refresh_builtin(download)
+            .await
+            .unwrap();
+        assert_eq!((added.added, added.refused), (1, vec![]));
+        assert_eq!(stored_provider(&store, "acme")["enabled"], false);
+    }
+
+    #[tokio::test]
+    async fn refresh_refuses_a_new_provider_without_models_whatever_its_base_url() {
+        let (store, _custom) = store_with_builtin("refresh_new_internal_no_models");
         let before = std::fs::read_to_string(&store.path).unwrap();
 
-        for url in INTERNAL_BASE_URLS {
-            let refused = store
-                .refresh_builtin(json!({ "providers": [provider("openai"), with_base_url(provider("acme"), url)] }))
-                .await;
-            assert!(
-                matches!(&refused, Err(CatalogError::Validation(message)) if message.contains("public address")),
-                "{url} must be refused, got {refused:?}"
-            );
-        }
+        let refused = store
+            .refresh_builtin(
+                json!({ "providers": [provider("openai"), with_base_url(provider("acme"), "http://10.0.0.5:8000")] }),
+            )
+            .await;
+
+        assert!(
+            matches!(&refused, Err(CatalogError::Validation(message)) if message.contains("lists no models")),
+            "{refused:?}"
+        );
         assert_eq!(std::fs::read_to_string(&store.path).unwrap(), before);
         assert!(!store.backup_path().exists());
+    }
+
+    #[tokio::test]
+    async fn the_refresh_checks_name_the_providers_an_install_leaves_out() {
+        let (store, _custom) = store_with_builtin("refresh_check_leaves_out");
+        let internal = with_base_url(listed("Acme"), "http://10.0.0.5:8000");
+        let public = with_base_url(listed("globex"), "https://93.184.216.34/v1");
+
+        let added = store
+            .check_refresh(&json!({ "providers": [provider("openai"), internal.clone(), public.clone()] }))
+            .await
+            .unwrap();
+
+        assert!(added.leaves_out(&internal));
+        assert!(added.leaves_out(&listed("ACME")));
+        assert!(!added.leaves_out(&public));
+        assert!(!added.leaves_out(&provider("openai")));
+        assert!(!added.leaves_out(&json!({ "name": "No id" })));
     }
 
     #[tokio::test]
@@ -3103,6 +3277,7 @@ mod tests {
                 providers: 1,
                 added: 0,
                 skipped: vec![],
+                refused: vec![],
                 sha256: installed(&store)
             }
         );

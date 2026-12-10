@@ -244,22 +244,26 @@ pub(crate) fn counted_new_models(providers: &[ProviderNewModels]) -> usize {
 }
 
 /// Download the catalog `manifest` names, run the checks an install applies
-/// against `catalog`, and return its providers. Never changes `llm.json`.
+/// against `catalog`, and return the providers an install would take: a new
+/// provider whose `default_base_url` fails the public-address check is left
+/// out, as the install leaves it out. Never changes `llm.json`.
 pub(crate) async fn fetch_published(
     catalog: &LlmProviderCatalog,
     manifest: &CatalogManifest,
     allow_insecure_source: bool,
 ) -> Result<Vec<Value>, RefreshFailure> {
     let mut document = download_catalog(manifest, allow_insecure_source).await?;
-    catalog
+    let added = catalog
         .check_refresh(&document)
         .await
         .map_err(catalog_failure)?;
-    document
+    let mut providers = document
         .get_mut("providers")
         .and_then(Value::as_array_mut)
         .map(std::mem::take)
-        .ok_or_else(|| RefreshFailure::new(RefreshFailureKind::Validation, "the catalog has no providers array"))
+        .ok_or_else(|| RefreshFailure::new(RefreshFailureKind::Validation, "the catalog has no providers array"))?;
+    providers.retain(|provider| !added.leaves_out(provider));
+    Ok(providers)
 }
 
 /// An installed model the publication newly marks deprecated or retired, or
@@ -870,6 +874,23 @@ pub(crate) mod tests {
             .await
             .unwrap_err();
         assert_eq!(refused.kind, RefreshFailureKind::Validation);
+    }
+
+    #[tokio::test]
+    async fn a_new_provider_an_install_leaves_out_is_left_out_of_the_published_providers() {
+        let well = crate::llm_catalog::update_check::tests::Well::start().await;
+        let _allowed = well.allow();
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = catalog(&directory);
+        let openai = provider("openai", &["gpt-4o", "gpt-5"], json!({}));
+        let internal = provider("acme", &["a1"], json!({ "default_base_url": "http://10.0.0.5:8000" }));
+        let manifest = well.publish_document(2, &json!({ "providers": [openai.clone(), internal] }));
+
+        let providers = fetch_published(&catalog, &manifest, true)
+            .await
+            .unwrap();
+
+        assert_eq!(providers, vec![openai]);
     }
 
     #[tokio::test]
