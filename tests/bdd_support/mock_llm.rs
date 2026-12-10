@@ -96,6 +96,7 @@ impl MockLlmProvider {
         });
         let app = Router::new()
             .route("/v1/chat/completions", post(chat_completion))
+            .route("/v3/chat/completions", post(versioned_chat_completion))
             .route("/v1/messages", post(anthropic_message))
             .route("/v1/messages/count_tokens", post(anthropic_count_tokens))
             .route("/v1/embeddings", post(embedding))
@@ -499,6 +500,27 @@ async fn anthropic_count_tokens(
             received_at: Instant::now(),
         });
     Json(serde_json::json!({ "input_tokens": 11 }))
+}
+
+/// Chat completions under another API version: answered as
+/// [`chat_completion`] answers, and recorded by method and path as well, so a
+/// scenario can tell which version path the appliance called.
+async fn versioned_chat_completion(
+    state: axum::extract::State<Arc<State>>,
+    method: Method,
+    uri: Uri,
+    headers: axum::http::HeaderMap,
+    body: Json<Value>,
+) -> axum::response::Response {
+    state
+        .api_requests
+        .lock()
+        .await
+        .push(ReceivedApiRequest {
+            method: method.to_string(),
+            path: uri.path().to_string(),
+        });
+    chat_completion(state, headers, body).await
 }
 
 async fn chat_completion(

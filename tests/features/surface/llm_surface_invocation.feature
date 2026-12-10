@@ -9,6 +9,14 @@ Feature: LLM Surface invocation
     Then the caller receives a successful chat completion from provider "bravo"
     And provider "bravo" received the chat completion request
 
+  Scenario: A catalog provider whose API sits under another version is called at that version
+    Given the operator can use the Admin API
+    And provider "bravo" can return chat completions
+    And the operator has published LLM Surface "regional-chat" for route "/chat" targeting provider "bravo" as catalog provider "regional_llm" with API version prefix "/v3"
+    When the caller sends a chat completion request to LLM Surface "regional-chat"
+    Then the caller receives a successful chat completion from provider "bravo"
+    And provider "bravo" received the chat completion request at path "/v3/chat/completions"
+
   Scenario: Caller cannot reach a provider through an unpublished LLM Surface route
     Given the operator can use the Admin API
     And provider "bravo" can return chat completions
