@@ -1,0 +1,11 @@
+branch: chore/update-rust-deps
+changes:
+  added: []
+  changed: []
+  fixed: []
+  removed: []
+  security:
+    - timestamp: '2026-12-09T00:00:00.000Z'
+      title: Upgrade aws-smithy-json to 0.62.7 to fix a JSON parsing DoS
+      description: Upgrade aws-smithy-json from 0.62.6 to 0.62.7 (RUSTSEC-2026-0661). Versions before 0.62.7 recurse without a limit when skipping unknown JSON keys, so a crafted response could crash the process. aws-smithy-runtime-api (1.12.3) and aws-smithy-types (1.4.9) move to the minimum versions it requires.
+  breaking: []
