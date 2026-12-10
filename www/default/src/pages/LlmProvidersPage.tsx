@@ -103,6 +103,8 @@ const LlmProvidersPage: React.FC = () => {
 
   /** The pending publication the page last saw; a review for any other one is dropped. */
   const pendingRef = useRef<string | null>(null);
+  /** The installed version the page last saw; another one means a list was installed elsewhere. */
+  const installedRef = useRef<string | null>(null);
 
   const loadReview = useCallback(
     async (versionId: string) => {
@@ -140,6 +142,19 @@ const LlmProvidersPage: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [canUpdate, autoInstall, loadRefreshStatus]);
 
+  // A list installed outside this page (the daily check, another editor): reload the
+  // providers and drop the review of this page's last install, which no longer applies.
+  const installedVersion = status?.installed_version ?? null;
+  useEffect(() => {
+    if (installedVersion === null) return;
+    const seen = installedRef.current;
+    installedRef.current = installedVersion;
+    if (seen === null || seen === installedVersion) return;
+    setInstalledReview(null);
+    setPreviousVersion(null);
+    loadProviders();
+  }, [installedVersion, loadProviders]);
+
   const pendingVersionId = status?.pending?.version_id ?? null;
   useEffect(() => {
     pendingRef.current = pendingVersionId;
@@ -159,6 +174,8 @@ const LlmProvidersPage: React.FC = () => {
       let next: RefreshStatus | null = null;
       try {
         next = (await apiClient.get<RefreshStatus>('/llm-providers/refresh')).data;
+        // This follow-up reloads the providers itself once it ends.
+        installedRef.current = next.installed_version ?? installedRef.current;
         setStatus(next);
       } catch {
         // A failed poll is retried until the last one.
@@ -242,6 +259,7 @@ const LlmProvidersPage: React.FC = () => {
           : { version_id: pendingVersionId }
       );
       setRefreshMsg(refreshMessage(res.data));
+      installedRef.current = res.data.version;
       setPreviousVersion(status?.installed_version ?? null);
       setInstalledReview(review?.version === res.data.version ? review : null);
       setStatus(prev => prev && { ...prev, pending: null, installed_version: res.data.version });

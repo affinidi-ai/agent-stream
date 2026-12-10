@@ -465,7 +465,9 @@ answers `available: true`:
 - in its header, the installed model list and when it was last checked, as a relative time
   (`llm-catalog-version`). The page reloads the status every `STATUS_POLL_MS` (60 s) while it
   is open, except while it follows an automatic install, so a list found pending later shows
-  **Update available** without a reload;
+  **Update available** without a reload, and a list installed elsewhere (the daily check in
+  automatic mode, another editor) reloads the providers and drops the page's last-install
+  review;
 - above the table, the **Automatically apply model list** strip (`UpdateModeStrip.tsx`,
   `llm-update-mode`): one description for both modes (`llm-update-mode-description`,
   `UPDATE_MODE_DESCRIPTION`) and inline **Manual** / **Automatic** radios (`form-check-inline`, as on

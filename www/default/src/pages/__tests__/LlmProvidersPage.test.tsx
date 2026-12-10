@@ -372,6 +372,31 @@ describe('LlmProvidersPage', () => {
         );
       });
 
+      it('reloads the providers once a status check finds a list installed elsewhere', async () => {
+        let installedVersion = '1.0.3';
+        mockGet.mockImplementation((url: string) =>
+          serveResponse(url, { installedVersion, pending: null })
+        );
+        renderPage();
+        await screen.findByTestId(MODE_STRIP);
+        const providerCalls = () =>
+          mockGet.mock.calls.filter(([url]) => url === '/llm-providers').length;
+        const before = providerCalls();
+
+        await act(async () => {
+          jest.advanceTimersByTime(STATUS_POLL_MS);
+        });
+        expect(providerCalls()).toBe(before);
+
+        installedVersion = '1.0.4';
+        await act(async () => {
+          jest.advanceTimersByTime(STATUS_POLL_MS);
+        });
+
+        await waitFor(() => expect(providerCalls()).toBe(before + 1));
+        expect(screen.getByTestId('llm-catalog-version')).toHaveTextContent('Model list 1.0.4');
+      });
+
       it('does not poll the status for a user without llm_catalog.edit', async () => {
         mockPermissions = {};
         serve();
