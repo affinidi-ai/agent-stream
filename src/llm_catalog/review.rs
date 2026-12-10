@@ -22,8 +22,8 @@ use serde_json::{Value, json};
 
 use super::refresh::{CatalogManifest, RefreshFailure, RefreshFailureKind, catalog_failure, download_catalog};
 use super::store::{
-    CatalogError, LlmProviderCatalog, ModelLifecycle, ModelStatus, awaits_approval, kept_when_omitted,
-    model_lifecycle, write_file_atomically,
+    CatalogError, LlmProviderCatalog, ModelLifecycle, ModelStatus, awaits_approval, kept_when_omitted, model_lifecycle,
+    write_file_atomically,
 };
 
 const RECORD_FILE: &str = "llm_catalog_review.json";
@@ -993,11 +993,21 @@ pub(crate) mod tests {
             vec![("openai", "gone", ModelStatus::Retired, true), ("openai", "o3", ModelStatus::Retired, false)]
         );
         assert_eq!(removed[0].name, "gone name");
-        assert_eq!(removed[0].lifecycle.retires_at, None);
+        assert_eq!(
+            removed[0]
+                .lifecycle
+                .retires_at,
+            None
+        );
         let body = serde_json::to_value(&removed[0]).unwrap();
         assert_eq!(body["omitted"], true);
         assert_eq!(body["status"], "retired");
-        assert!(serde_json::to_value(&removed[1]).unwrap().get("omitted").is_none());
+        assert!(
+            serde_json::to_value(&removed[1])
+                .unwrap()
+                .get("omitted")
+                .is_none()
+        );
     }
 
     #[test]
@@ -1009,7 +1019,11 @@ pub(crate) mod tests {
 
         let gone: Vec<&Value> = providers
             .iter()
-            .flat_map(|provider| provider["models"].as_array().unwrap())
+            .flat_map(|provider| {
+                provider["models"]
+                    .as_array()
+                    .unwrap()
+            })
             .filter(|model| model["value"] == "gone")
             .collect();
         assert_eq!(gone.len(), 1);

@@ -2103,7 +2103,10 @@ describe('Config JSON apply saves routing_enabled from the canvas it leaves', ()
         ],
       ],
     ])('splices the live Router into the spine of a canvas with %s', (_case, nodes) => {
-      const reseeded = switchTo({ ...base, canvas: { nodes: nodes() } } as Form, routedCanvas(true));
+      const reseeded = switchTo(
+        { ...base, canvas: { nodes: nodes() } } as Form,
+        routedCanvas(true)
+      );
 
       const routers = reseeded.nodes.filter((n: any) => n.type === 'pipe-router');
       expect(routers).toHaveLength(1);
