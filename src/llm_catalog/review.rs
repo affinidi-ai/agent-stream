@@ -3,8 +3,8 @@
 //! It lists, per provider, the models the publication adds and whether the
 //! provider is switched on. Only models of switched-on providers are counted:
 //! an install adds the others disabled. It also lists the installed models the
-//! publication newly marks deprecated or retired, and the local edits to
-//! built-in models the install replaces.
+//! publication newly marks deprecated or retired or omits so that the install
+//! removes them, and the local edits to built-in models the install replaces.
 //!
 //! `llm_catalog_review.json`, next to `llm.json`, records when the last update
 //! check succeeded, the update mode (whether the daily check installs a newer
@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 
 use super::refresh::{CatalogManifest, RefreshFailure, RefreshFailureKind, catalog_failure, download_catalog};
 use super::store::{
-    CatalogError, LlmProviderCatalog, ModelLifecycle, ModelStatus, awaits_approval, model_lifecycle,
+    CatalogError, LlmProviderCatalog, ModelLifecycle, ModelStatus, awaits_approval, kept_when_omitted, model_lifecycle,
     write_file_atomically,
 };
 
@@ -262,7 +262,8 @@ pub(crate) async fn fetch_published(
         .ok_or_else(|| RefreshFailure::new(RefreshFailureKind::Validation, "the catalog has no providers array"))
 }
 
-/// An installed model the publication newly marks deprecated or retired.
+/// An installed model the publication newly marks deprecated or retired, or
+/// omits so that the install removes it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct RemovedModel {
     /// Id of the stored provider.
@@ -272,6 +273,34 @@ pub(crate) struct RemovedModel {
     pub name: String,
     #[serde(flatten)]
     pub lifecycle: ModelLifecycle,
+    /// The publication omits the model, so the install removes it from the
+    /// catalog; its lifecycle is then `retired` without dates.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub omitted: bool,
+}
+
+impl RemovedModel {
+    fn of(
+        stored_provider: &Value,
+        stored_model: &Value,
+        lifecycle: ModelLifecycle,
+        omitted: bool,
+    ) -> Option<Self> {
+        let provider = text(stored_provider, "enum_value")?;
+        let value = text(stored_model, "value")?;
+        Some(Self {
+            provider: provider.to_string(),
+            provider_name: text(stored_provider, "name")
+                .unwrap_or(provider)
+                .to_string(),
+            value: value.to_string(),
+            name: text(stored_model, "name")
+                .unwrap_or(value)
+                .to_string(),
+            lifecycle,
+            omitted,
+        })
+    }
 }
 
 pub(super) fn find_provider<'a>(
@@ -297,7 +326,8 @@ pub(super) fn find_model<'a>(
 
 /// The models a `stored` provider holds that the `published` one marks
 /// deprecated or retired with a lifecycle the stored entry does not already
-/// carry, earliest retirement first. Models the appliance does not hold are
+/// carry, and those it omits that the install removes: models omitted first,
+/// then earliest retirement first. Models the appliance does not hold are
 /// left out.
 pub(crate) fn removed_models(
     stored: &[Value],
@@ -307,37 +337,13 @@ pub(crate) fn removed_models(
         .iter()
         .filter_map(|provider| Some((provider, find_provider(stored, text(provider, "enum_value")?)?)))
         .flat_map(|(provider, stored_provider)| {
-            provider
-                .get("models")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(move |model| {
-                    let value = text(model, "value")?;
-                    let lifecycle = model_lifecycle(model).ok()?;
-                    let stored_model = find_model(stored_provider, value)?;
-                    let unchanged = model_lifecycle(stored_model).is_ok_and(|stored| stored == lifecycle);
-                    if lifecycle.status == ModelStatus::Active || unchanged {
-                        return None;
-                    }
-                    let provider = text(stored_provider, "enum_value")?;
-                    Some(RemovedModel {
-                        provider: provider.to_string(),
-                        provider_name: text(stored_provider, "name")
-                            .unwrap_or(provider)
-                            .to_string(),
-                        value: value.to_string(),
-                        name: text(stored_model, "name")
-                            .unwrap_or(value)
-                            .to_string(),
-                        lifecycle,
-                    })
-                })
+            lifecycle_changes(provider, stored_provider).chain(omitted_models(provider, stored_provider))
         })
         .collect();
     removed.sort_by(|a, b| {
         let key = |m: &RemovedModel| {
             (
+                !m.omitted,
                 m.lifecycle
                     .retires_at
                     .is_none(),
@@ -350,6 +356,47 @@ pub(crate) fn removed_models(
             .then_with(|| a.value.cmp(&b.value))
     });
     removed
+}
+
+fn models_of(provider: &Value) -> impl Iterator<Item = &Value> {
+    provider
+        .get("models")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+}
+
+/// The stored models the `published` provider newly marks deprecated or retired.
+fn lifecycle_changes<'a>(
+    published: &'a Value,
+    stored_provider: &'a Value,
+) -> impl Iterator<Item = RemovedModel> + 'a {
+    models_of(published).filter_map(move |model| {
+        let lifecycle = model_lifecycle(model).ok()?;
+        let stored_model = find_model(stored_provider, text(model, "value")?)?;
+        let unchanged = model_lifecycle(stored_model).is_ok_and(|stored| stored == lifecycle);
+        if lifecycle.status == ModelStatus::Active || unchanged {
+            return None;
+        }
+        RemovedModel::of(stored_provider, stored_model, lifecycle, false)
+    })
+}
+
+/// The stored models the `published` provider omits that the install removes.
+fn omitted_models<'a>(
+    published: &'a Value,
+    stored_provider: &'a Value,
+) -> impl Iterator<Item = RemovedModel> + 'a {
+    models_of(stored_provider)
+        .filter(|model| !kept_when_omitted(model))
+        .filter(move |model| text(model, "value").is_some_and(|value| find_model(published, value).is_none()))
+        .filter_map(move |model| {
+            let lifecycle = ModelLifecycle {
+                status: ModelStatus::Retired,
+                ..ModelLifecycle::default()
+            };
+            RemovedModel::of(stored_provider, model, lifecycle, true)
+        })
 }
 
 /// Provider documents carrying the published lifecycle of each `removed`
@@ -923,6 +970,64 @@ pub(crate) mod tests {
         assert!(removed_models(&stored, &[published]).is_empty());
         assert!(removed_models(&stored, &stored).is_empty());
         assert!(removed_models(&[], &stored).is_empty());
+    }
+
+    #[test]
+    fn an_enabled_active_model_the_publication_omits_is_removed_first() {
+        let mut stored_openai = provider("openai", &["gpt-4o", "gone", "off", "old", "o3"], json!({}));
+        stored_openai["models"][2]["enabled"] = json!(false);
+        stored_openai["models"][3]["status"] = json!("deprecated");
+        let stored = vec![stored_openai, provider("azure", &["gpt-4o"], json!({}))];
+        let mut published_openai = provider("openai", &["gpt-4o", "o3"], json!({}));
+        published_openai["models"][1]["status"] = json!("retired");
+        published_openai["models"][1]["retires_at"] = json!("2027-02-28T00:00:00Z");
+
+        let removed = removed_models(&stored, &[published_openai]);
+
+        let summary: Vec<(&str, &str, ModelStatus, bool)> = removed
+            .iter()
+            .map(|m| (m.provider.as_str(), m.value.as_str(), m.lifecycle.status, m.omitted))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![("openai", "gone", ModelStatus::Retired, true), ("openai", "o3", ModelStatus::Retired, false)]
+        );
+        assert_eq!(removed[0].name, "gone name");
+        assert_eq!(
+            removed[0]
+                .lifecycle
+                .retires_at,
+            None
+        );
+        let body = serde_json::to_value(&removed[0]).unwrap();
+        assert_eq!(body["omitted"], true);
+        assert_eq!(body["status"], "retired");
+        assert!(
+            serde_json::to_value(&removed[1])
+                .unwrap()
+                .get("omitted")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn lifecycle_providers_mark_an_omitted_model_retired() {
+        let stored = vec![provider("openai", &["gpt-4o", "gone"], json!({}))];
+        let published = vec![provider("openai", &["gpt-4o"], json!({}))];
+
+        let providers = lifecycle_providers(&removed_models(&stored, &published), &[stored.as_slice()]);
+
+        let gone: Vec<&Value> = providers
+            .iter()
+            .flat_map(|provider| {
+                provider["models"]
+                    .as_array()
+                    .unwrap()
+            })
+            .filter(|model| model["value"] == "gone")
+            .collect();
+        assert_eq!(gone.len(), 1);
+        assert_eq!(gone[0]["status"], "retired");
     }
 
     #[test]

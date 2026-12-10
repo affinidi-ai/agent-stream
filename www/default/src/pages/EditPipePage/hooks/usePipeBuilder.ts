@@ -36,6 +36,8 @@ import {
   readDecider,
   readExpertWitnesses,
   readUsageLimits,
+  readRouter,
+  type PipeRouterChange,
 } from '../pipeBuilderHelpers';
 
 /** Canvas-edit callbacks the host page wires to its flat form state. */
@@ -50,6 +52,7 @@ export interface PipeBuilderHandlers {
   onDeciderChange: (change: PipeDeciderChange) => void;
   onExpertWitnessesChange: (change: PipeExpertWitnessesChange) => void;
   onUsageLimitsChange: (change: PipeUsageLimitsChange) => void;
+  onRouterChange: (change: PipeRouterChange) => void;
 }
 
 /**
@@ -305,6 +308,7 @@ export function usePipeBuilder(
   useNodeSeam(nodes, readDecider, handlers.onDeciderChange, seedVersion);
   useNodeSeam(nodes, readExpertWitnesses, handlers.onExpertWitnessesChange, seedVersion);
   useNodeSeam(nodes, readUsageLimits, handlers.onUsageLimitsChange, seedVersion);
+  useNodeSeam(nodes, readRouter, handlers.onRouterChange, seedVersion);
 
   const [editorNodeId, setEditorNodeId] = useState<string | null>(null);
 

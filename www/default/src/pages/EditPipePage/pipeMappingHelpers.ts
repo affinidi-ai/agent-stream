@@ -4,7 +4,7 @@ import {
   flattenSourceAuth,
   readSourceAuthFromNode,
 } from '../../components/builder/elements/caller-auth/sourceAuthMapping';
-import type { PipeConfigLike } from '../../components/builder/elements/pipe';
+import { nodesFromPipe, type PipeConfigLike } from '../../components/builder/elements/pipe';
 import type { PipeUsageLimitEntry } from '../../components/builder/PipeBuilderPanel';
 import type { CanvasNode } from '../../components/builder/SurfaceCanvas';
 import { llmToolSlotPosition } from '../../components/builder/elements/pipe/definitions';
@@ -317,6 +317,132 @@ export function routerEnabledFromCanvas(canvas: unknown): boolean | null {
   const c = pipeNodeConfig(canvas, 'pipe-router');
   if (!c) return null;
   return c.enabled !== false;
+}
+
+export type ChainNode = {
+  id?: string;
+  type?: string;
+  parentId?: string | null;
+  config?: Record<string, unknown>;
+} | null;
+
+const routerNodeFor = (enabled: boolean) => ({
+  id: 'pipe-router',
+  type: 'pipe-router',
+  label: 'Router',
+  position: { x: -200, y: 110 },
+  config: { enabled },
+});
+
+/**
+ * `nodes` with `router` placed first after the Access Point, as an edge drop
+ * places it: the first node of the request chain to the LLM is re-linked to
+ * it. Without that chain the Router is appended, dropping a parent `nodes`
+ * does not have.
+ */
+export function withRouterSpliced(nodes: ChainNode[], router: NonNullable<ChainNode>): ChainNode[] {
+  const byId = new Map(nodes.map(node => [node?.id, node]));
+  const source = nodes.find(node => node?.type === 'pipe-source');
+  let successor = nodes.find(node => node?.type === 'pipe-upstream');
+  for (let i = 0; source && successor && successor.parentId !== source.id && i < 32; i++) {
+    successor = successor.parentId ? byId.get(successor.parentId) : undefined;
+  }
+  if (!source?.id || !successor || successor.parentId !== source.id || !router.id) {
+    const parentKnown = !router.parentId || byId.has(router.parentId);
+    return [...nodes, parentKnown ? router : { ...router, parentId: null }];
+  }
+  const routerId = router.id;
+  return [
+    ...nodes.map(node => (node === successor ? { ...node, parentId: routerId } : node)),
+    { ...router, parentId: source.id },
+  ];
+}
+
+/** `nodes` without `router`, its children re-linked to its parent as a canvas delete does. */
+export function withoutRouter(nodes: ChainNode[], router: NonNullable<ChainNode>): ChainNode[] {
+  const { id, parentId } = router;
+  return nodes
+    .filter(node => node !== router)
+    .map(node => (node && id !== undefined && node.parentId === id ? { ...node, parentId } : node));
+}
+
+type NodeListBlob = { nodes: ChainNode[] } & Record<string, unknown>;
+
+const hasNodeList = (canvas: unknown): canvas is NodeListBlob =>
+  !!canvas && typeof canvas === 'object' && Array.isArray((canvas as { nodes?: unknown }).nodes);
+
+const routerIn = (blob: NodeListBlob) => blob.nodes.find(node => node?.type === 'pipe-router');
+
+/**
+ * `blob` with its Router set to `wanted`: absent when `null`, otherwise present
+ * (spliced as an edge drop places it when missing) with `wanted`'s enable flag.
+ */
+function withRouterSet(blob: NodeListBlob, wanted: NonNullable<ChainNode> | null): NodeListBlob {
+  const router = routerIn(blob);
+  if (!wanted) return router ? { ...blob, nodes: withoutRouter(blob.nodes, router) } : blob;
+  if (!router) return { ...blob, nodes: withRouterSpliced(blob.nodes, wanted) };
+  const enabled = wanted.config?.enabled !== false;
+  if ((router.config?.enabled !== false) === enabled) return blob;
+  return {
+    ...blob,
+    nodes: blob.nodes.map(node =>
+      node === router ? { ...router, config: { ...router.config, enabled } } : node
+    ),
+  };
+}
+
+/**
+ * `canvas` with its Router matching the form's `routing_enabled` and
+ * `routing_rules`, as load builds it: present while routing is on or has rules,
+ * carrying the enable flag, and absent otherwise. A canvas without a node list
+ * is unchanged, since save then reads the form value.
+ */
+function withRouterFromForm(canvas: unknown, form: PipeFormData): unknown {
+  if (!hasNodeList(canvas)) return canvas;
+  const enabled = form.routing_enabled === true;
+  const wanted = enabled || (form.routing_rules?.length ?? 0) > 0;
+  return withRouterSet(canvas, wanted ? routerNodeFor(enabled) : null);
+}
+
+/**
+ * `canvas` with the Router `source` has, or none when `source` has a node list
+ * without one. Unchanged when `source` has no node list.
+ */
+function withRouterOf(canvas: unknown, source: unknown): unknown {
+  if (canvas === source || !hasNodeList(canvas) || !hasNodeList(source)) return canvas;
+  return withRouterSet(canvas, routerIn(source) ?? null);
+}
+
+const hasSpine = (canvas: unknown): boolean =>
+  hasNodeList(canvas) && canvas.nodes.some(node => node?.type === 'pipe-source');
+
+/**
+ * `projection` for a reseed whose canvas has no spine (no node list, or one
+ * without an Access Point, such as `[]` or a lone Router a propagation could
+ * not splice), carrying the Router of `liveCanvas` spliced into the spine the
+ * reseed builds. The Router is shared by every canvas, and a canvas without a
+ * spine cannot hold it on its request path, so a switch to one would otherwise
+ * drop or detach it. The canvas's other nodes are kept. Unchanged when the
+ * projection's canvas has a spine or the live canvas has no Router.
+ */
+export function withLiveRouterSeeded(
+  projection: PipeConfigLike,
+  liveCanvas: unknown
+): PipeConfigLike {
+  const target = (projection as { canvas?: unknown }).canvas;
+  if (hasSpine(target) || !hasNodeList(liveCanvas)) return projection;
+  const router = routerIn(liveCanvas);
+  if (!router) return projection;
+  const kept = target && typeof target === 'object' ? (target as Record<string, unknown>) : {};
+  const withoutOwnRouter = hasNodeList(target)
+    ? {
+        ...projection,
+        canvas: { ...target, nodes: target.nodes.filter(node => node?.type !== 'pipe-router') },
+      }
+    : projection;
+  const spine = buildCanvasBlob(nodesFromPipe(withoutOwnRouter)) as unknown as NodeListBlob;
+  const seeded = withRouterSet(spine, router);
+  return { ...projection, canvas: { ...seeded, ...kept, nodes: seeded.nodes } };
 }
 
 /**
@@ -710,13 +836,7 @@ export function reconcilePipeCanvasGuards(canvas: unknown, pipe: PipeConfig): un
     : [];
   const routingEnabled = (pipe as any).routing_enabled === true;
   if ((routingEnabled || routingRules.length > 0) && !existingTypes.has('pipe-router')) {
-    additions.push({
-      id: 'pipe-router',
-      type: 'pipe-router',
-      label: 'Router',
-      position: { x: -200, y: 110 },
-      config: { enabled: routingEnabled },
-    });
+    additions.push(routerNodeFor(routingEnabled));
   }
 
   // Drift Harness: rebuild the LLM-bound monitoring element from the base-pipe
@@ -1015,7 +1135,15 @@ export function mapPipeToFormData(pipe: PipeConfig, llmProviders: LLMProvider[])
     created_at: pipe.created_at || '',
   };
 
-  (formData as any).canvas = reconcilePipeCanvasGuards((pipe as any).canvas, pipe);
+  // Save derives `routing_enabled` from the Router's flag, so a stored flag that
+  // disagrees with it (saved off for lack of rules, or set through the API)
+  // takes the saved value: the canvas and the Config JSON view then show what
+  // the gateway enforces, and the next save keeps it.
+  const loadedCanvas = reconcilePipeCanvasGuards((pipe as any).canvas, pipe);
+  (formData as any).canvas =
+    hasNodeList(loadedCanvas) && routerIn(loadedCanvas)
+      ? withRouterSet(loadedCanvas, routerNodeFor(formData.routing_enabled === true))
+      : loadedCanvas;
   (formData as any).auto_canvas = (pipe as any).auto_canvas === true;
 
   const integrations = (pipe as any).integrations
@@ -1172,6 +1300,9 @@ export function buildPipePayload(args: BuildPipePayloadArgs): Record<string, any
     ? ((baseSnap.surface_usage_limit ?? null) as PipeUsageLimitEntry | null)
     : formData.surface_usage_limit;
   const canvas = baseSnap ? baseSnap.canvas : (formData as any).canvas;
+  const routerCanvas: unknown = Array.isArray((canvas as CanvasBlob | undefined)?.nodes)
+    ? canvas
+    : formData.canvas;
   // The Jury, like the Decider, is canvas-sourced: each juror (carrying its
   // required `llm`) is a first-class `pipe-juror` node, so reassemble the jury
   // from the canvas to keep the payload's jurors in lock-step and never send a
@@ -1308,10 +1439,15 @@ export function buildPipePayload(args: BuildPipePayloadArgs): Record<string, any
     // Enable-first list controls: if the list is empty, force the switch off on
     // save so an empty configuration can never persist in an "enabled" state.
     // The canvas Router element is the source of truth for the enable flag
-    // (delete/toggle it off to stop enforcement); fall back to the form value
-    // when no Router node is on the canvas (e.g. an API-authored config).
+    // (delete/toggle it off to stop enforcement). Load adds the Router to any
+    // canvas whose Surface routes, so a canvas without one does not route. The
+    // Router is shared by every Variant, so a base without a node list takes it
+    // from the active canvas; the form value applies only when neither has one.
     routing_enabled:
-      (routerEnabledFromCanvas(canvas) ?? formData.routing_enabled) &&
+      (routerEnabledFromCanvas(routerCanvas) ??
+        (Array.isArray((routerCanvas as CanvasBlob | undefined)?.nodes)
+          ? false
+          : formData.routing_enabled)) &&
       (formData.routing_rules?.length ?? 0) > 0,
     failover: formData.failover || undefined,
     load_balancing: formData.load_balancing || undefined,
@@ -1394,27 +1530,68 @@ export function buildPipeForCanvas(
  * duplicate listener/route or clobber the surface id. Accepts either a
  * `formData`-shaped payload (what the Config tab renders) or a full backend
  * wire config (carrying `pipe_type`), which is first mapped back to form shape.
+ *
+ * `liveCanvas` is the builder's canvas (defaults to `current.canvas`). The
+ * result keeps it, unless the paste brings a node list of its own other than
+ * the `current.canvas` the Config view shows; a wire paste without one gets
+ * only the nodes its own config needs, as load builds them. When the import changes
+ * `routing_enabled` or `routing_rules`, the Router is added, toggled or removed
+ * to match, since save reads the flag from it; otherwise the result has the
+ * live canvas's Router, so one deleted on the canvas stays deleted.
  * Pure — the caller owns React state and the canvas reseed. Returns the merged
  * form on success or an error string surfaced inline by the Config editor.
  */
 export function mergeImportedPipeConfig(
   current: PipeFormData,
   parsed: unknown,
-  llmProviders: LLMProvider[]
+  llmProviders: LLMProvider[],
+  liveCanvas: unknown = (current as { canvas?: unknown }).canvas
 ): PipeFormData | string {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return 'Configuration must be a JSON object';
   }
   const obj = parsed as Record<string, unknown>;
-  const incoming: Partial<PipeFormData> =
-    obj.pipe_type && typeof obj.pipe_type === 'object'
-      ? mapPipeToFormData(obj as unknown as PipeConfig, llmProviders).formData
-      : (obj as Partial<PipeFormData>);
-  return {
+  const wire = !!obj.pipe_type && typeof obj.pipe_type === 'object';
+  const incoming: Partial<PipeFormData> = wire
+    ? mapPipeToFormData(obj as unknown as PipeConfig, llmProviders).formData
+    : (obj as Partial<PipeFormData>);
+  const merged = {
     ...current,
     ...incoming,
     id: current.id,
     route: current.route,
     listen_address: current.listen_address,
+  } as PipeFormData;
+  const ownCanvas =
+    hasNodeList(obj.canvas) &&
+    (wire ||
+      JSON.stringify(obj.canvas) !== JSON.stringify((current as { canvas?: unknown }).canvas));
+  // A wire paste without a node list is a Surface configured outside the
+  // canvas: its canvas is what load builds from that config alone, so a canvas
+  // block the paste leaves out or turns off does not survive from the live one.
+  // It starts from the spine the reseed builds, so a Router spliced below joins
+  // the request chain instead of being appended without a parent.
+  const base = ownCanvas
+    ? (merged as { canvas?: unknown }).canvas
+    : wire
+      ? reconcilePipeCanvasGuards(
+          buildCanvasBlob(
+            nodesFromPipe(
+              buildPipeForCanvas({ ...merged, canvas: undefined } as PipeFormData, '', '')
+            )
+          ),
+          {
+            ...(obj as unknown as PipeConfig),
+            routing_enabled: false,
+            routing_rules: [],
+          } as PipeConfig
+        )
+      : liveCanvas;
+  const routingEdited =
+    merged.routing_enabled !== current.routing_enabled ||
+    JSON.stringify(merged.routing_rules ?? []) !== JSON.stringify(current.routing_rules ?? []);
+  return {
+    ...merged,
+    canvas: routingEdited ? withRouterFromForm(base, merged) : withRouterOf(base, liveCanvas),
   } as PipeFormData;
 }

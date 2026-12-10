@@ -19,6 +19,7 @@ import {
 import type { PromptGuardConfig } from '../tabs/promptGuardTypes';
 import type { PipeFormData } from '../types';
 import { buildPipeForCanvas } from '../pipeMappingHelpers';
+import type { PipeRouterChange } from '../pipeBuilderHelpers';
 
 export interface CanvasBindings {
   pipeForCanvas: PipeConfigLike;
@@ -32,6 +33,7 @@ export interface CanvasBindings {
   handleCanvasDeciderChange: (change: PipeDeciderChange) => void;
   handleCanvasExpertWitnessesChange: (change: PipeExpertWitnessesChange) => void;
   handleCanvasUsageLimitsChange: (change: PipeUsageLimitsChange) => void;
+  handleCanvasRouterChange: (change: PipeRouterChange) => void;
 }
 
 /**
@@ -172,6 +174,11 @@ export function useCanvasBindings(
     [applyChange]
   );
 
+  const handleCanvasRouterChange = useCallback(
+    (c: PipeRouterChange) => applyChange({ routing_enabled: c.present && c.enabled }),
+    [applyChange]
+  );
+
   return {
     pipeForCanvas,
     handleCanvasSourceChange,
@@ -184,5 +191,6 @@ export function useCanvasBindings(
     handleCanvasDeciderChange,
     handleCanvasExpertWitnessesChange,
     handleCanvasUsageLimitsChange,
+    handleCanvasRouterChange,
   };
 }

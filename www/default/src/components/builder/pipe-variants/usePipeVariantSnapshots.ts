@@ -5,7 +5,7 @@ import {
   snapshotFromFormData,
   type PipeSnapshot,
 } from './pipeVariantSnapshot';
-import { withRouterEnabledFrom } from './pipeVariantMapping';
+import { withRouterFrom } from './pipeVariantMapping';
 
 /**
  * Per-variant snapshot manager for the pipe builder — the pipe analogue
@@ -94,8 +94,9 @@ function metaEqual(a: PipeVariantMeta[], b: PipeVariantMeta[]): boolean {
 }
 
 /**
- * Store `form` as `activeId`'s snapshot and copy its Router enable flag to every
- * other snapshot, base included, so a toggle on a Variant canvas is not lost.
+ * Store `form` as `activeId`'s snapshot and copy its Router state (addition,
+ * enable flag, or deletion) to every other snapshot, base included, so a Router
+ * added, toggled or deleted on any canvas is not lost.
  */
 function withActiveSnapshot(
   snapshots: Record<string, PipeSnapshot>,
@@ -103,9 +104,10 @@ function withActiveSnapshot(
   form: PipeFormData
 ): Record<string, PipeSnapshot> {
   const active = snapshotFromFormData(form);
+  const previous = snapshots[activeId]?.canvas;
   const next: Record<string, PipeSnapshot> = {};
   for (const [id, snap] of Object.entries(snapshots)) {
-    const canvas = withRouterEnabledFrom(snap.canvas, active.canvas);
+    const canvas = withRouterFrom(snap.canvas, active.canvas, previous);
     next[id] = canvas === snap.canvas ? snap : { ...snap, canvas };
   }
   next[activeId] = active;

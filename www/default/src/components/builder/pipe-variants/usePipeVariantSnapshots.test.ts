@@ -1,6 +1,9 @@
 import { act, renderHook } from '@testing-library/react';
 import { EMPTY_PIPE_FORM, LLMProvider, PipeFormData } from '../../../pages/EditPipePage/types';
-import { buildLlmPipeType } from '../../../pages/EditPipePage/pipeMappingHelpers';
+import {
+  buildLlmPipeType,
+  routerEnabledFromCanvas,
+} from '../../../pages/EditPipePage/pipeMappingHelpers';
 import { buildPipeVariantOverrides } from './pipeVariantMapping';
 import { snapshotFromFormData } from './pipeVariantSnapshot';
 import { BASE_VARIANT_ID, usePipeVariantSnapshots } from './usePipeVariantSnapshots';
@@ -164,6 +167,63 @@ describe('usePipeVariantSnapshots save flow', () => {
     expect(routerOf(slice.baseSnapshot.canvas)).toBe(false);
     const v2 = slice.variants.find(v => v.id === 'v-2');
     expect(routerOf(v2?.overrides?.canvas)).toBe(false);
+  });
+
+  it('deleting the Router on a variant canvas removes it from the base and other variants', () => {
+    const { result } = renderHook(() => usePipeVariantSnapshots(adapter));
+    const llm = { id: 'pipe-upstream', type: 'pipe-upstream' };
+    const router = { id: 'pipe-router', type: 'pipe-router', config: { enabled: true } };
+    const baseForm = form({ canvas: { nodes: [llm, router] } });
+    const meta2 = { ...META, id: 'v-2', alias: 'alias2' };
+    const snap = snapshotFromFormData(form({ canvas: { nodes: [llm, router] } }));
+
+    act(() => {
+      result.current.hydrate(
+        baseForm,
+        [
+          { meta: META, snapshot: snap },
+          { meta: meta2, snapshot: snap },
+        ],
+        null
+      );
+    });
+    let aliasForm: PipeFormData;
+    act(() => {
+      aliasForm = result.current.switchVariant('v-1', baseForm);
+    });
+
+    // Delete the Router on v-1's canvas, then save from v-1.
+    const deleted = { ...aliasForm!, canvas: { nodes: [llm] } } as PipeFormData;
+    const slice = result.current.buildVariantsWireSlice(deleted);
+
+    expect(routerEnabledFromCanvas(slice.baseSnapshot.canvas)).toBeNull();
+    const v2 = slice.variants.find(v => v.id === 'v-2');
+    expect(routerEnabledFromCanvas(v2?.overrides?.canvas)).toBeNull();
+  });
+
+  it('a Router added on the base survives a switch to a variant and back', () => {
+    const { result } = renderHook(() => usePipeVariantSnapshots(adapter));
+    const llm = { id: 'pipe-upstream', type: 'pipe-upstream' };
+    const router = { id: 'pipe-router', type: 'pipe-router', config: { enabled: true } };
+    const baseForm = form({ canvas: { nodes: [llm] } });
+    const snap = snapshotFromFormData(form({ canvas: { nodes: [llm] } }));
+
+    act(() => {
+      result.current.hydrate(baseForm, [{ meta: META, snapshot: snap }], null);
+    });
+    const withRouter = { ...baseForm, canvas: { nodes: [llm, router] } } as PipeFormData;
+    let aliasForm: PipeFormData;
+    act(() => {
+      aliasForm = result.current.switchVariant('v-1', withRouter);
+    });
+    expect(routerEnabledFromCanvas(aliasForm!.canvas)).toBe(true);
+
+    let backToBase: PipeFormData;
+    act(() => {
+      backToBase = result.current.switchVariant(BASE_VARIANT_ID, aliasForm!);
+    });
+
+    expect(routerEnabledFromCanvas(backToBase!.canvas)).toBe(true);
   });
 
   it('preserves the active variant across a reload (hydrate with preserveActiveId)', () => {

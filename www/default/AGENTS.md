@@ -368,12 +368,42 @@ backend order. It has a sidebar summary (`RouterPanel`) and a full-page rule edi
 (`RouterFullscreenPanel`, reusing `RoutingRulesControls`, with the **Attachment type** match
 kind and a greyed **Text → base** option). `routing_rules` stays a base form field, shared
 with variant-catalogue sync; the node carries only the enable flag and saves via
-`routerEnabledFromCanvas`. Variants never override `routing_rules`, so a Variant canvas
+`routerEnabledFromCanvas`. The form's `routing_enabled` follows the live canvas's Router
+through the `readRouter` node seam in `usePipeBuilder`: a Router added, deleted, toggled
+or restored by undo sets it to the Router's enable flag, or `false` without one, so the
+Config JSON view never shows a stale flag; a load, reseed or Variant switch re-baselines
+the seam and leaves the form unmodified. A dropped Router starts enabled, so dropping one,
+or undoing its delete, blocks save until it has rules or is toggled off, as the panel toggle
+does. Variants never override `routing_rules`, so a Variant canvas
 saved without the Router gets the base canvas's Router node on load
-(`snapshotFromWireVariant`), including a canvas with no `nodes` array. The enable flag is
-shared: switching Variants or saving copies the active canvas's Router flag to every
-snapshot, base included (`withRouterEnabledFrom`), since save reads it from the base
-canvas. On load a Variant canvas's own Router flag is set to the base's, so a stale stored
+(`snapshotFromWireVariant`), including a canvas with no `nodes` array. The Router is
+shared: switching Variants or saving copies the active canvas's Router state to every
+snapshot, base included (`withRouterFrom`, using `withRouterEnabledFrom`), since save reads
+it from the base canvas. A Router added on the active canvas is copied to snapshots without
+one, spliced first after the Access Point as an edge drop places it (`withRouterSpliced`:
+the first node of the request chain to the LLM is re-linked to it; without that chain it is
+appended, dropping a parent the snapshot lacks), and its enable flag to those with one. A Router the active canvas had in its stored
+snapshot and no longer has was deleted: it is removed from every snapshot, its children
+re-linked to its parent as a canvas delete does. A snapshot that never had the Router is not
+read as a deletion. `buildPipePayload` saves `routing_enabled: false` when the canvas has a
+node list but no Router. A base canvas without a node list (a Surface created through the
+API) takes the Router from the active canvas, and the form value applies only when neither
+has a node list. A Variant switch to a canvas without a spine (no node list, or one without
+an Access Point, such as `nodes: []` holding at most a Router a propagation appended
+detached) splices the live Router into the spine the reseed builds (`withLiveRouterSeeded`),
+so switching to such a canvas puts the Router after the Access Point and saving keeps
+routing on. A Config JSON apply (`mergeImportedPipeConfig`) starts from the live
+canvas (`getCanvasBlob`), so a Surface with no saved canvas still has a node list; a pasted
+canvas replaces it only when it differs from the one the Config view shows, and a wire-shaped
+paste without one gets only the nodes its own config needs, as load builds them, so a block
+the paste leaves out does not survive from the live canvas; it starts from the `nodesFromPipe`
+spine, so a Router added or kept there is spliced into the request chain. An apply that changes
+`routing_enabled` or `routing_rules` adds, toggles or removes the Router to match, as load
+would: present while routing is on or has rules, spliced as an edge drop places it. An apply
+that leaves both unchanged keeps the live canvas's Router, so one deleted on the canvas stays
+deleted. On load the base canvas's Router flag is set to the saved `routing_enabled`
+(`mapPipeToFormData`), so a flag saved off for lack of rules or set through the API is what
+the canvas, the Config JSON view and the next save show. A Variant canvas's own Router flag is set to the base's, so a stale stored
 flag cannot reach the base and change routing on save. Per-Variant modality and realtime settings round-trip through
 the Variant canvas snapshot and `buildPipeVariantOverrides`
 (`src/components/builder/pipe-variants/pipeVariantMapping.ts`).
@@ -424,17 +454,86 @@ blocked only, never) and saves exactly the values the backend writes (`true`, `"
 `upstream_pricing` round-trips through the form unedited. The Models page (`/llm-providers`)
 and its sidebar entry need `llm_catalog.edit`.
 
-Model list updates install themselves on the appliance; the dashboard has no update, review
-or install control and never calls `POST /llm-providers/refresh`. An `llm_catalog_update`
-notification shows the backend's title and message and no action. When `metadata.link` is
-a dashboard path (`isDashboardPath`; the backend sends `/llm` when an install affects
-Surfaces using a deprecated model), its modal appends a plain **Go to LLM Surfaces** link
-(`notification-model-list-link`) to that path inline, right after the message text;
-otherwise there is no link. The Models page card
-header shows holders of `llm_catalog.edit` the installed model list and when it was last
-checked, as a relative time (`llm-catalog-version`), from `GET /llm-providers/refresh`. The
-`RefreshStatus` type and `catalogVersionText` live in
-`src/pages/LlmProvidersPage/updateReview.ts`.
+An `llm_catalog_update` notification shows the backend's title and message. When
+`metadata.link` is a dashboard path (`isDashboardPath`; the backend sends `/llm` when an
+install affects Surfaces using a deprecated model), its modal appends a plain **Go to LLM
+Surfaces** link (`notification-model-list-link`) to that path inline, right after the message
+text; otherwise there is no link. When `metadata.outcome` is `available` (manual mode), holders
+of `llm_catalog.edit` also see a notice (`notification-model-list-install-notice`) with an
+**Install it** link (`notification-models-page-link`) to `/llm-providers?tab=built-in`; the
+notification itself installs nothing.
+
+The Built-In card shows holders of `llm_catalog.edit`, while `GET /llm-providers/refresh`
+answers `available: true`:
+
+- in its header, the installed model list and when it was last checked, as a relative time
+  (`llm-catalog-version`). The page reloads the status every `STATUS_POLL_MS` (60 s) while it
+  is open, except while it follows an automatic install, so a list found pending later shows
+  **Update available** without a reload, and a list installed elsewhere (the daily check in
+  automatic mode, another editor) reloads the providers and drops the page's last-install
+  review. That includes the first list on an appliance that had none installed, and a change
+  back to none;
+- above the table, the **Automatically apply model list** strip (`UpdateModeStrip.tsx`,
+  `llm-update-mode`): one description for both modes (`llm-update-mode-description`,
+  `UPDATE_MODE_DESCRIPTION`) and inline **Manual** / **Automatic** radios (`form-check-inline`, as on
+  the Edit User page; `llm-update-mode-manual`, `llm-update-mode-automatic`) that send
+  `PUT /llm-providers/refresh/mode` with `update_mode` and show the status it answers. An
+  error shows in the card body (`llm-update-mode-error`) and keeps the mode. A switch from
+  manual to automatic with a `pending` publication shows `llm-auto-install-msg` ("Installing
+  model list {version}…") and polls the status (`AUTO_INSTALL_POLLS` × `AUTO_INSTALL_POLL_MS`)
+  until that publication is no longer pending, then reloads the providers; if it is still
+  pending after the last poll, `llm-auto-install-held` says it is not installed yet;
+- in its header, in manual mode with a `pending` publication only (`showUpdateButton`), a
+  primary **Update available · {version}** button (`llm-update-available-button`, download
+  icon). It opens the review drawer (`llm-update-drawer`,
+  `ModelListReviewDrawer.tsx`, a react-bootstrap `Offcanvas` from the right,
+  `min(720px, 100vw)` wide) built from `GET /llm-providers/refresh/review`. The review loads
+  each time the drawer opens, so reopening it shows current Surfaces and retries a failed
+  review. It is cleared whenever the drawer closes or `pending.version_id` changes; a review whose `version_id` is not the
+  pending one is dropped, shows `STALE_REVIEW_TEXT` and reloads the status, so Install stays
+  disabled until the matching review arrives:
+  - Four summary tiles: new models for your providers (`llm-update-count`), new providers
+    (`llm-update-new-provider-count`), models being removed (`llm-update-removed-count`) and
+    Surfaces affected (`llm-update-affected-count`).
+  - New models per switched-on provider (`llm-update-provider-row-<enum>`, chips styled in
+    `ModelListReviewDrawer.css`, first `CHIP_LIMIT` (12) then **and N more**
+    (`llm-update-provider-toggle-<enum>`)), new models of switched-off providers folded in
+    `llm-update-not-used`, and new providers, which arrive disabled and list their models as
+    the same chips. A chip's tag is **New**, or **New · Deprecated** / **New · Retired** for a
+    model the list adds already in that state (`isModelRetired`).
+  - **Being removed** (`llm-update-removed`, rows `llm-update-removed-row-<provider>-<model>`,
+    first `REMOVED_LIMIT` (5) then **Show all N** (`llm-update-removed-toggle`)). A model the
+    list omits (`omitted: true`) is tagged **Not in list** and says installing the list
+    removes it from the catalog; it counts in the tile and its Surfaces appear below.
+  - **Affected Surfaces** (`llm-update-affected`), grouped by provider and model
+    (`llm-update-affected-group-<provider>-<model>`, `groupByRemovedModel` with `byProvider`,
+    so the same model ID at two providers makes two groups, each naming its provider), each
+    Surface with **Open** (`llm-update-affected-open-<id>`) to the `config_url` of its
+    reference for that provider and model plus `view=canvas`, or
+    `llm-update-affected-none` ("No Surface you can view uses these models."). The backend
+    lists only Surfaces the caller may view, and none without `pipes.view`: the drawer
+    (`surfacesVisible`) then shows `llm-update-affected-unavailable` and a dash in the
+    affected tile instead.
+  - The header's close button is `llm-update-drawer-close-button`.
+  - The footer shows `INSTALL_NOTE`, **Not now** (`llm-update-not-now-button`) and **Install
+    model list {version}** (`llm-refresh-update`), which calls `POST /llm-providers/refresh`
+    with the reviewed `version_id`, `publication_sequence` and `sha256`, without a confirm
+    dialog, and skips the retirement guard. The backend answers `409` when the source now
+    serves another list or other content under that `version_id`, after recording what the
+    source serves now as the pending list. `INSTALL_NOTE` points
+    local prices to a Surface's declared price or cost tracking override and your own
+    providers to the Custom tab. An install error stays
+    in the drawer (`llm-install-error`) and reloads the status, then the review, so other
+    content republished under the same `version_id` is reviewed before the next install; on success the drawer closes,
+    `refreshMessage` shows in the card (`llm-refresh-msg`, dismissed with
+    `llm-refresh-dismiss-button`), and the providers and status reload.
+- after an install, **What changed** (`llm-update-changes-button`) reopens the drawer for the
+  installed list, with **Done** (`llm-update-done-button`).
+
+Automatic mode shows no **Update available** button: the appliance installs by itself. Types
+and helpers (`RefreshStatus`, `UpdateReview`, `showUpdateButton`, `catalogVersionText`) live in
+`src/pages/LlmProvidersPage/updateReview.ts`; the install note, result message and error
+parsing (`apiErrorText`) in `src/pages/LlmProvidersPage/refreshMessage.ts`.
 
 The provider page (`/llm-providers/:enumValue`, `EditLlmProviderPage`) is read-only, except
 for a provider a model list install added that no one has enabled yet (`added_by_refresh`

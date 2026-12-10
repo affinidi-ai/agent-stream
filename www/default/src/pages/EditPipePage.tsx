@@ -51,6 +51,7 @@ import {
   buildLlmPipeType,
   buildPipeForCanvas,
   mergeImportedPipeConfig,
+  withLiveRouterSeeded,
 } from './EditPipePage/pipeMappingHelpers';
 import { syncVariantCatalogReferences } from './EditPipePage/variantCatalogSync';
 import { buildCanvasBlob, registry } from '../components/builder/elements';
@@ -395,7 +396,12 @@ const EditPipePage: React.FC = () => {
       // every node config (jury / judge / prompt-guard / …) revert, and the
       // live view ref carries the target's pan/zoom. The canvas remounts
       // (keyed on the new active variant) and re-applies them.
-      const projection = buildPipeForCanvas(next, selectedPrefixRef.current, customPathRef.current);
+      // A target without a node list (a Surface created through the API) gets
+      // the live Router spliced into its spine, so save still reads it.
+      const projection = withLiveRouterSeeded(
+        buildPipeForCanvas(next, selectedPrefixRef.current, customPathRef.current),
+        liveCanvas
+      );
       // eslint-disable-next-line no-console
       console.debug('[pipe-variants] switch: reseed from target', {
         to: variantId,
@@ -416,7 +422,12 @@ const EditPipePage: React.FC = () => {
   // the imported payload. The user saves to persist.
   const handleApplyConfig = React.useCallback(
     (parsed: unknown): string | null => {
-      const merged = mergeImportedPipeConfig(formDataRef.current, parsed, llmProviders);
+      const merged = mergeImportedPipeConfig(
+        formDataRef.current,
+        parsed,
+        llmProviders,
+        getCanvasBlob() ?? (formDataRef.current as { canvas?: unknown }).canvas
+      );
       if (typeof merged === 'string') return merged;
       form.setFormData(merged);
       const projection = buildPipeForCanvas(
@@ -430,7 +441,7 @@ const EditPipePage: React.FC = () => {
     },
     // refs + llmProviders are stable; form.setFormData/setIsModified are stable setters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [llmProviders, form.setFormData, form.setIsModified]
+    [llmProviders, getCanvasBlob, form.setFormData, form.setIsModified]
   );
 
   const pipeBuilder = usePipeBuilder(
@@ -446,6 +457,7 @@ const EditPipePage: React.FC = () => {
       onDeciderChange: canvas.handleCanvasDeciderChange,
       onExpertWitnessesChange: canvas.handleCanvasExpertWitnessesChange,
       onUsageLimitsChange: canvas.handleCanvasUsageLimitsChange,
+      onRouterChange: canvas.handleCanvasRouterChange,
     },
     () => form.setIsModified(true),
     !loading && !configLoading,

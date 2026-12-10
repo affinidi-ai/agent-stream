@@ -80,26 +80,38 @@ export const earliestRetirement = (references: ModelLifecycleFields[]): string |
 /** One deprecated or retired model and the Surfaces that use it. */
 export interface RemovalGroup extends ModelLifecycleFields {
   model: string;
+  /** The provider, when grouped by provider. */
+  provider_type?: string;
   pipes: { id: string; name: string }[];
 }
 
-/** Group Surfaces by the model being removed, earliest removal first. */
+/**
+ * Group Surfaces by the model being removed, earliest removal first. With
+ * `byProvider`, the same model ID at two providers makes two groups.
+ */
 export function groupByRemovedModel(
   affected: AffectedPipe[],
-  now: number = Date.now()
+  now: number = Date.now(),
+  byProvider = false
 ): RemovalGroup[] {
   const groups = new Map<string, RemovalGroup>();
   for (const pipe of affected) {
     for (const reference of pipe.references) {
-      let group = groups.get(reference.model);
+      const key = byProvider
+        ? JSON.stringify([reference.provider_type ?? '', reference.model])
+        : reference.model;
+      let group = groups.get(key);
       if (!group) {
         group = {
           model: reference.model,
+          ...(byProvider && reference.provider_type
+            ? { provider_type: reference.provider_type }
+            : {}),
           status: reference.status,
           retires_at: reference.retires_at,
           pipes: [],
         };
-        groups.set(reference.model, group);
+        groups.set(key, group);
       }
       if (isRetired(reference, now)) group.status = 'retired';
       group.retires_at = earliestRetirement([group, reference]);
@@ -109,7 +121,10 @@ export function groupByRemovedModel(
     }
   }
   return [...groups.values()].sort(
-    (a, b) => timeOf(a.retires_at) - timeOf(b.retires_at) || a.model.localeCompare(b.model)
+    (a, b) =>
+      timeOf(a.retires_at) - timeOf(b.retires_at) ||
+      a.model.localeCompare(b.model) ||
+      (a.provider_type ?? '').localeCompare(b.provider_type ?? '')
   );
 }
 

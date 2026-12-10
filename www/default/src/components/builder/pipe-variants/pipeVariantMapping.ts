@@ -12,7 +12,10 @@ import {
   realtimeFromCanvas,
   routerEnabledFromCanvas,
   storedProviderUrl,
+  withoutRouter,
+  withRouterSpliced,
 } from '../../../pages/EditPipePage/pipeMappingHelpers';
+import type { ChainNode } from '../../../pages/EditPipePage/pipeMappingHelpers';
 import { applySnapshotToFormData, snapshotFromFormData } from './pipeVariantSnapshot';
 import type { PipeSnapshot } from './pipeVariantSnapshot';
 import type { PipeVariantMeta, PipeVariantOverridesWire } from './usePipeVariantSnapshots';
@@ -224,6 +227,34 @@ export function withRouterEnabledFrom(canvas: unknown, source: unknown): unknown
     return { ...node, config: { ...config, enabled } };
   });
   return changed ? { ...canvas, nodes: next } : canvas;
+}
+
+const routerNode = (nodes: CanvasNodes): ChainNode | undefined =>
+  nodes.find(node => node?.type === 'pipe-router') as ChainNode | undefined;
+
+/**
+ * `canvas` with `source`'s Router state, where `previousSource` is the source
+ * canvas before its edit. A Router added on `source` is spliced into `canvas`; one
+ * deleted there (present in `previousSource`, gone from `source`) is removed,
+ * its children re-linked to its parent as a canvas delete does; otherwise the
+ * enable flag is copied. Save reads the Router from the base canvas.
+ */
+export function withRouterFrom(canvas: unknown, source: unknown, previousSource: unknown): unknown {
+  const sourceNodes = canvasNodes(source);
+  const nodes = canvasNodes(canvas);
+  if (!sourceNodes || !nodes || !isCanvasObject(canvas)) {
+    return withRouterEnabledFrom(canvas, source);
+  }
+  const sourceRouter = routerNode(sourceNodes);
+  const router = routerNode(nodes);
+  if (sourceRouter) {
+    return router
+      ? withRouterEnabledFrom(canvas, source)
+      : { ...canvas, nodes: withRouterSpliced(nodes as ChainNode[], sourceRouter) };
+  }
+  const previousNodes = canvasNodes(previousSource);
+  if (!router || !previousNodes || !routerNode(previousNodes)) return canvas;
+  return { ...canvas, nodes: withoutRouter(nodes as ChainNode[], router) };
 }
 
 /** Strip a provider's version prefix from a wire `endpoint_path`. */

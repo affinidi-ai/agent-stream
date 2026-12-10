@@ -321,9 +321,24 @@ itself, unless the retirement guard holds it back for an operator. Only
 appliances with `refresh_url` set, which by default means Atlas-managed ones,
 check or install; without it, update `llm.json` by hand. An operator can run a
 refresh at any time with `POST /api/v1/llm-providers/refresh`, which skips the
-guard, and switch the mode with `PUT /api/v1/llm-providers/refresh/mode`. The
-dashboard shows the installed version and offers no install, review or rollback
-control.
+guard, and switch the mode with `PUT /api/v1/llm-providers/refresh/mode`. A
+refresh body of `{"version_id": "..."}` installs only that publication: when the
+source now serves another, the refresh answers `409` and installs nothing. The
+body may also name the reviewed `publication_sequence` and `sha256`; when the
+source serves another sequence or catalog under that `version_id`, the refresh
+also answers `409`. Before either `409` answers, the appliance checks the source
+again and records what it serves now as the pending publication, so **Update
+available** and its review offer that one at once. If that check fails, the
+`409` still answers, the failure is logged at `warn`, and the old pending
+publication stays until the next check. On
+Models > Built-in Models, holders of `llm_catalog.edit` see the installed
+version and an **Automatically apply model list** strip to choose **Manual** or
+**Automatic**. In manual mode, a pending publication shows **Update available ·
+{version}**, which opens a review of the
+models it adds, deprecates and retires and the Surfaces that use them, with an
+install button that calls `POST /api/v1/llm-providers/refresh` with the reviewed
+`version_id`, `publication_sequence` and `sha256`. The strip is hidden when `refresh_url` is unset. The dashboard has
+no rollback control.
 
 A refresh replaces the models and prices of built-in providers, so keep local
 prices in a Surface's declared price or its `cost_tracking` override, and
@@ -356,12 +371,15 @@ local providers in `custom_llm.json`, which a refresh never touches.
   instance's next check does.
 - `GET /api/v1/llm-providers/refresh/review` downloads the pending
   publication and runs the checks an install applies, without installing it,
-  and answers `version`, `version_id`, `providers` (per provider, the models
+  and answers `version`, `version_id`, `publication_sequence`, `sha256` (the
+  catalog digest the manifest names), `providers` (per provider, the models
   it adds, each with its `status` and any `deprecated_at`, `retires_at` and
   `replacement`, and whether the provider is `installed` and `switched_on`),
   `new_model_count` (active new models of switched-on providers only; an
   install adds the others disabled), `removed_models` (installed models it
-  newly marks deprecated or retired) and `affected_pipes` (the Surfaces the
+  newly marks deprecated or retired, and enabled `active` models a provider it
+  lists omits, which the install removes; those carry `omitted: true` and
+  `status: retired` with no dates, and come first) and `affected_pipes` (the Surfaces the
   caller may list that use them). A new provider whose id matches a custom
   provider is left out, as the install skips it. `affected_pipes` is empty
   unless the caller's role holds `pipes.view` and the access token used, if
@@ -654,7 +672,7 @@ check within five minutes.
 
   | `outcome` | Recipients | Content |
   | --- | --- | --- |
-  | `installed` | Every approved, not deleted dashboard user | Title "Model catalog updated to v{version}"; text "Model catalog v{version}, published {date}, was installed automatically." ("was installed." for `POST /api/v1/llm-providers/refresh`). `models`: installed models the list newly marks deprecated or retired. For holders of `pipes.view`, when Surfaces use one of those models, the text adds "Surfaces on this appliance are unchanged and still working.", says action is needed, and asks the user to choose another model before the retirement date without suggesting one. Models are listed earliest `retires_at` first. With one Surface, the text names it, the model and the date. With up to 5 Surfaces, it names the Surfaces using each model and that model's date. With more, it gives a Surface count and date for the first 3 models, then how many more models are retiring. `link` is `/llm`, the LLM Surfaces list. When no Surface is affected, the text adds "No Surface on this appliance is affected. No action needed." and carries no `link`. Holders of `llm_catalog.edit` also get `overwritten` (`provider`, `model`, `field`): local edits to built-in models the install replaced. |
+  | `installed` | Every approved, not deleted dashboard user | Title "Model catalog updated to v{version}"; text "Model catalog v{version}, published {date}, was installed automatically." ("was installed." for `POST /api/v1/llm-providers/refresh`). `models`: installed models the list newly marks deprecated or retired, and enabled `active` models it omits, which the install removed. For holders of `pipes.view`, when Surfaces use one of those models, the text adds "Surfaces on this appliance are unchanged and still working.", says action is needed, and asks the user to choose another model before the retirement date without suggesting one. A removed model is said to have been "removed from the model list" and has no date, so it is listed after the dated ones. Models are listed earliest `retires_at` first. With one Surface, the text names it, the model and the date. With up to 5 Surfaces, it names the Surfaces using each model and that model's date. With more, it gives a Surface count and date for the first 3 models, then how many more models are retiring. `link` is `/llm`, the LLM Surfaces list. When no Surface is affected, the text adds "No Surface on this appliance is affected. No action needed." and carries no `link`. Holders of `llm_catalog.edit` also get `overwritten` (`provider`, `model`, `field`): local edits to built-in models the install replaced. |
   | `available` | Approved, not deleted holders of `llm_catalog.edit` | Manual mode only. Title "New model list {version} available"; the text says the list is not installed until a catalog editor installs it with `POST /api/v1/llm-providers/refresh`, and that Surfaces keep their configured models. |
   | `held_back` | Approved, not deleted holders of `llm_catalog.edit` | `reason` (`retirement`), `models` that tripped the guard and `surfaces`. |
   | `failed` | Approved, not deleted holders of `llm_catalog.edit` | The text names what stopped the install. |
