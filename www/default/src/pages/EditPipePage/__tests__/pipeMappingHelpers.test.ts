@@ -2046,6 +2046,26 @@ describe('Config JSON apply saves routing_enabled from the canvas it leaves', ()
     expect(reseeded.nodes.some((n: any) => n.type === 'pipe-web-search')).toBe(false);
   });
 
+  it.each([
+    ['enables routing', { ...EMPTY_PIPE_FORM }],
+    [
+      'leaves routing unchanged',
+      load({ canvas: routedCanvas(true), routing_enabled: true, routing_rules: rules }),
+    ],
+  ])(
+    'splices the Router into the request chain when a wire paste without a canvas %s',
+    (_name, form) => {
+      const { reseeded } = applyAndSave(form, {
+        paste: () => ({ ...wireEnable, routing_rules: rules }),
+        saves: () => true,
+      });
+
+      const router = reseeded.nodes.find((n: any) => n.type === 'pipe-router');
+      expect(router?.parentId).toBe('pipe-source');
+      expect(reseeded.nodes.some((n: any) => n.parentId === 'pipe-router')).toBe(true);
+    }
+  );
+
   describe('with the form flag following the live canvas Router', () => {
     const routedForm = load({
       canvas: routedCanvas(true),

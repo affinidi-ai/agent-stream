@@ -4,7 +4,7 @@ import {
   flattenSourceAuth,
   readSourceAuthFromNode,
 } from '../../components/builder/elements/caller-auth/sourceAuthMapping';
-import type { PipeConfigLike } from '../../components/builder/elements/pipe';
+import { nodesFromPipe, type PipeConfigLike } from '../../components/builder/elements/pipe';
 import type { PipeUsageLimitEntry } from '../../components/builder/PipeBuilderPanel';
 import type { CanvasNode } from '../../components/builder/SurfaceCanvas';
 import { llmToolSlotPosition } from '../../components/builder/elements/pipe/definitions';
@@ -1537,14 +1537,23 @@ export function mergeImportedPipeConfig(
   // A wire paste without a node list is a Surface configured outside the
   // canvas: its canvas is what load builds from that config alone, so a canvas
   // block the paste leaves out or turns off does not survive from the live one.
+  // It starts from the spine the reseed builds, so a Router spliced below joins
+  // the request chain instead of being appended without a parent.
   const base = ownCanvas
     ? (merged as { canvas?: unknown }).canvas
     : wire
-      ? reconcilePipeCanvasGuards({ nodes: [] }, {
-          ...(obj as unknown as PipeConfig),
-          routing_enabled: false,
-          routing_rules: [],
-        } as PipeConfig)
+      ? reconcilePipeCanvasGuards(
+          buildCanvasBlob(
+            nodesFromPipe(
+              buildPipeForCanvas({ ...merged, canvas: undefined } as PipeFormData, '', '')
+            )
+          ),
+          {
+            ...(obj as unknown as PipeConfig),
+            routing_enabled: false,
+            routing_rules: [],
+          } as PipeConfig
+        )
       : liveCanvas;
   const routingEdited =
     merged.routing_enabled !== current.routing_enabled ||

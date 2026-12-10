@@ -392,7 +392,8 @@ has a node list. A Config JSON apply (`mergeImportedPipeConfig`) starts from the
 canvas (`getCanvasBlob`), so a Surface with no saved canvas still has a node list; a pasted
 canvas replaces it only when it differs from the one the Config view shows, and a wire-shaped
 paste without one gets only the nodes its own config needs, as load builds them, so a block
-the paste leaves out does not survive from the live canvas. An apply that changes
+the paste leaves out does not survive from the live canvas; it starts from the `nodesFromPipe`
+spine, so a Router added or kept there is spliced into the request chain. An apply that changes
 `routing_enabled` or `routing_rules` adds, toggles or removes the Router to match, as load
 would: present while routing is on or has rules, spliced as an edge drop places it. An apply
 that leaves both unchanged keeps the live canvas's Router, so one deleted on the canvas stays
