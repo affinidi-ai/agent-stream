@@ -469,7 +469,8 @@ answers `available: true`:
   is open, except while it follows an automatic install, so a list found pending later shows
   **Update available** without a reload, and a list installed elsewhere (the daily check in
   automatic mode, another editor) reloads the providers and drops the page's last-install
-  review;
+  review. That includes the first list on an appliance that had none installed, and a change
+  back to none;
 - above the table, the **Automatically apply model list** strip (`UpdateModeStrip.tsx`,
   `llm-update-mode`): one description for both modes (`llm-update-mode-description`,
   `UPDATE_MODE_DESCRIPTION`) and inline **Manual** / **Automatic** radios (`form-check-inline`, as on

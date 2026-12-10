@@ -103,8 +103,11 @@ const LlmProvidersPage: React.FC = () => {
 
   /** The pending publication the page last saw; a review for any other one is dropped. */
   const pendingRef = useRef<string | null>(null);
-  /** The installed version the page last saw; another one means a list was installed elsewhere. */
-  const installedRef = useRef<string | null>(null);
+  /**
+   * The installed version the page last saw (`null`: none installed; `undefined`: no status
+   * seen yet); another one means a list was installed or rolled back elsewhere.
+   */
+  const installedRef = useRef<string | null | undefined>(undefined);
 
   const loadReview = useCallback(
     async (versionId: string) => {
@@ -144,12 +147,12 @@ const LlmProvidersPage: React.FC = () => {
 
   // A list installed outside this page (the daily check, another editor): reload the
   // providers and drop the review of this page's last install, which no longer applies.
-  const installedVersion = status?.installed_version ?? null;
+  const installedVersion = status ? (status.installed_version ?? null) : undefined;
   useEffect(() => {
-    if (installedVersion === null) return;
+    if (installedVersion === undefined) return;
     const seen = installedRef.current;
     installedRef.current = installedVersion;
-    if (seen === null || seen === installedVersion) return;
+    if (seen === undefined || seen === installedVersion) return;
     setInstalledReview(null);
     setPreviousVersion(null);
     loadProviders();
@@ -175,7 +178,7 @@ const LlmProvidersPage: React.FC = () => {
       try {
         next = (await apiClient.get<RefreshStatus>('/llm-providers/refresh')).data;
         // This follow-up reloads the providers itself once it ends.
-        installedRef.current = next.installed_version ?? installedRef.current;
+        installedRef.current = next.installed_version ?? null;
         setStatus(next);
       } catch {
         // A failed poll is retried until the last one.
