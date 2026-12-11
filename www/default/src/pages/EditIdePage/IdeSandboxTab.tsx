@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiClient } from '../../api';
+import { pipeApiPath } from '../../utils/apiPath';
 import type { CanvasNode } from '../../components/builder/SurfaceCanvas';
 import { RouteListenerBanner } from '../../components/builder/elements/_shared/RouteListenerSection';
 import {
@@ -119,8 +120,8 @@ const IdeSandboxTab: React.FC<IdeSandboxTabProps> = ({
     setError(null);
     try {
       const [previewRes, bootstrapRes] = await Promise.all([
-        apiClient.fetch(`/api/v1/pipes/${pipeId}/ide-catalog/preview`),
-        apiClient.fetch(`/api/v1/pipes/${pipeId}/ide-catalog/bootstrap`),
+        apiClient.fetch(pipeApiPath(pipeId, '/ide-catalog/preview')),
+        apiClient.fetch(pipeApiPath(pipeId, '/ide-catalog/bootstrap')),
       ]);
       if (!previewRes.ok) {
         const body = await previewRes.json().catch(() => ({}));

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { apiClient, type PipeTemplate } from '../api';
+import { pipeApiPath } from '../utils/apiPath';
 import { showToast } from '../utils/toaster';
 import { getRandomWord } from '../utils/stringUtils';
 import { useApp } from '../context/AppContext';
@@ -182,7 +183,7 @@ const EditIdePage: React.FC = () => {
             apiClient.fetch('/api/v1/config/surface-routing'),
             apiClient.fetch('/api/v1/pipes'),
             !isNew && pipeId
-              ? apiClient.fetch(`/api/v1/pipes/${pipeId}`)
+              ? apiClient.fetch(pipeApiPath(pipeId))
               : Promise.resolve(null as Response | null),
             apiClient.fetch('/api/v1/jwt-verification-strategies'),
             apiClient.fetch('/api/v1/pipes/config'),
@@ -424,7 +425,7 @@ const EditIdePage: React.FC = () => {
         createdAt: nextCreatedAt,
       });
 
-      const res = await apiClient.fetch(isNew ? '/api/v1/pipes' : `/api/v1/pipes/${id}`, {
+      const res = await apiClient.fetch(isNew ? '/api/v1/pipes' : pipeApiPath(id), {
         method: isNew ? 'POST' : 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -463,7 +464,7 @@ const EditIdePage: React.FC = () => {
   const handleDelete = useCallback(async () => {
     if (isNew || !pipeId) return;
     try {
-      const res = await apiClient.fetch(`/api/v1/pipes/${pipeId}`, { method: 'DELETE' });
+      const res = await apiClient.fetch(pipeApiPath(pipeId), { method: 'DELETE' });
       if (res.ok) {
         showToast('success', 'IDE surface deleted');
         navigate('/ide');

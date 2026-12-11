@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClient } from '../../../api';
+import { pipeApiPath } from '../../../utils/apiPath';
 import type { integrationIntegration } from '../../../components/connection-points/IntegrationsStep';
 import type { LLMProvider, PipeConfig, PipeFormData, RoutingConfig } from '../types';
 import { EMPTY_PIPE_FORM } from '../types';
@@ -82,7 +83,7 @@ export function usePipeForm(args: UsePipeFormArgs): PipeForm {
 
   const reloadPipe = useCallback(async () => {
     try {
-      const response = await apiClient.fetch(`/api/v1/pipes/${pipeId}`);
+      const response = await apiClient.fetch(pipeApiPath(pipeId ?? ''));
       if (!response.ok) {
         throw new Error('Failed to load pipe');
       }

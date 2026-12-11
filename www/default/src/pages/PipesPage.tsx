@@ -5,6 +5,7 @@ import { WS_NONE, WS_DASHBOARD } from '../utils/wsSubscriptions';
 import { useNavigate } from 'react-router-dom';
 import { usePermissions } from '../context/PermissionsContext';
 import { apiClient } from '../api';
+import { pipeApiPath } from '../utils/apiPath';
 import { timeAgo } from '../utils/stringUtils';
 import { DeleteButton } from '../components/shared/DeleteButton';
 import SearchInput from '../components/shared/SearchInput';
@@ -246,7 +247,7 @@ const PipesPage: React.FC = () => {
       if (!proceed) return;
     }
     try {
-      const response = await apiClient.fetch(`/api/v1/pipes/${pipeId}`, {
+      const response = await apiClient.fetch(pipeApiPath(pipeId), {
         method: 'DELETE',
       });
 

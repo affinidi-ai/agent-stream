@@ -200,6 +200,12 @@ buttons, empty states, list/table, page shell) and a new-page recipe, see
     before a delete cannot approve the kept record by resending the status it loaded. The
     page encodes the route's user id in every API path and shows the delete button only for
     the user it loaded.
+16. An id that reaches an API path, above all one read from the page address with
+    `useParams`, is encoded with `encodeURIComponent`: React Router turns `%2F` in a route
+    parameter back into `/`. Surface paths are built with `pipeApiPath`
+    (`utils/apiPath.ts`). `apiClient` refuses a path with a `.` or `..` segment
+    (`isConfinedApiPath`), also percent-encoded or split by a backslash, so an unencoded id
+    cannot aim a call at another endpoint.
 
 ## Surface builder
 
