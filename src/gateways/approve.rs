@@ -190,32 +190,45 @@ pub async fn approve_gateway<
 
     info!("  Using mediator from OOB connection point: {}", gw_mediator_did);
 
-    // Create gateway connection point (for receiving from acceptor)
-    let gateway_cp_id = uuid::Uuid::new_v4().to_string();
+    // The gateway connection point (for receiving from acceptor) is the one the invitation
+    // reserved, else a new one
+    let (gateway_cp_id, reserved_did) = permanent_connection_point(&connection_point);
+    let reserved = reserved_did.is_some();
     if !scope_allows_resource(resource_scope, tenant_context, ResourceKind::ConnectionPoints, &gateway_cp_id) {
         return Err((StatusCode::FORBIDDEN, "Connection point is outside this token's permitted scope".to_string()));
     }
 
-    let (gateway_cp_did, _gateway_cp_secrets, _gateway_cp_doc) =
-        crate::gateways::connection_points::handlers::generate_connection_point_identity(
-            &gateway_cp_id,
-            &network_config.did.domain,
-            std::path::Path::new(
-                &bootstrap_config
-                    .storage_paths
-                    .connection_points,
-            ),
-            &gw_mediator_url,
-            &connection_point.did_method,
-            #[cfg(feature = "didwebvh")]
-            log_storage.clone(),
-            #[cfg(feature = "didwebvh")]
-            identity_store.clone(),
-        )
-        .await
-        .map_err(|e| {
-            (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to generate gateway connection point identity: {}", e))
-        })?;
+    let gateway_cp_did = match reserved_did {
+        Some(did) => {
+            info!("  Using the permanent DID reserved with the connection point: {}", did);
+            did
+        }
+        None => {
+            crate::gateways::connection_points::handlers::generate_connection_point_identity(
+                &gateway_cp_id,
+                &network_config.did.domain,
+                std::path::Path::new(
+                    &bootstrap_config
+                        .storage_paths
+                        .connection_points,
+                ),
+                &gw_mediator_url,
+                &connection_point.did_method,
+                #[cfg(feature = "didwebvh")]
+                log_storage.clone(),
+                #[cfg(feature = "didwebvh")]
+                identity_store.clone(),
+            )
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Failed to generate gateway connection point identity: {}", e),
+                )
+            })?
+            .0
+        }
+    };
 
     // Store acceptor's secure DID in oob_message for ACL setup when listener starts
     let acceptor_secure_did = pending_conn
@@ -245,12 +258,20 @@ pub async fn approve_gateway<
         .did_method
         .clone();
 
-    cp_store
-        .create(&gateway_connection_point)
-        .await
-        .map_err(|e| {
-            (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to create gateway connection point: {}", e))
-        })?;
+    // A reserved record fails to store if the invitation that reserved it was deleted
+    // meanwhile, together with the keys of its reservation.
+    let stored = if reserved {
+        cp_store
+            .create_reserved(&gateway_connection_point, &connection_point.id)
+            .await
+    } else {
+        cp_store
+            .create(&gateway_connection_point)
+            .await
+    };
+    stored.map_err(|e| {
+        (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to create gateway connection point: {}", e))
+    })?;
 
     info!("  ✓ Gateway connection point {} created", gateway_cp_id);
 
@@ -348,4 +369,64 @@ pub async fn approve_gateway<
     info!("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
 
     Ok(Json(gateway))
+}
+
+/// The id of the inviter's permanent connection point and, when the invitation reserved
+/// it at creation, its DID. Without a reservation the id is new and the DID still has to
+/// be minted.
+fn permanent_connection_point(
+    connection_point: &crate::gateways::connection_points::types::GatewayConnectionPoint
+) -> (String, Option<String>) {
+    match &connection_point.reserved_permanent {
+        Some(reserved) => (reserved.cp_id.clone(), Some(reserved.did.clone())),
+        None => (uuid::Uuid::new_v4().to_string(), None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gateways::connection_points::types::{ConnectionPointType, GatewayConnectionPoint, ReservedPermanent};
+
+    fn invitation(reserved: Option<ReservedPermanent>) -> GatewayConnectionPoint {
+        let mut point = GatewayConnectionPoint::new(
+            "gw-self".into(),
+            "med".into(),
+            "did:peer:2.test-invitation".into(),
+            "Partner".into(),
+            String::new(),
+            String::new(),
+            String::new(),
+            serde_json::json!({}),
+            None,
+            ConnectionPointType::User,
+            "s3cret".into(),
+        );
+        point.reserved_permanent = reserved;
+        point
+    }
+
+    #[test]
+    fn approval_uses_the_permanent_did_the_connection_point_reserved() {
+        let reserved = ReservedPermanent {
+            cp_id: "cp-permanent".into(),
+            did: "did:peer:2.test-permanent".into(),
+            mediator_id: "med".into(),
+            mediator_did: "did:web:mediator.example".into(),
+            consumed: false,
+        };
+
+        assert_eq!(
+            permanent_connection_point(&invitation(Some(reserved))),
+            ("cp-permanent".to_string(), Some("did:peer:2.test-permanent".to_string()))
+        );
+    }
+
+    #[test]
+    fn approval_without_a_reservation_mints_a_new_permanent_did() {
+        let (id, did) = permanent_connection_point(&invitation(None));
+
+        assert_eq!(did, None);
+        assert!(uuid::Uuid::parse_str(&id).is_ok(), "{id}");
+    }
 }

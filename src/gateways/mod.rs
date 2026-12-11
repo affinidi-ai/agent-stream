@@ -4,6 +4,7 @@ pub mod did_cache;
 pub mod filesystem;
 pub mod handlers;
 pub mod marketplace_cache;
+pub mod mediator_access;
 pub mod pending_connections;
 pub mod store;
 pub mod surface_cache;

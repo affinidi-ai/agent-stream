@@ -1,0 +1,80 @@
+branch: fix/explicit-allow-mediator-access
+changes:
+  added:
+    - timestamp: '2026-12-07T12:00:00.000Z'
+      title: Pause pairing until the mediator admits the new DIDs
+      description: >-
+        `POST /api/v1/connection-points` and `POST /api/v1/gateways/connect-via-oob` accept
+        `await_mediator_access`. The Connection Point or gateway is then stored with its DIDs
+        minted but nothing sent to the mediator, and the response carries `mediator_access`
+        listing the DIDs to admit and when the invitation expires. `POST
+        /api/v1/connection-points/{id}/continue` and `POST /api/v1/gateways/{id}/continue`
+        check each DID and carry on once the mediator admits them; `409` names the DID the
+        mediator still refuses, `410` means the invitation expired and `502` means the check
+        could not be made. `GET /api/v1/connection-points/{id}/mediator-access` and
+        `GET /api/v1/gateways/{id}/mediator-access` return the awaited DIDs again. A paused
+        gateway has status `awaiting-mediator-access`, and a pause survives a restart until
+        its invitation expires. The dashboard shows the DIDs to allow only after a refusal,
+        offers Continue on Connections, and resumes from a link.
+    - timestamp: '2026-12-07T12:00:01.000Z'
+      title: Report which DID methods a new Connection Point can use
+      description: >-
+        `GET /api/v1/connection-points/did-methods` returns the DID domain, whether it is local
+        or loopback, whether a did:web can resolve there at all, and the recommended method
+        (`peer` on a local domain, else `web`). Every mediator in `GET /api/v1/mediators`,
+        `/{id}` and `/compatible` now carries `endpoint_is_local` and `endpoint_is_loopback`, read
+        from its stored DID document. Both dashboard wizards preselect the recommended method and disable Web and
+        WebVH, with the reason, when a mediator on another machine, hosted or on the private
+        network, cannot reach a loopback DID domain.
+        Add Gateway asks for the invitation link first, then disables Web and WebVH, with the
+        reason, when this gateway's DID domain is loopback and the inviter's mediator, read from
+        the link's host, cannot reach it.
+    - timestamp: '2026-12-07T12:00:06.000Z'
+      title: Pause adding an explicit_allow mediator until it admits the DID
+      description: >-
+        Adding a mediator that admits only listed DIDs no longer ends in an error. The Add
+        Mediator wizard saves the mediator, then checks sign-in with the mediator's own
+        did:peer through the new `POST /api/v1/mediators/{id}/check-access`. A refusal shows
+        the DID to add to the allow list, and Continue Later keeps the mediator as
+        `awaiting_mediator_access`. Mediators lists it as waiting for mediator access, with
+        Continue, and a trust ping on it answers `waiting_for_mediator_access` instead of
+        failing. `POST /api/v1/mediators/check-auth` no longer signs in with this instance's
+        issuer DID, which the mediator refused as unknown, and only validates the DID
+        document.
+  changed:
+    - timestamp: '2026-12-07T12:00:02.000Z'
+      title: Wait for approval until the invitation expires
+      description: >-
+        An accepted invitation no longer expires after one hour: the acceptor waits until the
+        invitation expires, at most 7 days. When the Connection Point waits for mediator
+        access (`await_mediator_access`), the inviter reserves the permanent DID of the
+        pairing when it creates it instead of minting one at connection setup and approval. An invitation that is used, expired, disabled or missing is now
+        answered with `connection-rejected` instead of being dropped without a reply.
+    - timestamp: '2026-12-07T12:00:03.000Z'
+      title: Refuse a did:web or did:webvh a mediator on another machine can't reach
+      description: >-
+        Creating a Connection Point or accepting an invitation with a did:web or did:webvh on
+        a loopback DID domain through a mediator that is not on this machine now answers `400` with
+        `did_method_unreachable` before any DID or record is written, and so does a did:web on a
+        `localhost` name through any mediator. `POST .../continue` answers `502` when the
+        mediator cannot fetch a DID's document, naming did:peer for a did:web or did:webvh on a
+        local domain, instead of reporting the DID as refused. Credential delegation and OAuth
+        callbacks use the inbound HTTPS address when the DID domain is a `localhost` name.
+  fixed:
+    - timestamp: '2026-12-07T12:00:04.000Z'
+      title: Pair through an explicit_allow mediator without being refused at sign-in
+      description: >-
+        The account ACL update sent to a mediator names only `accessListMode` and
+        `anonReceive`. Naming other flags made a mediator that runs `explicit_allow` refuse the
+        whole update, so pairing failed with a WebSocket timeout and no way to continue. A
+        refused update is now logged with the mediator's reason.
+    - timestamp: '2026-12-07T12:00:05.000Z'
+      title: Name the HTTP listener as the DID domain of a fresh local instance
+      description: >-
+        `scripts/_prepare.sh` sets `did.domain` of a local instance with no public URL to
+        `localhost:<http_port>` instead of leaving the `YOUR_DOMAIN` placeholder, so a new local
+        instance defaults to did:peer in the dashboard. A `did.domain` that is still
+        `YOUR_DOMAIN`, or is an IP address, is logged once at startup.
+  removed: []
+  security: []
+  breaking: []

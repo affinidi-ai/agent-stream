@@ -222,3 +222,12 @@ export function validateTargetEndpoint(input: unknown): UrlValidationResult {
   }
   return validateUrl(input, { allowedSchemes: ['http', 'https'] });
 }
+
+/** A pasted link as the wizards use it: percent-decoded when it can be, else unchanged. */
+export function decodeUrlInput(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}

@@ -138,6 +138,10 @@ deny is final. On traffic from peer appliances, Trust Fabric policy runs first.
 | **Fabric** | The set of appliances connected through Connection Points over DIDComm, with Mediators relaying messages. LLM Surface traffic does not cross it. _Avoid: mesh, federation, cluster._ |
 | **Connection Point** | A DIDComm endpoint, with its own DID and keys, through which this appliance exchanges messages with a peer via a Mediator. Created on both sides when two appliances pair from an out-of-band invitation. Distinct from an Access Point. |
 | **Mediator** | A DIDComm relay that delivers messages between appliances. |
+| **Mediator access pause** | A stop before the first Mediator call, when pairing or creating a Connection Point for a Mediator that admits only listed DIDs. The DIDs to admit are shown, and Continue checks them once listed. |
+| **DID domain** | The `did.domain` setting: the `host[:port]` a `did:web` or `did:webvh` of this appliance is served from. A fresh local instance names its HTTP listener (`localhost:<http_port>`). |
+| **Hosted Mediator** | A Mediator whose HTTP endpoint is not on this machine or a private network, so it cannot fetch a DID document served from a loopback DID domain. |
+| **Local Mediator** | A Mediator whose HTTP endpoint is on this machine or a private network, such as the one `make mediator-up` starts. |
 | **Gateway record** | A stored record of one appliance in the Fabric: this appliance (the **self gateway**) or a peer (a **remote gateway**). Listed on the Gateways tab of the Connections page. |
 
 ## Terms and consent

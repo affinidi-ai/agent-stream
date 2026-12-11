@@ -3,7 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { Tab, Tabs } from 'react-bootstrap';
 import { apiClient } from '../api';
 import { integrationIntegration } from '../components/connection-points/IntegrationsStep';
-import OverviewTab from './EditGatewayPage/OverviewTab';
+import OverviewTab, { GatewayFormStatus } from './EditGatewayPage/OverviewTab';
 import PublishingTab from './EditGatewayPage/PublishingTab';
 import RemoteTab from './EditGatewayPage/RemoteTab';
 import GatewayIntegrationsTab from './EditGatewayPage/GatewayIntegrationsTab';
@@ -15,7 +15,7 @@ interface GatewayForm {
   description: string;
   did: string;
   gateway_type: 'self' | 'remote';
-  status: 'active' | 'disabled';
+  status: GatewayFormStatus;
   exposed_channels?: string[];
   integrations?: integrationIntegration[];
 }
@@ -247,7 +247,9 @@ const EditGatewayPage: React.FC = () => {
           description: form.description,
           did: form.did,
           gateway_type: form.gateway_type,
-          status: form.status,
+          ...(form.status === 'active' || form.status === 'disabled'
+            ? { status: form.status }
+            : {}),
         };
         if (isEditMode) {
           await apiClient.put(`/gateways/${id}`, gatewayData);

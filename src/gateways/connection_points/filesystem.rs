@@ -39,9 +39,38 @@ impl FileSystemConnectionPointStore {
         })
     }
 
-    /// Clean up orphaned connection point directories (those without metadata.json)
-    /// These are leftover DID secret folders from failed or incomplete connection attempts
+    /// Clean up orphaned connection point directories (those without a stored record).
+    /// These are leftover DID secret folders from failed or incomplete connection attempts.
+    ///
+    /// The permanent connection point a paused pairing minted ahead of the pairing has keys
+    /// but no record of its own until the pairing completes; its directory is kept while a
+    /// stored connection point still names it as its `reserved_permanent`. Nothing is
+    /// removed while a stored record cannot be read, since it may name a directory.
     pub async fn cleanup_orphaned_directories(&self) -> Result<usize> {
+        // Holds the lock `create_reserved` takes, so a reservation being created can't be mistaken for an orphan.
+        let _guard = self
+            .invitation_mutation
+            .lock()
+            .await;
+        let reserved: std::collections::HashSet<String> = self
+            .list_all_checked()
+            .await?
+            .into_iter()
+            .filter_map(|point| {
+                point
+                    .reserved_permanent
+                    .map(|reserved| reserved.cp_id)
+            })
+            .collect();
+        self.remove_orphaned_directories(&reserved)
+            .await
+    }
+
+    /// Removes the key directories with no record that no name in `reserved` keeps.
+    async fn remove_orphaned_directories(
+        &self,
+        reserved: &std::collections::HashSet<String>,
+    ) -> Result<usize> {
         use tracing::{info, warn};
 
         let mut cleaned = 0;
@@ -72,9 +101,20 @@ impl FileSystemConnectionPointStore {
                 let base_json = self
                     .base_path
                     .join(format!("{}.json", dir_name.to_string_lossy()));
+                let base_json_enc = self
+                    .base_path
+                    .join(format!("{}.json.enc", dir_name.to_string_lossy()));
 
-                // If no metadata.json inside AND no {id}.json at base level, this is orphaned
-                if !metadata_path.exists() && !base_json.exists() {
+                // If no metadata.json inside AND no {id}.json[.enc] at base level, this is orphaned
+                if !metadata_path.exists()
+                    && !base_json.exists()
+                    && !base_json_enc.exists()
+                    && !reserved.contains(
+                        dir_name
+                            .to_string_lossy()
+                            .as_ref(),
+                    )
+                {
                     info!("Cleaning up orphaned connection point directory: {:?}", dir_name);
 
                     match tokio::fs::remove_dir_all(&path).await {
@@ -171,7 +211,95 @@ impl ConnectionPointStore for FileSystemConnectionPointStore {
         &self,
         id: &str,
     ) -> Result<()> {
-        self.storage.delete(id).await
+        let _guard = self
+            .invitation_mutation
+            .lock()
+            .await;
+        let previous = self.storage.get(id).await;
+        self.storage
+            .delete(id)
+            .await?;
+        // A reservation never paired leaves keys with no record of their own: remove them.
+        // A permanent record that is stored keeps its keys.
+        if let Ok(Some(record)) = &previous
+            && let Some(reserved) = &record.reserved_permanent
+            && !reserved.consumed
+            && self
+                .storage
+                .get(&reserved.cp_id)
+                .await
+                .is_ok_and(|permanent| permanent.is_none())
+        {
+            match tokio::fs::remove_dir_all(
+                self.base_path
+                    .join(&reserved.cp_id),
+            )
+            .await
+            {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => tracing::warn!(
+                    connection_point_id = %reserved.cp_id,
+                    %e,
+                    "Could not remove the keys of a reservation that was never paired"
+                ),
+            }
+        }
+        Ok(())
+    }
+
+    async fn create_reserved(
+        &self,
+        connection_point: &GatewayConnectionPoint,
+        reserving_id: &str,
+    ) -> Result<()> {
+        let _guard = self
+            .invitation_mutation
+            .lock()
+            .await;
+        let Some(mut reserving) = self
+            .storage
+            .get(reserving_id)
+            .await?
+        else {
+            anyhow::bail!("connection point {reserving_id} that reserved this permanent DID was deleted");
+        };
+        self.storage
+            .save(connection_point)
+            .await?;
+        if let Some(reserved) = reserving
+            .reserved_permanent
+            .as_mut()
+        {
+            reserved.consumed = true;
+            self.storage
+                .save(&reserving)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn list_all_checked(&self) -> Result<Vec<GatewayConnectionPoint>> {
+        let points = self.list_all().await?;
+        let listed: std::collections::HashSet<&str> = points
+            .iter()
+            .map(|point| point.id.as_str())
+            .collect();
+        let mut dir = tokio::fs::read_dir(&self.base_path).await?;
+        while let Some(entry) = dir.next_entry().await? {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let Some(id) = name
+                .strip_suffix(".json.enc")
+                .or_else(|| name.strip_suffix(".json"))
+            else {
+                continue;
+            };
+            if !listed.contains(id) {
+                anyhow::bail!("connection point record {id} is stored but cannot be read");
+            }
+        }
+        Ok(points)
     }
 
     async fn consume_invitation(
@@ -374,5 +502,205 @@ mod tests {
         let second = store.consume_invitation(&invitation.id, "invitation-message-1", "correct-secret", now);
         let (first, second) = tokio::join!(first, second);
         assert_eq!(usize::from(first.is_ok()) + usize::from(second.is_ok()), 1);
+    }
+
+    fn paused_with_reservation(
+        now: chrono::DateTime<chrono::Utc>,
+        reserved_cp_id: &str,
+    ) -> GatewayConnectionPoint {
+        let mut paused = invitation(now);
+        paused.awaiting_mediator_access = true;
+        paused.reserved_permanent = Some(super::super::types::ReservedPermanent {
+            cp_id: reserved_cp_id.to_string(),
+            did: "did:peer:2.test-reserved".to_string(),
+            mediator_id: "mediator-1".to_string(),
+            mediator_did: "did:web:mediator.example".to_string(),
+            consumed: false,
+        });
+        paused
+    }
+
+    async fn key_dir(
+        base: &std::path::Path,
+        id: &str,
+    ) -> std::path::PathBuf {
+        let keys = base.join(id);
+        tokio::fs::create_dir_all(&keys)
+            .await
+            .unwrap();
+        tokio::fs::write(keys.join("key_0.json"), b"{}")
+            .await
+            .unwrap();
+        keys
+    }
+
+    #[tokio::test]
+    async fn cleanup_after_a_restart_keeps_the_keys_a_paused_pairing_reserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileSystemConnectionPointStore::new(dir.path().to_path_buf())
+            .await
+            .unwrap();
+        let paused = paused_with_reservation(chrono::Utc::now(), "reserved-cp");
+        store
+            .create(&paused)
+            .await
+            .unwrap();
+        let reserved_keys = key_dir(dir.path(), "reserved-cp").await;
+        let orphan_keys = key_dir(dir.path(), "orphan-cp").await;
+        drop(store);
+
+        let restarted = FileSystemConnectionPointStore::new(dir.path().to_path_buf())
+            .await
+            .unwrap();
+        let cleaned = restarted
+            .cleanup_orphaned_directories()
+            .await
+            .unwrap();
+
+        assert_eq!(cleaned, 1, "only the true orphan is removed");
+        assert!(reserved_keys.exists(), "the reserved permanent keys survive a restart");
+        assert!(!orphan_keys.exists());
+    }
+
+    #[tokio::test]
+    async fn cleanup_removes_nothing_while_a_stored_record_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileSystemConnectionPointStore::new(dir.path().to_path_buf())
+            .await
+            .unwrap();
+        let orphan_keys = key_dir(dir.path(), "might-be-reserved").await;
+        tokio::fs::write(
+            dir.path()
+                .join("unreadable.json"),
+            b"not json",
+        )
+        .await
+        .unwrap();
+
+        assert!(
+            store
+                .cleanup_orphaned_directories()
+                .await
+                .is_err()
+        );
+        assert!(orphan_keys.exists());
+    }
+
+    #[tokio::test]
+    async fn deleting_an_unpaired_paused_record_removes_its_reserved_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileSystemConnectionPointStore::new(dir.path().to_path_buf())
+            .await
+            .unwrap();
+        let paused = paused_with_reservation(chrono::Utc::now(), "never-paired");
+        store
+            .create(&paused)
+            .await
+            .unwrap();
+        let keys = key_dir(dir.path(), "never-paired").await;
+
+        store
+            .delete(&paused.id)
+            .await
+            .unwrap();
+
+        assert!(!keys.exists());
+    }
+
+    #[tokio::test]
+    async fn deleting_a_record_whose_reservation_was_consumed_keeps_the_permanent_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileSystemConnectionPointStore::new(dir.path().to_path_buf())
+            .await
+            .unwrap();
+        let mut used = paused_with_reservation(chrono::Utc::now(), "paired-cp");
+        used.reserved_permanent
+            .as_mut()
+            .unwrap()
+            .consumed = true;
+        store
+            .create(&used)
+            .await
+            .unwrap();
+        let keys = key_dir(dir.path(), "paired-cp").await;
+
+        store
+            .delete(&used.id)
+            .await
+            .unwrap();
+
+        assert!(keys.exists());
+    }
+
+    #[tokio::test]
+    async fn deleting_a_record_keeps_the_keys_of_a_permanent_record_that_was_stored() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileSystemConnectionPointStore::new(dir.path().to_path_buf())
+            .await
+            .unwrap();
+        let paused = paused_with_reservation(chrono::Utc::now(), "stored-permanent");
+        store
+            .create(&paused)
+            .await
+            .unwrap();
+        let mut permanent = invitation(chrono::Utc::now());
+        permanent.id = "stored-permanent".to_string();
+        store
+            .create_reserved(&permanent, &paused.id)
+            .await
+            .unwrap();
+        let keys = key_dir(dir.path(), "stored-permanent").await;
+
+        assert!(
+            store
+                .get(&paused.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .reserved_permanent
+                .unwrap()
+                .consumed,
+            "storing the permanent record consumes the reservation"
+        );
+
+        store
+            .delete(&paused.id)
+            .await
+            .unwrap();
+
+        assert!(keys.exists());
+    }
+
+    #[tokio::test]
+    async fn creating_the_reserved_permanent_record_after_its_reserver_was_deleted_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileSystemConnectionPointStore::new(dir.path().to_path_buf())
+            .await
+            .unwrap();
+        let paused = paused_with_reservation(chrono::Utc::now(), "late-permanent");
+        store
+            .create(&paused)
+            .await
+            .unwrap();
+        store
+            .delete(&paused.id)
+            .await
+            .unwrap();
+        let mut permanent = invitation(chrono::Utc::now());
+        permanent.id = "late-permanent".to_string();
+
+        assert!(
+            store
+                .create_reserved(&permanent, &paused.id)
+                .await
+                .is_err()
+        );
+        assert!(
+            store
+                .get("late-permanent")
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 }

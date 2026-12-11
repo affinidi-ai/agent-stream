@@ -12,6 +12,11 @@ import { Badge } from '../components/shared/Badge';
 import { EmptyState } from '../components/shared/EmptyState';
 import SearchInput from '../components/shared/SearchInput';
 
+const opensDetails = (gateway: Gateway): boolean =>
+  gateway.status !== 'awaiting-approval' && gateway.status !== 'awaiting-mediator-access';
+
+const ACTIONS_CELL_CLASS = 'd-flex flex-nowrap gap-2 align-items-center text-nowrap';
+
 const LOADING_STYLE: React.CSSProperties = {
   display: 'flex',
   justifyContent: 'center',
@@ -25,7 +30,13 @@ interface Gateway {
   description: string;
   did: string;
   gateway_type: 'self' | 'remote';
-  status: 'active' | 'disabled' | 'pending' | 'failed' | 'awaiting-approval';
+  status:
+    | 'active'
+    | 'disabled'
+    | 'pending'
+    | 'failed'
+    | 'awaiting-approval'
+    | 'awaiting-mediator-access';
   created_at: string;
   updated_at: string;
 }
@@ -46,6 +57,7 @@ interface ConnectionPoint {
   exposed_channels?: string[]; // List of channel config IDs to expose
   enabled?: boolean; // Whether the connection point is enabled
   did_method?: string;
+  awaiting_mediator_access?: boolean;
 }
 
 interface Mediator {
@@ -293,6 +305,22 @@ const GatewaysPage: React.FC<GatewaysPageProps> = ({ externalSearchTerm, onCount
     navigator.clipboard.writeText(secret);
   }, []);
 
+  const continueGateway = useCallback(
+    (id: string, event: React.MouseEvent) => {
+      event.stopPropagation();
+      navigate(`/gateways/connect?resume=${encodeURIComponent(id)}`);
+    },
+    [navigate]
+  );
+
+  const continueConnectionPoint = useCallback(
+    (id: string, event: React.MouseEvent) => {
+      event.stopPropagation();
+      navigate(`/gateways/publish?resume=${encodeURIComponent(id)}`);
+    },
+    [navigate]
+  );
+
   const isEmbedded = externalSearchTerm !== undefined;
   const canEditGateways = hasPermission('gateways.edit');
 
@@ -414,19 +442,9 @@ const GatewaysPage: React.FC<GatewaysPageProps> = ({ externalSearchTerm, onCount
                       <tr
                         key={gateway.id}
                         onClick={() => {
-                          if (
-                            gateway.status !== 'pending' &&
-                            gateway.status !== 'awaiting-approval'
-                          ) {
-                            navigate(`/gateways/${gateway.id}`);
-                          }
+                          if (opensDetails(gateway)) navigate(`/gateways/${gateway.id}`);
                         }}
-                        style={{
-                          cursor:
-                            gateway.status === 'pending' || gateway.status === 'awaiting-approval'
-                              ? 'default'
-                              : 'pointer',
-                        }}
+                        style={{ cursor: opensDetails(gateway) ? 'pointer' : 'default' }}
                       >
                         <td>{gateway.name}</td>
                         <td>
@@ -462,23 +480,37 @@ const GatewaysPage: React.FC<GatewaysPageProps> = ({ externalSearchTerm, onCount
                                 ? 'text-bg-success'
                                 : gateway.status === 'failed'
                                   ? 'text-bg-danger'
-                                  : gateway.status === 'awaiting-approval'
+                                  : gateway.status === 'awaiting-approval' ||
+                                      gateway.status === 'awaiting-mediator-access' ||
+                                      gateway.status === 'pending'
                                     ? 'text-bg-warning'
-                                    : gateway.status === 'pending'
-                                      ? 'text-bg-warning'
-                                      : 'text-bg-secondary'
+                                    : 'text-bg-secondary'
                             }`}
                           >
                             {gateway.status === 'awaiting-approval'
                               ? 'AWAITING APPROVAL'
-                              : gateway.status === 'pending'
-                                ? 'PENDING'
-                                : gateway.status.toUpperCase()}
+                              : gateway.status === 'awaiting-mediator-access'
+                                ? 'Waiting for mediator access'
+                                : gateway.status === 'pending'
+                                  ? 'PENDING'
+                                  : gateway.status.toUpperCase()}
                           </span>
                         </td>
-                        <td className="d-flex flex-column flex-lg-row gap-2 align-items-start align-items-lg-center">
+                        <td className={ACTIONS_CELL_CLASS}>
                           {hasPermission('gateways.edit') && (
                             <>
+                              {gateway.status === 'awaiting-mediator-access' && (
+                                <AppButton
+                                  variant="outline-primary"
+                                  size="sm"
+                                  title="Continue adding this gateway"
+                                  aria-label={`Continue adding gateway ${gateway.name}`}
+                                  data-testid={`gateways-continue-button-${gateway.id}`}
+                                  onClick={e => continueGateway(gateway.id, e)}
+                                >
+                                  Continue
+                                </AppButton>
+                              )}
                               {gateway.status === 'awaiting-approval' && (
                                 <button
                                   title="Approve Gateway Connection"
@@ -493,6 +525,7 @@ const GatewaysPage: React.FC<GatewaysPageProps> = ({ externalSearchTerm, onCount
                               )}
                               {gateway.gateway_type !== 'self' &&
                                 gateway.status !== 'awaiting-approval' &&
+                                gateway.status !== 'awaiting-mediator-access' &&
                                 gateway.status !== 'pending' && (
                                   <button
                                     style={{ marginLeft: '10px' }}
@@ -524,17 +557,16 @@ const GatewaysPage: React.FC<GatewaysPageProps> = ({ externalSearchTerm, onCount
                                     )}
                                   </button>
                                 )}
-                              {gateway.status !== 'awaiting-approval' &&
-                                gateway.status !== 'pending' && (
-                                  <button
-                                    style={{ marginLeft: '10px' }}
-                                    title="Edit Gateway"
-                                    className="btn btn-sm btn-primary me-1"
-                                    onClick={() => navigate(`/gateways/${gateway.id}`)}
-                                  >
-                                    <i className="fas fa-edit"></i>
-                                  </button>
-                                )}
+                              {opensDetails(gateway) && (
+                                <button
+                                  style={{ marginLeft: '10px' }}
+                                  title="Edit Gateway"
+                                  className="btn btn-sm btn-primary me-1"
+                                  onClick={() => navigate(`/gateways/${gateway.id}`)}
+                                >
+                                  <i className="fas fa-edit"></i>
+                                </button>
+                              )}
                             </>
                           )}
                           {hasPermission('gateways.delete') && gateway.gateway_type !== 'self' && (
@@ -646,12 +678,15 @@ const GatewaysPage: React.FC<GatewaysPageProps> = ({ externalSearchTerm, onCount
                       const isExpired = connectionPoint.expires_at
                         ? new Date(connectionPoint.expires_at) < new Date()
                         : false;
+                      const paused = connectionPoint.awaiting_mediator_access === true;
 
                       return (
                         <tr
                           key={connectionPoint.id}
-                          onClick={() => navigate(`/connection-points/${connectionPoint.id}`)}
-                          style={{ cursor: 'pointer' }}
+                          onClick={() => {
+                            if (!paused) navigate(`/connection-points/${connectionPoint.id}`);
+                          }}
+                          style={{ cursor: paused ? 'default' : 'pointer' }}
                         >
                           <td>{connectionPoint.name}</td>
                           <td>
@@ -700,7 +735,11 @@ const GatewaysPage: React.FC<GatewaysPageProps> = ({ externalSearchTerm, onCount
                             </small>
                           </td>
                           <td>
-                            {connectionPoint.enabled === false ? (
+                            {paused && !isExpired ? (
+                              <span className="badge text-bg-warning">
+                                Waiting for mediator access
+                              </span>
+                            ) : connectionPoint.enabled === false && !paused ? (
                               <span className="badge text-bg-warning">
                                 <i className="fas fa-power-off"></i> DISABLED
                               </span>
@@ -710,8 +749,20 @@ const GatewaysPage: React.FC<GatewaysPageProps> = ({ externalSearchTerm, onCount
                               </span>
                             )}
                           </td>
-                          <td className="d-flex flex-column flex-lg-row gap-2 align-items-start align-items-lg-center">
-                            {hasPermission('gateways.edit') && (
+                          <td className={ACTIONS_CELL_CLASS}>
+                            {paused && !isExpired && hasPermission('connection_points.edit') && (
+                              <AppButton
+                                variant="outline-primary"
+                                size="sm"
+                                title="Continue creating this connection point"
+                                aria-label={`Continue connection point ${connectionPoint.name}`}
+                                data-testid={`connection-points-continue-button-${connectionPoint.id}`}
+                                onClick={e => continueConnectionPoint(connectionPoint.id, e)}
+                              >
+                                Continue
+                              </AppButton>
+                            )}
+                            {!paused && hasPermission('gateways.edit') && (
                               <button
                                 className="btn btn-sm btn-primary"
                                 onClick={() => navigate(`/connection-points/${connectionPoint.id}`)}
@@ -720,15 +771,17 @@ const GatewaysPage: React.FC<GatewaysPageProps> = ({ externalSearchTerm, onCount
                                 <i className="fas fa-edit"></i>
                               </button>
                             )}
-                            <button
-                              className="btn btn-sm btn-success"
-                              style={{ marginLeft: '10px' }}
-                              onClick={() => handleCopyUrl(connectionPoint.oob_url)}
-                              title="Copy Connection Point Link"
-                            >
-                              <i className="fas fa-link"></i>
-                            </button>
-                            {connectionPoint.secret && (
+                            {!paused && (
+                              <button
+                                className="btn btn-sm btn-success"
+                                style={{ marginLeft: '10px' }}
+                                onClick={() => handleCopyUrl(connectionPoint.oob_url)}
+                                title="Copy Connection Point Link"
+                              >
+                                <i className="fas fa-link"></i>
+                              </button>
+                            )}
+                            {!paused && connectionPoint.secret && (
                               <button
                                 className="btn btn-sm btn-secondary"
                                 style={{ marginLeft: '10px' }}

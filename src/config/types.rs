@@ -341,8 +341,12 @@ impl IntegrationConfig {
 /// OOB (Out-of-Band) connection configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OobConnectionConfig {
-    /// How long (in hours) a pending OOB connection request remains valid
-    /// After this time, the temporary listener will be stopped and cleaned up
+    /// How long (in hours) a pending OOB connection request remains valid.
+    /// After this time, the temporary listener will be stopped and cleaned up.
+    ///
+    /// It is the inviter's window for a human to approve a connection setup, and the
+    /// lifetime of an acceptance whose temporary connection point records no
+    /// expiry. An acceptance made from an invitation lasts until the invitation expires.
     #[serde(default = "default_pending_expiry_hours")]
     pub pending_expiry_hours: u64,
 }

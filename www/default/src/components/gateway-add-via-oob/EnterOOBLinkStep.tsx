@@ -1,9 +1,8 @@
 import React, { useState } from 'react';
-import { validateUrl } from '../../utils/urlValidation';
+import { decodeUrlInput, validateUrl } from '../../utils/urlValidation';
 
 interface EnterOOBLinkStepProps {
   onNext: (link: string, secret: string) => void;
-  onBack?: () => void;
   onCancel: () => void;
   initialLink?: string;
   initialSecret?: string;
@@ -11,7 +10,6 @@ interface EnterOOBLinkStepProps {
 
 const EnterOOBLinkStep: React.FC<EnterOOBLinkStepProps> = ({
   onNext,
-  onBack,
   onCancel,
   initialLink = '',
   initialSecret = '',
@@ -30,13 +28,7 @@ const EnterOOBLinkStep: React.FC<EnterOOBLinkStepProps> = ({
     }
 
     // Validate that it's a URL
-    const decodedLink = (() => {
-      try {
-        return decodeURIComponent(link);
-      } catch {
-        return link;
-      }
-    })();
+    const decodedLink = decodeUrlInput(link);
     const linkCheck = validateUrl(decodedLink);
     if (!linkCheck.valid) {
       setError(linkCheck.error);
@@ -54,7 +46,7 @@ const EnterOOBLinkStep: React.FC<EnterOOBLinkStepProps> = ({
       return;
     }
 
-    onNext(decodeURIComponent(link), secret);
+    onNext(decodedLink, secret);
   };
 
   return (
@@ -133,11 +125,6 @@ const EnterOOBLinkStep: React.FC<EnterOOBLinkStepProps> = ({
 
           <div className="d-flex justify-content-between mt-4">
             <div>
-              {onBack && (
-                <button type="button" className="btn btn-secondary me-2" onClick={onBack}>
-                  <i className="fas fa-arrow-left me-2"></i> Back
-                </button>
-              )}
               <button type="button" className="btn btn-secondary" onClick={onCancel}>
                 <i className="fas fa-times me-2"></i> Cancel
               </button>

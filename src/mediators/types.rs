@@ -44,6 +44,11 @@ pub struct Mediator {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub our_secrets: Option<serde_json::Value>,
 
+    /// Whether the mediator last refused this Agent Stream's own DID, so it waits for
+    /// the mediator's administrator to add the DID to its allow list.
+    #[serde(default)]
+    pub awaiting_mediator_access: bool,
+
     /// Timestamp when this record was created
     pub created_at: chrono::DateTime<chrono::Utc>,
 
@@ -75,6 +80,7 @@ impl Mediator {
             did_document,
             our_did: None,
             our_secrets: None,
+            awaiting_mediator_access: false,
             created_at: now,
             updated_at: now,
         }
@@ -103,6 +109,16 @@ pub struct MediatorResponse {
     pub did_document: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub our_did: Option<String>,
+    /// Whether the mediator's HTTP endpoint, read from its stored DID document, is on
+    /// this machine or a private network, so it can resolve a did:web or did:webvh on
+    /// a local DID domain. `false` when the endpoint can't be read.
+    pub endpoint_is_local: bool,
+    /// Whether the mediator's HTTP endpoint is on this machine, so it can resolve a
+    /// did:web or did:webvh on a loopback DID domain. `false` when the endpoint can't be
+    /// read.
+    pub endpoint_is_loopback: bool,
+    /// Whether the mediator refused `our_did` and waits for its administrator to add it.
+    pub awaiting_mediator_access: bool,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
 }
@@ -119,9 +135,14 @@ impl From<Mediator> for MediatorResponse {
             did_document,
             our_did,
             our_secrets: _,
+            awaiting_mediator_access,
             created_at,
             updated_at,
         } = mediator;
+        let endpoint_is_local =
+            crate::gateways::connection_points::did_reach::mediator_endpoint_is_local(did_document.as_ref());
+        let endpoint_is_loopback =
+            crate::gateways::connection_points::did_reach::mediator_endpoint_is_loopback(did_document.as_ref());
         Self {
             id,
             name,
@@ -131,6 +152,9 @@ impl From<Mediator> for MediatorResponse {
             tenant_id,
             did_document,
             our_did,
+            endpoint_is_local,
+            endpoint_is_loopback,
+            awaiting_mediator_access,
             created_at,
             updated_at,
         }
@@ -174,6 +198,59 @@ mod tests {
         assert!(!serialized.contains("our_secrets"));
         assert!(!serialized.contains("privateKeyJwk"));
         assert!(!serialized.contains("PRIVATE_KEY_MATERIAL"));
+    }
+
+    #[test]
+    fn response_reports_whether_the_endpoint_is_local() {
+        let document = |endpoint: &str| {
+            json!({
+                "id": "did:web:example.com",
+                "service": [{
+                    "id": "#didcomm",
+                    "type": "DIDCommMessaging",
+                    "serviceEndpoint": [{"uri": endpoint}],
+                }],
+            })
+        };
+        let mut hosted = mediator_with_secrets();
+        hosted.did_document = Some(document("https://example.com"));
+        let mut local = mediator_with_secrets();
+        local.did_document = Some(document("http://localhost:7037"));
+        let mut unreadable = mediator_with_secrets();
+        unreadable.did_document = None;
+
+        assert!(!MediatorResponse::from(hosted).endpoint_is_local);
+        assert!(MediatorResponse::from(local).endpoint_is_local);
+        let mut on_the_network = mediator_with_secrets();
+        on_the_network.did_document = Some(document("http://192.168.1.10:7037"));
+        let on_the_network = MediatorResponse::from(on_the_network);
+        assert!(on_the_network.endpoint_is_local);
+        assert!(!on_the_network.endpoint_is_loopback);
+        assert!(!MediatorResponse::from(unreadable).endpoint_is_local);
+    }
+
+    #[test]
+    fn a_record_stored_before_the_pause_loads_as_not_waiting() {
+        let mut stored = serde_json::to_value(mediator_with_secrets()).unwrap();
+        stored
+            .as_object_mut()
+            .unwrap()
+            .remove("awaiting_mediator_access");
+
+        let loaded: Mediator = serde_json::from_value(stored).unwrap();
+
+        assert!(!loaded.awaiting_mediator_access);
+        assert!(!MediatorResponse::from(loaded).awaiting_mediator_access);
+    }
+
+    #[test]
+    fn the_pause_is_stored_and_shown() {
+        let mut waiting = mediator_with_secrets();
+        waiting.awaiting_mediator_access = true;
+
+        let stored = serde_json::to_value(&waiting).unwrap();
+        assert_eq!(stored["awaiting_mediator_access"], true);
+        assert!(MediatorResponse::from(waiting).awaiting_mediator_access);
     }
 
     #[test]

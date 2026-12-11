@@ -14,6 +14,39 @@ import { formatApiError } from './utils/apiError';
 
 const API_BASE = '/api/v1';
 
+/**
+ * A failed API request. The message is the text callers have always shown
+ * (`formatApiError`); `status`, `code` and `body` let a caller tell one failure
+ * from another, such as a `409` with a JSON `code`.
+ */
+export class ApiError extends Error {
+  readonly status: number;
+  /** The `code` of a JSON error body, when it has one. */
+  readonly code?: string;
+  /** The raw response body. */
+  readonly body?: string;
+
+  constructor(message: string, status: number, body?: string) {
+    super(message);
+    Object.setPrototypeOf(this, ApiError.prototype);
+    this.name = 'ApiError';
+    this.status = status;
+    this.body = body || undefined;
+    this.code = codeFromBody(body);
+  }
+}
+
+function codeFromBody(body: string | undefined): string | undefined {
+  if (!body) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(body);
+    const code = (parsed as { code?: unknown } | null)?.code;
+    return typeof code === 'string' && code ? code : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export const TERMS_ACCEPTANCE_REQUIRED_EVENT = 'terms-acceptance-required';
 export const TERMS_OPERATIONAL_FAILURE_EVENT = 'terms-operational-failure';
 
@@ -202,7 +235,11 @@ class APIClient {
         } catch (e) {
           console.error('[API] Could not read error response:', e);
         }
-        throw new Error(formatApiError(response.status, errorBody, response.statusText));
+        throw new ApiError(
+          formatApiError(response.status, errorBody, response.statusText),
+          response.status,
+          errorBody
+        );
       }
 
       // Don't try to parse JSON for 204 No Content responses

@@ -1,34 +1,74 @@
 import React, { useState } from 'react';
+import DidMethodField from '../shared/DidMethodField';
+import {
+  DidMethodSupport,
+  effectiveDidMethod,
+  isLocalMediatorUrl,
+  isLoopbackMediatorUrl,
+  mediatorHostOf,
+} from '../../utils/didMethods';
+import { decodeUrlInput } from '../../utils/urlValidation';
 
 interface EnterDetailsStepProps {
-  onNext: (name: string, description: string, didMethod: string) => void;
+  /**
+   * Called with the method the connection uses (the pick, or Peer when it can't work)
+   * and the user's own pick, which the wizard keeps.
+   */
+  onNext: (name: string, description: string, didMethod: string, pickedDidMethod: string) => void;
+  /** Goes back to the link, handing over what was entered so it survives the trip. */
+  onBack: (name: string, description: string, pickedDidMethod: string) => void;
   onCancel: () => void;
   initialName?: string;
   initialDescription?: string;
+  /** The DID method picked before; empty when none was, so the default applies. */
   initialDidMethod?: string;
+  /** Where this gateway's DIDs live; `null` when unknown. */
+  didMethodSupport?: DidMethodSupport | null;
+  /** `didMethodSupport` is still loading: no default yet, and Next waits for it. */
+  didMethodLoading?: boolean;
+  /** The invitation link entered on the previous step; its host is the inviter's mediator. */
+  oobLink?: string;
 }
 
 const EnterDetailsStep: React.FC<EnterDetailsStepProps> = ({
   onNext,
+  onBack,
   onCancel,
   initialName = '',
   initialDescription = '',
-  initialDidMethod = 'web',
+  initialDidMethod = '',
+  didMethodSupport = null,
+  didMethodLoading = false,
+  oobLink = '',
 }) => {
   const [name, setName] = useState(initialName);
   const [description, setDescription] = useState(initialDescription);
-  const [didMethod, setDidMethod] = useState(initialDidMethod);
+  const [pickedDidMethod, setPickedDidMethod] = useState(initialDidMethod);
+  // The inviter's mediator is known from the link, so a pick it can't work with is
+  // disabled with its reason and the connection uses Peer; the pick itself is kept.
+  const linkUrl = decodeUrlInput(oobLink);
+  const mediatorHost = mediatorHostOf(linkUrl);
+  const mediatorIsLocal = isLocalMediatorUrl(linkUrl);
+  const mediatorIsLoopback = isLoopbackMediatorUrl(linkUrl);
+  const didMethod = effectiveDidMethod(
+    pickedDidMethod,
+    didMethodSupport,
+    mediatorIsLoopback,
+    didMethodLoading
+  );
   const [error, setError] = useState('');
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+
+    if (didMethodLoading) return;
 
     if (!name.trim()) {
       setError('Agent Stream name is required');
       return;
     }
 
-    onNext(name.trim(), description.trim(), didMethod);
+    onNext(name.trim(), description.trim(), didMethod, pickedDidMethod);
   };
 
   return (
@@ -87,28 +127,44 @@ const EnterDetailsStep: React.FC<EnterDetailsStepProps> = ({
             </small>
           </div>
 
-          <div className="mb-3">
-            <label htmlFor="didMethod">DID Method</label>
-            <select
-              className="form-select"
-              id="didMethod"
-              value={didMethod}
-              onChange={e => setDidMethod(e.target.value)}
-            >
-              <option value="web">Web (did:web)</option>
-              <option value="webvh">WebVH (did:webvh)</option>
-              <option value="peer">Peer (did:peer)</option>
-            </select>
-            <small className="form-text text-muted">
-              The DID method used to generate the identity for this connection.
-            </small>
-          </div>
+          {mediatorHost && (
+            <p className="mb-2" data-testid="oob-inviter-mediator">
+              <span className="text-muted">Inviter's mediator:</span>{' '}
+              <span className="font-monospace">{mediatorHost}</span>
+            </p>
+          )}
+
+          <DidMethodField
+            value={didMethod}
+            onChange={setPickedDidMethod}
+            support={didMethodSupport}
+            loading={didMethodLoading}
+            mediatorIsLocal={mediatorIsLocal}
+            mediatorIsLoopback={mediatorIsLoopback}
+            help="The DID method used to generate the identity for this connection. Web and WebVH are disabled when the inviter's mediator can't fetch DIDs from this gateway."
+            testId="wizard-oob-did-method-select"
+          />
 
           <div className="d-flex justify-content-between">
-            <button type="button" className="btn btn-secondary" onClick={onCancel}>
-              <i className="fas fa-times me-1"></i> Cancel
-            </button>
-            <button type="submit" className="btn btn-primary">
+            <div>
+              <button
+                type="button"
+                className="btn btn-secondary me-2"
+                onClick={() => onBack(name, description, pickedDidMethod)}
+                data-testid="wizard-back"
+              >
+                <i className="fas fa-arrow-left me-1"></i> Back
+              </button>
+              <button type="button" className="btn btn-secondary" onClick={onCancel}>
+                <i className="fas fa-times me-1"></i> Cancel
+              </button>
+            </div>
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={didMethodLoading}
+              data-testid="wizard-next"
+            >
               Next <i className="fas fa-arrow-right ms-1"></i>
             </button>
           </div>

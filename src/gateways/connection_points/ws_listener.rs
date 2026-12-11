@@ -802,6 +802,10 @@ impl ConnectionPointListenerManager {
                 info!("Listener activation interrupted before completion");
                 break;
             }
+            if cp.awaiting_mediator_access {
+                debug!("Skipping connection point '{}' that waits for mediator access", cp.id);
+                continue;
+            }
             if !cp.enabled
                 || cp
                     .expires_at
@@ -954,6 +958,9 @@ impl ConnectionPointListenerManager {
         config: Arc<crate::config::BootstrapConfig>,
         expected_epoch: Option<u64>,
     ) -> Result<(), String> {
+        if connection_point.awaiting_mediator_access {
+            return Err("connection point is waiting for mediator access".to_string());
+        }
         let cp_id = connection_point.id.clone();
         let lease = {
             let mut lifecycle = self
@@ -2543,6 +2550,29 @@ async fn process_messages<CS: super::ConnectionPointStore + 'static>(
                             reason = %reason,
                             "Rejecting invalid or replayed OOB connection setup"
                         );
+                        if reason.leaves_the_acceptor_to_ask_again()
+                            && let SenderIdentity::Authenticated { did, .. } | SenderIdentity::Signed { did, .. } =
+                                &sender_identity
+                        {
+                            let awaiting_approval = match pending_connection_store {
+                                Some(pending) => {
+                                    pending
+                                        .awaits_approval_from(did)
+                                        .await
+                                }
+                                None => false,
+                            };
+                            if !awaiting_approval {
+                                send_oob_connection_rejected(
+                                    atm,
+                                    profile,
+                                    connection_point_did,
+                                    did,
+                                    super::store::INVITATION_UNUSABLE_REASON,
+                                )
+                                .await;
+                            }
+                        }
                         continue;
                     }
                     received_msg
@@ -3284,37 +3314,47 @@ async fn handle_oob_connection_setup_as_inviter<CS: super::ConnectionPointStore 
         return Err(e.message());
     }
 
-    // Step 2: Create our secure DID for the permanent connection
-    info!("🔑 Creating our secure DID for permanent connection...");
+    // Step 2: Our secure DID for the permanent connection: the one the invitation reserved
+    // at creation, else a new one
+    let our_secure_did = match &connection_point.reserved_permanent {
+        Some(reserved) => {
+            info!("🔑 Using the permanent DID the invitation reserved: {}", reserved.did);
+            reserved.did.clone()
+        }
+        None => {
+            info!("🔑 Creating our secure DID for permanent connection...");
 
-    // Get network_config from manager
-    let network_config = manager_weak
-        .as_ref()
-        .and_then(|w| w.upgrade())
-        .and_then(|m| m.network_config.clone())
-        .ok_or_else(|| "Network config not available in listener manager".to_string())?;
+            // Get network_config from manager
+            let network_config = manager_weak
+                .as_ref()
+                .and_then(|w| w.upgrade())
+                .and_then(|m| m.network_config.clone())
+                .ok_or_else(|| "Network config not available in listener manager".to_string())?;
 
-    let secure_cp_id = uuid::Uuid::new_v4().to_string();
-    let (our_secure_did, _secure_secrets, _secure_doc) =
-        crate::gateways::connection_points::handlers::generate_connection_point_identity(
-            &secure_cp_id,
-            &network_config.did.domain,
-            std::path::Path::new(
-                &bootstrap_config
-                    .storage_paths
-                    .connection_points,
-            ),
-            mediator_url,
-            &connection_point.did_method,
-            #[cfg(feature = "didwebvh")]
-            None,
-            #[cfg(feature = "didwebvh")]
-            None,
-        )
-        .await
-        .map_err(|e| format!("Failed to generate secure DID: {}", e))?;
+            let secure_cp_id = uuid::Uuid::new_v4().to_string();
+            let (our_secure_did, _secure_secrets, _secure_doc) =
+                crate::gateways::connection_points::handlers::generate_connection_point_identity(
+                    &secure_cp_id,
+                    &network_config.did.domain,
+                    std::path::Path::new(
+                        &bootstrap_config
+                            .storage_paths
+                            .connection_points,
+                    ),
+                    mediator_url,
+                    &connection_point.did_method,
+                    #[cfg(feature = "didwebvh")]
+                    None,
+                    #[cfg(feature = "didwebvh")]
+                    None,
+                )
+                .await
+                .map_err(|e| format!("Failed to generate secure DID: {}", e))?;
 
-    info!("✓ Our secure DID created: {}", our_secure_did);
+            info!("✓ Our secure DID created: {}", our_secure_did);
+            our_secure_did
+        }
+    };
 
     // Step 3: Create the gateway record with AwaitingApproval status
     // Store the acceptor's information so admin can review and approve
@@ -3662,6 +3702,7 @@ async fn listen_for_connection_accepted<S: GatewayStore, CS: super::ConnectionPo
                 if let Ok(Some(mut gateway)) = gateway_store
                     .get_by_did(inviter_temp_did)
                     .await
+                    && gateway.status == crate::gateways::types::GatewayStatus::Pending
                 {
                     info!("   Updating gateway {} to Failed status", gateway.id);
                     gateway.status = crate::gateways::types::GatewayStatus::Failed;

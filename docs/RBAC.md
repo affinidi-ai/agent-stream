@@ -204,9 +204,14 @@ The connection-point inbox (`/v1/connection-points/{id}/messages*` and
 `POST /v1/connection-points/{id}/use`) holds decrypted DIDComm messages, so reading it, the
 unread count, marking a message read and recording a use need `connection_points.edit`, and
 deleting a message needs `connection_points.delete`; `connection_points.view` does not reach
-it. `connection_points.view` gates the Connection Point reads (list, by id, by gateway, and
-metrics), none of which returns the connection secret; only the create response does. See
-[`FABRIC.md`](FABRIC.md).
+it. `connection_points.view` gates the Connection Point reads (list, by id, by gateway,
+metrics, and `/v1/connection-points/{id}/mediator-access`), none of which returns the
+connection secret; only the create response, and the Continue that opens a paused point, do.
+Continuing a paused point (`POST /v1/connection-points/{id}/continue`) needs
+`connection_points.edit`. For gateways, `POST /v1/gateways/{id}/continue` needs
+`gateways.edit` and `GET /v1/gateways/{id}/mediator-access` needs `gateways.view`.
+`GET /v1/connection-points/did-methods` (the DID domain and the recommended DID method) also
+needs `gateways.view`, not `connection_points.view`. See [`FABRIC.md`](FABRIC.md).
 
 `policies.publish` is separate from `policies.edit` so that
 fleet-wide enforcement can be granted apart from authoring (see

@@ -1,26 +1,28 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { apiClient } from '../../api';
+import type { MediatorAccessRefusal } from '../shared/MediatorAccessStep';
+import { ADD_GATEWAY_DID_LABELS, mediatorAccessRefusal } from '../../utils/mediatorAccess';
 
 interface ConnectStepProps {
+  /** The gateway paused for mediator access, which this step continues. */
+  gatewayId: string;
+  /** Shown as the host being connected to; empty when the link isn't known (a resumed pairing). */
   oobLink: string;
-  secret: string;
-  name: string;
-  description: string;
-  didMethod?: string;
   onConnected: (gateway: any) => void;
-  onBack: () => void;
+  /** Left out when there is no earlier step to go back to; the error then offers Try Again only. */
+  onBack?: () => void;
   onCancel: () => void;
+  /** The mediator still refuses one of the gateway's DIDs. */
+  onRefused: (refusal: MediatorAccessRefusal) => void;
 }
 
 const ConnectStep: React.FC<ConnectStepProps> = ({
+  gatewayId,
   oobLink,
-  secret,
-  name,
-  description,
-  didMethod,
   onConnected,
   onBack,
   onCancel,
+  onRefused,
 }) => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -28,12 +30,21 @@ const ConnectStep: React.FC<ConnectStepProps> = ({
   const [statusMessage, setStatusMessage] = useState('Initializing connection...');
 
   const connectCalledRef = useRef(false);
+  // A request that finishes after this step has left the screen (the wizard moved to
+  // another pairing or page) must not call its callbacks or set its state.
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (connectCalledRef.current) return;
     connectCalledRef.current = true;
     connectToGateway();
-  }, [oobLink]);
+  }, [gatewayId]);
 
   const connectToGateway = async () => {
     try {
@@ -46,15 +57,12 @@ const ConnectStep: React.FC<ConnectStepProps> = ({
       setProgress(30);
       setStatusMessage('Establishing DIDComm connection...');
 
-      // Call the backend API to accept the OOB invitation and connect to the gateway
-      const response = await apiClient.post('/gateways/connect-via-oob', {
-        oob_url: oobLink,
-        secret: secret,
-        name: name,
-        description: description,
-        did_method: didMethod || 'web',
-      });
+      const response = await apiClient.post(
+        `/gateways/${encodeURIComponent(gatewayId)}/continue`,
+        {}
+      );
 
+      if (!mountedRef.current) return;
       setProgress(70);
       setStatusMessage('Retrieving gateway details...');
 
@@ -65,9 +73,16 @@ const ConnectStep: React.FC<ConnectStepProps> = ({
       // Wait a moment before transitioning
       await new Promise(resolve => setTimeout(resolve, 800));
 
+      if (!mountedRef.current) return;
       onConnected(response.data.gateway);
     } catch (err: any) {
+      if (!mountedRef.current) return;
       console.error('Failed to connect to gateway:', err);
+      const refusal = mediatorAccessRefusal(err, ADD_GATEWAY_DID_LABELS);
+      if (refusal) {
+        onRefused(refusal);
+        return;
+      }
       setError(
         err.response?.data?.error ||
           err.message ||
@@ -82,7 +97,7 @@ const ConnectStep: React.FC<ConnectStepProps> = ({
   };
 
   return (
-    <div className="card shadow">
+    <div className="card shadow" data-testid="wizard-step-connect">
       <div className="card-header py-3">
         <h6 className="m-0 font-weight-bold text-primary">
           <i className="fas fa-plug me-2"></i> Connecting to Gateway
@@ -91,7 +106,7 @@ const ConnectStep: React.FC<ConnectStepProps> = ({
       <div className="card-body">
         {error ? (
           <>
-            <div className="alert alert-danger" role="alert">
+            <div className="alert alert-danger" role="alert" data-testid="wizard-oob-connect-error">
               <i className="fas fa-exclamation-circle me-2"></i>
               <strong>Connection Failed</strong>
               <p className="mb-0 mt-2">{error}</p>
@@ -109,15 +124,24 @@ const ConnectStep: React.FC<ConnectStepProps> = ({
             </div>
 
             <div className="d-flex justify-content-between mt-4">
-              <button type="button" className="btn btn-secondary" onClick={onBack}>
-                <i className="fas fa-arrow-left me-2"></i> Back
-              </button>
+              {onBack ? (
+                <button type="button" className="btn btn-secondary" onClick={onBack}>
+                  <i className="fas fa-arrow-left me-2"></i> Back
+                </button>
+              ) : (
+                <span />
+              )}
               <div>
                 <button type="button" className="btn btn-outline-secondary me-2" onClick={onCancel}>
                   <i className="fas fa-times me-2"></i> Cancel
                 </button>
-                <button type="button" className="btn btn-primary" onClick={handleRetry}>
-                  <i className="fas fa-redo me-2"></i> Retry
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={handleRetry}
+                  data-testid="wizard-oob-connect-retry-button"
+                >
+                  <i className="fas fa-redo me-2"></i> Try Again
                 </button>
               </div>
             </div>
@@ -150,10 +174,12 @@ const ConnectStep: React.FC<ConnectStepProps> = ({
                 </div>
               </div>
 
-              <p className="text-muted small">
-                <i className="fas fa-link me-2"></i>
-                Connecting to: {new URL(oobLink).origin}
-              </p>
+              {oobLink && (
+                <p className="text-muted small">
+                  <i className="fas fa-link me-2"></i>
+                  Connecting to: {new URL(oobLink).origin}
+                </p>
+              )}
             </div>
 
             <div className="alert alert-info" role="alert">

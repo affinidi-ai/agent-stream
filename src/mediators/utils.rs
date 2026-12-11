@@ -22,33 +22,29 @@ impl std::fmt::Display for WellKnownDidResponse {
     }
 }
 
-fn delivery_acl(
-    mode: MediatorAclAccessListMode,
-    anonymous_receive: bool,
+/// The account ACL of a Connection Point, naming only the flags this update changes.
+///
+/// A mediator refuses a non-admin update that names an admin-only flag (`blocked`,
+/// `local`, `selfManage*`) at a value other than the stored one, and leaves absent flags
+/// unchanged. The delivery grants are left out on purpose too: naming one the account may
+/// not change refuses the whole update, and the account's registration already grants them.
+fn account_acl(
+    access_list_mode: MediatorAclAccessListMode,
+    anon_receive: bool,
 ) -> Result<MediatorAcl, String> {
     MediatorAcl::builder()
-        .access_list_mode(mode)
-        .anon_receive(anonymous_receive)
-        .blocked(false)
-        .create_invites(true)
-        .local(true)
-        .receive_forwarded(true)
-        .receive_messages(true)
-        .self_manage_list(true)
-        .self_manage_receive_queue_limit(true)
-        .self_manage_send_queue_limit(true)
-        .send_forwarded(true)
-        .send_messages(true)
+        .access_list_mode(access_list_mode)
+        .anon_receive(anon_receive)
         .try_into()
         .map_err(|error| format!("Failed to build mediator ACL: {error}"))
 }
 
 fn allow_all_acl() -> Result<MediatorAcl, String> {
-    delivery_acl(MediatorAclAccessListMode::ExplicitDeny, true)
+    account_acl(MediatorAclAccessListMode::ExplicitDeny, true)
 }
 
 fn peer_only_acl() -> Result<MediatorAcl, String> {
-    delivery_acl(MediatorAclAccessListMode::ExplicitAllow, false)
+    account_acl(MediatorAclAccessListMode::ExplicitAllow, false)
 }
 
 fn did_hash(did: &str) -> String {
@@ -503,25 +499,15 @@ mod tests {
     }
 
     #[test]
-    fn allow_all_acl_grants_every_capability_in_explicit_deny_mode() {
+    fn allow_all_acl_names_only_the_mode_and_anonymous_receive() {
         let acl = serde_json::to_value(allow_all_acl().unwrap()).unwrap();
-        assert_eq!(
-            acl,
-            json!({
-                "accessListMode": "explicitDeny",
-                "anonReceive": true,
-                "blocked": false,
-                "createInvites": true,
-                "local": true,
-                "receiveForwarded": true,
-                "receiveMessages": true,
-                "selfManageList": true,
-                "selfManageReceiveQueueLimit": true,
-                "selfManageSendQueueLimit": true,
-                "sendForwarded": true,
-                "sendMessages": true,
-            })
-        );
+        assert_eq!(acl, json!({ "accessListMode": "explicitDeny", "anonReceive": true }));
+    }
+
+    #[test]
+    fn peer_only_acl_names_only_the_mode_and_anonymous_receive() {
+        let acl = serde_json::to_value(peer_only_acl().unwrap()).unwrap();
+        assert_eq!(acl, json!({ "accessListMode": "explicitAllow", "anonReceive": false }));
     }
 
     // ── extract_endpoint_value ────────────────────────────────────────────────

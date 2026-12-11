@@ -122,7 +122,7 @@ fn canonical_handler_enforced_family(
         ResourceKind::ConnectionPoints => matches!(
             rest,
             [] | [_]
-                | [_, "use" | "exposed-surfaces" | "metrics" | "reconnect"]
+                | [_, "use" | "exposed-surfaces" | "metrics" | "reconnect" | "continue" | "mediator-access"]
                 | [_, "messages"]
                 | [_, "messages", _]
                 | [_, "messages", _, "read"]
@@ -173,8 +173,11 @@ fn canonical_nested_action(
             | (ResourceKind::Surfaces, ["variants", _])
             | (ResourceKind::Surfaces, ["variants", _, "promote-to-default" | "resolved"])
             | (ResourceKind::Gateways, ["integrations" | "policy" | "ping" | "surfaces" | "marketplace"])
-            | (ResourceKind::Gateways, ["exposed-surfaces" | "approve" | "connection-points"])
-            | (ResourceKind::Mediators, ["trust-ping"])
+            | (
+                ResourceKind::Gateways,
+                ["exposed-surfaces" | "approve" | "connection-points" | "continue" | "mediator-access"]
+            )
+            | (ResourceKind::Mediators, ["trust-ping" | "check-access"])
             | (ResourceKind::Integrations, ["trigger"])
             | (ResourceKind::PolicyDefinitions, ["simulate" | "impact" | "versions"])
             | (ResourceKind::PipeTemplates, ["export"])
@@ -413,6 +416,21 @@ mod tests {
     }
 
     #[test]
+    fn the_mediator_access_check_is_scoped_to_its_mediator() {
+        assert_eq!(
+            classify_canonical_resource_path("/v1/mediators/m-1/check-access"),
+            CanonicalPathScope::EnforceId {
+                kind: ResourceKind::Mediators,
+                id: "m-1".to_string()
+            }
+        );
+        assert_eq!(
+            classify_canonical_resource_path("/v1/mediators/m-1/check-access/extra"),
+            CanonicalPathScope::DenyScoped
+        );
+    }
+
+    #[test]
     fn canonical_classifier_fails_closed_on_unknown_or_unbound_actions() {
         for path in [
             "/api/v1/secrets/id/future-action",
@@ -442,6 +460,46 @@ mod tests {
                 id: "config".to_string()
             },
             "a route under a Surface named config keeps its id check"
+        );
+    }
+    #[test]
+    fn the_pause_routes_check_the_token_scope_of_their_resource() {
+        for (path, kind, id) in [
+            ("/v1/gateways/gw-1/continue", ResourceKind::Gateways, "gw-1"),
+            ("/v1/gateways/gw-1/mediator-access", ResourceKind::Gateways, "gw-1"),
+        ] {
+            assert_eq!(
+                classify_canonical_resource_path(path),
+                CanonicalPathScope::EnforceId { kind, id: id.to_string() },
+                "{path}"
+            );
+        }
+        for path in ["/v1/connection-points/cp-1/continue", "/v1/connection-points/cp-1/mediator-access"] {
+            assert_eq!(classify_canonical_resource_path(path), CanonicalPathScope::HandlerEnforced, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_resource_scoped_token_is_refused_a_pause_route_it_is_not_scoped_to() {
+        assert_eq!(
+            classify_canonical_resource_path("/v1/connection-points/cp-1/continue/extra"),
+            CanonicalPathScope::DenyScoped
+        );
+        assert_eq!(
+            classify_canonical_resource_path("/v1/gateways/gw-1/continue/extra"),
+            CanonicalPathScope::DenyScoped
+        );
+    }
+
+    #[test]
+    fn did_methods_is_a_one_segment_connection_point_path_the_handler_enforces() {
+        assert_eq!(
+            classify_canonical_resource_path("/v1/connection-points/did-methods"),
+            CanonicalPathScope::HandlerEnforced
+        );
+        assert_eq!(
+            classify_canonical_resource_path("/api/v1/connection-points/did-methods"),
+            CanonicalPathScope::HandlerEnforced
         );
     }
 }

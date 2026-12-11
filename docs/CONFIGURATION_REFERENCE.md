@@ -209,7 +209,7 @@ The bootstrap file, read once at startup. Fields and defaults are in
 | `[tenancy.trusted_tenant_header]` | Declares that an authenticated edge writes the tenant header. See [`ACCESS_TOKENS.md`](ACCESS_TOKENS.md). |
 | `[did_cache]` | DID document cache TTL, size, staleness threshold, storage path, and the private-host policy |
 | `[reconnect_policy]` | Backoff for connection-point DIDComm links |
-| `[oob_connection]` | How long an out-of-band pairing invitation stays pending (`pending_expiry_hours`, default 1) |
+| `[oob_connection]` | The inviter's window to approve an out-of-band connection setup, and the lifetime of an acceptance whose temporary point records no expiry (`pending_expiry_hours`, default 1). An acceptance made from an invitation lasts until the invitation expires |
 | `[a2a]` | Fabric dispatch concurrency and inbound cache sizing, and the forwarding HTTP client timeout |
 | `[drift]` | Default drift alert cadence |
 | `[logging]` | Level, JSON output, log directory (stderr only when unset), and whether identity-binding VP injections are audited |

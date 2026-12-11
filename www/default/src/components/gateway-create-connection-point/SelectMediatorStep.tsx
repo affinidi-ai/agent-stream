@@ -1,8 +1,19 @@
 import React, { useState, useEffect } from 'react';
 import { apiClient } from '../../api';
 
+export interface MediatorOption {
+  id: string;
+  name?: string;
+  description?: string;
+  did: string;
+  /** Whether the mediator's endpoint is on this machine or its private network. */
+  endpoint_is_local?: boolean;
+  /** Whether the mediator's endpoint is on this machine. */
+  endpoint_is_loopback?: boolean;
+}
+
 interface SelectMediatorStepProps {
-  onNext: (mediatorId: string) => void;
+  onNext: (mediatorId: string, mediator?: MediatorOption) => void;
   onCancel: () => void;
   initialMediatorId?: string | null;
 }
@@ -12,7 +23,7 @@ const SelectMediatorStep: React.FC<SelectMediatorStepProps> = ({
   onCancel,
   initialMediatorId = null,
 }) => {
-  const [mediators, setMediators] = useState<any[]>([]);
+  const [mediators, setMediators] = useState<MediatorOption[]>([]);
   const [selectedMediator, setSelectedMediator] = useState<string>(initialMediatorId || '');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -47,7 +58,10 @@ const SelectMediatorStep: React.FC<SelectMediatorStepProps> = ({
       setError('Please select a mediator');
       return;
     }
-    onNext(selectedMediator);
+    onNext(
+      selectedMediator,
+      mediators.find(mediator => mediator.id === selectedMediator)
+    );
   };
 
   if (loading) {
@@ -155,7 +169,12 @@ const SelectMediatorStep: React.FC<SelectMediatorStepProps> = ({
             <i className="fas fa-times me-1"></i>
             Cancel
           </button>
-          <button onClick={handleNext} disabled={!selectedMediator} className="btn btn-primary">
+          <button
+            onClick={handleNext}
+            disabled={!selectedMediator}
+            className="btn btn-primary"
+            data-testid="wizard-next"
+          >
             Next
             <i className="fas fa-arrow-right ms-1"></i>
           </button>

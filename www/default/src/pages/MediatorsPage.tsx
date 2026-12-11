@@ -9,6 +9,7 @@ import { AppButton } from '../components/shared/AppButton';
 import { Badge } from '../components/shared/Badge';
 import { EmptyState } from '../components/shared/EmptyState';
 import SearchInput from '../components/shared/SearchInput';
+import { MediatorAccessCheck, checkMediatorAccess } from '../utils/mediatorAccess';
 
 interface Mediator {
   id: string;
@@ -18,6 +19,7 @@ interface Mediator {
   our_did?: string;
   status: 'active' | 'disabled';
   did_document?: any;
+  awaiting_mediator_access?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -47,9 +49,10 @@ const MediatorsPage: React.FC<MediatorsPageProps> = ({ externalSearchTerm, onCou
   const [success, setSuccess] = useState<string | null>(null);
   const [expandedMediatorIds, setExpandedMediatorIds] = useState<Set<string>>(new Set());
   const [expandedSections, setExpandedSections] = useState<Record<string, Set<string>>>({});
+  const [notice, setNotice] = useState<string | null>(null);
   const [authChecking, setAuthChecking] = useState<Record<string, boolean>>({});
-  const [authCompatible, setAuthCompatible] = useState<Record<string, boolean | null>>({});
-  const [authCheckError, setAuthCheckError] = useState<Record<string, string>>({});
+  const [accessCheck, setAccessCheck] = useState<Record<string, MediatorAccessCheck>>({});
+  const deepLinkChecked = useRef<string | null>(null);
   const mediatorRefs = useRef<Record<string, HTMLTableRowElement | null>>({});
   const [pingStatus, setPingStatus] = useState<{ [key: string]: 'pinging' | 'success' | 'failed' }>(
     {}
@@ -67,9 +70,10 @@ const MediatorsPage: React.FC<MediatorsPageProps> = ({ externalSearchTerm, onCou
         setExpandedSections({
           [decodedId]: new Set(['summary']),
         });
-        // Check auth if needed
-        if (mediator.did_document && hasDIDCommMessaging(mediator.did_document)) {
-          checkAuthEndpoints(decodedId, mediator.did, mediator.did_document);
+        // Check auth if needed, once per deep link
+        if (deepLinkChecked.current !== decodedId) {
+          deepLinkChecked.current = decodedId;
+          checkAccess(mediator);
         }
         // Scroll to the mediator after a short delay
         setTimeout(() => {
@@ -99,35 +103,27 @@ const MediatorsPage: React.FC<MediatorsPageProps> = ({ externalSearchTerm, onCou
     fetchMediators();
   }, [fetchMediators]);
 
-  // Check if authentication endpoints are accessible
-  const checkAuthEndpoints = async (mediatorId: string, mediatorDid: string, doc: any) => {
-    setAuthChecking(prev => ({ ...prev, [mediatorId]: true }));
-    setAuthCheckError(prev => ({ ...prev, [mediatorId]: '' }));
-
-    try {
-      const response = await apiClient.post('/mediators/check-auth', {
-        did: mediatorDid,
-        did_document: doc,
-      });
-
-      if (response.data.compatible) {
-        setAuthCompatible(prev => ({ ...prev, [mediatorId]: true }));
-      } else {
-        setAuthCompatible(prev => ({ ...prev, [mediatorId]: false }));
-        setAuthCheckError(prev => ({
-          ...prev,
-          [mediatorId]: response.data.error || 'Authentication endpoint check failed',
-        }));
-      }
-    } catch (err: any) {
-      setAuthCompatible(prev => ({ ...prev, [mediatorId]: false }));
-      setAuthCheckError(prev => ({
-        ...prev,
-        [mediatorId]: err.message || 'Failed to check authentication endpoints',
-      }));
-    } finally {
-      setAuthChecking(prev => ({ ...prev, [mediatorId]: false }));
+  // Check whether the mediator admits this Agent Stream's own DID. A refusal is the
+  // waiting state, kept on the mediator, not an error.
+  const checkAccess = async (mediator: Mediator) => {
+    if (!mediator.our_did || !hasDIDCommMessaging(mediator.did_document)) return;
+    if (!hasPermission('mediators.edit')) return;
+    const id = mediator.id;
+    setAuthChecking(prev => ({ ...prev, [id]: true }));
+    const result = await checkMediatorAccess(id);
+    setAccessCheck(prev => ({ ...prev, [id]: result }));
+    if (result.state !== 'failed') {
+      setWaiting(id, result.state === 'waiting');
     }
+    setAuthChecking(prev => ({ ...prev, [id]: false }));
+  };
+
+  const setWaiting = (id: string, waiting: boolean) => {
+    setMediators(prev =>
+      prev.some(m => m.id === id && Boolean(m.awaiting_mediator_access) !== waiting)
+        ? prev.map(m => (m.id === id ? { ...m, awaiting_mediator_access: waiting } : m))
+        : prev
+    );
   };
 
   const toggleMediatorDetails = (mediatorId: string, mediator: Mediator) => {
@@ -151,9 +147,7 @@ const MediatorsPage: React.FC<MediatorsPageProps> = ({ externalSearchTerm, onCou
           [mediatorId]: new Set(['summary']),
         }));
         // Check auth if needed
-        if (mediator.did_document && hasDIDCommMessaging(mediator.did_document)) {
-          checkAuthEndpoints(mediatorId, mediator.did, mediator.did_document);
-        }
+        checkAccess(mediator);
         // Navigate to deep link URL
         navigate(`/mediators/view/${encodeURIComponent(mediatorId)}`);
       }
@@ -200,7 +194,15 @@ const MediatorsPage: React.FC<MediatorsPageProps> = ({ externalSearchTerm, onCou
     try {
       const response = await apiClient.post(`/mediators/${id}/trust-ping`);
 
-      if (response.data.success) {
+      setWaiting(id, response.data.waiting_for_mediator_access === true);
+      if (response.data.waiting_for_mediator_access) {
+        setPingStatus(prev => {
+          const newStatus = { ...prev };
+          delete newStatus[id];
+          return newStatus;
+        });
+        setNotice(`"${name}" is waiting for mediator access. ${response.data.message}`);
+      } else if (response.data.success) {
         setPingStatus(prev => ({ ...prev, [id]: 'success' }));
         setSuccess(`Trust ping to "${name}" successful (${response.data.round_trip_ms}ms)`);
         setTimeout(() => {
@@ -277,6 +279,21 @@ const MediatorsPage: React.FC<MediatorsPageProps> = ({ externalSearchTerm, onCou
             type="button"
             className="btn-close"
             onClick={() => setError(null)}
+            aria-label="Close"
+          />
+        </div>
+      )}
+      {notice && (
+        <div
+          className="alert alert-warning alert-dismissible fade show"
+          role="status"
+          data-testid="mediators-waiting-notice"
+        >
+          {notice}
+          <button
+            type="button"
+            className="btn-close"
+            onClick={() => setNotice(null)}
             aria-label="Close"
           />
         </div>
@@ -406,13 +423,40 @@ const MediatorsPage: React.FC<MediatorsPageProps> = ({ externalSearchTerm, onCou
                               <code style={{ fontSize: '0.75rem' }}>{mediator.did}</code>
                             </td>
                             <td>
-                              <span
-                                className={`badge ${mediator.status === 'active' ? 'text-bg-success' : 'text-bg-secondary'}`}
-                              >
-                                {mediator.status.toUpperCase()}
-                              </span>
+                              {mediator.awaiting_mediator_access ? (
+                                <span
+                                  className="badge text-bg-warning"
+                                  data-testid={`mediators-awaiting-access-${mediator.id}`}
+                                >
+                                  Waiting for mediator access
+                                </span>
+                              ) : (
+                                <span
+                                  className={`badge ${mediator.status === 'active' ? 'text-bg-success' : 'text-bg-secondary'}`}
+                                >
+                                  {mediator.status.toUpperCase()}
+                                </span>
+                              )}
                             </td>
                             <td className="d-flex flex-column flex-lg-row gap-2 align-items-start align-items-lg-center">
+                              {mediator.awaiting_mediator_access &&
+                                hasPermission('mediators.edit') && (
+                                  <AppButton
+                                    variant="outline-primary"
+                                    size="sm"
+                                    title="Continue adding this mediator"
+                                    aria-label={`Continue adding mediator ${mediator.name}`}
+                                    data-testid={`mediators-continue-button-${mediator.id}`}
+                                    onClick={e => {
+                                      e.stopPropagation();
+                                      navigate(
+                                        `/mediators/wizard?resume=${encodeURIComponent(mediator.id)}`
+                                      );
+                                    }}
+                                  >
+                                    Continue
+                                  </AppButton>
+                                )}
                               <button
                                 title="Trust Ping - Test connectivity"
                                 className={`btn btn-sm ${
@@ -571,45 +615,53 @@ const MediatorsPage: React.FC<MediatorsPageProps> = ({ externalSearchTerm, onCou
                                                   role="status"
                                                 ></div>
                                                 <span>
-                                                  Checking authentication endpoint compatibility...
+                                                  Checking whether the mediator admits this Agent
+                                                  Stream...
                                                 </span>
                                               </div>
                                             </div>
                                           )}
 
                                           {!authChecking[mediator.id] &&
-                                            authCompatible[mediator.id] === true && (
+                                            accessCheck[mediator.id]?.state === 'admitted' && (
                                               <div className="alert alert-success mb-3">
                                                 <i className="fas fa-check-circle me-2"></i>
                                                 <strong>Authentication Compatible!</strong> The
-                                                mediator's authentication endpoints are accessible.
+                                                mediator admits this Agent Stream.
                                               </div>
                                             )}
 
                                           {!authChecking[mediator.id] &&
-                                            authCompatible[mediator.id] === false && (
-                                              <div className="alert alert-danger mb-3">
-                                                <i className="fas fa-exclamation-triangle me-2"></i>
-                                                <strong>Authentication Incompatible!</strong> The
-                                                mediator's authentication endpoints cannot be
-                                                reached.
-                                                {authCheckError[mediator.id] && (
-                                                  <div className="mt-2">
-                                                    <small>
-                                                      <strong>Details:</strong>{' '}
-                                                      {authCheckError[mediator.id]}
-                                                    </small>
-                                                  </div>
-                                                )}
-                                                <div className="mt-2">
-                                                  <small>
-                                                    This mediator will not work for creating
-                                                    connection points with authenticated OOB
-                                                    invitations.
-                                                  </small>
-                                                </div>
+                                            mediator.awaiting_mediator_access &&
+                                            accessCheck[mediator.id]?.state !== 'failed' && (
+                                              <div
+                                                className="alert alert-warning mb-3"
+                                                data-testid={`mediators-waiting-details-${mediator.id}`}
+                                              >
+                                                <i className="fas fa-clock me-2"></i>
+                                                <strong>Waiting for mediator access.</strong> The
+                                                mediator does not admit this Agent Stream's DID yet.
+                                                Add <code>{mediator.our_did}</code> to its allow
+                                                list, then select Continue.
                                               </div>
                                             )}
+
+                                          {!authChecking[mediator.id] &&
+                                            (() => {
+                                              const check = accessCheck[mediator.id];
+                                              return check?.state === 'failed' ? (
+                                                <div className="alert alert-danger mb-3">
+                                                  <i className="fas fa-exclamation-triangle me-2"></i>
+                                                  <strong>Authentication Check Failed!</strong> The
+                                                  mediator could not be checked.
+                                                  <div className="mt-2">
+                                                    <small>
+                                                      <strong>Details:</strong> {check.message}
+                                                    </small>
+                                                  </div>
+                                                </div>
+                                              ) : null;
+                                            })()}
 
                                           {/* Services */}
                                           {didDocument.service &&

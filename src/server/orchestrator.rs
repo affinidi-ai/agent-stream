@@ -1905,7 +1905,7 @@ pub async fn run_axum_proxy(
 
         // Initialize GW2 message processor globals for credential delegation
         if let (Some(cp_store), Some(dv_store)) = (&credential_provider_store, &delegation_vault_store) {
-            let base_url = format!("https://{}", network_config.did.domain);
+            let base_url = network_config.https_base_url();
             crate::gateways::connection_points::message_processor::init_credential_provider_store(cp_store.clone())
                 .await;
             crate::gateways::connection_points::message_processor::init_delegation_vault_store(dv_store.clone()).await;
@@ -3246,66 +3246,27 @@ pub async fn run_axum_proxy(
                 }
             });
 
-            // Clean up pending OOB gateways from previous sessions
-            // Since temporary DID secrets are in-memory only, we cannot restart listeners after server restart
-            // These gateways should be cleaned up as they're from incomplete handshakes
+            // A pending or paused acceptance survives a restart while its invitation is
+            // still valid: its keys, temporary point and pending state are all stored.
+            // Only the ones that can no longer finish are removed.
             if let Some(ref gw_store) = gateway_store {
                 let gw_store_clone = gw_store.clone();
                 let pending_store_clone = pending_connection_store.clone();
+                let cp_store_clone = cp_store.clone();
 
                 tokio::spawn(async move {
-                    info!("Checking for pending OOB gateways from previous sessions...");
-
-                    // Small delay after startup
                     tokio::time::sleep(tokio::time::Duration::from_millis(1000)).await;
-
-                    match gw_store_clone
-                        .list_all()
-                        .await
+                    match remove_unresumable_gateways(
+                        gw_store_clone.as_ref(),
+                        cp_store_clone.as_ref(),
+                        pending_store_clone.as_ref(),
+                        chrono::Utc::now(),
+                    )
+                    .await
                     {
-                        Ok(gateways) => {
-                            let pending_gateways: Vec<_> = gateways
-                                .into_iter()
-                                .filter(|gw| gw.status == crate::gateways::types::GatewayStatus::Pending)
-                                .collect();
-
-                            if pending_gateways.is_empty() {
-                                info!("No pending gateways from previous sessions");
-                            } else {
-                                warn!("Found {} pending gateway(s) from previous session(s)", pending_gateways.len());
-                                warn!("These are from incomplete OOB handshakes that cannot be resumed");
-
-                                for gateway in pending_gateways {
-                                    warn!("  - Cleaning up pending gateway: {} (ID: {})", gateway.name, gateway.id);
-
-                                    // Delete the gateway
-                                    if let Err(e) = gw_store_clone
-                                        .delete(&gateway.id)
-                                        .await
-                                    {
-                                        error!("Failed to delete pending gateway '{}': {}", gateway.name, e);
-                                    } else {
-                                        info!("  ✓ Deleted pending gateway '{}'", gateway.name);
-                                    }
-
-                                    // Also clean up the pending connection if it exists
-                                    if let Some(pending_conn) = pending_store_clone
-                                        .get_by_temporary_did(&gateway.did)
-                                        .await
-                                    {
-                                        pending_store_clone
-                                            .remove(&pending_conn.id)
-                                            .await;
-                                        info!("  ✓ Cleaned up pending connection state");
-                                    }
-                                }
-
-                                info!("✓ Pending gateway cleanup complete");
-                            }
-                        }
-                        Err(e) => {
-                            error!("Failed to list gateways for pending cleanup: {}", e);
-                        }
+                        Ok(0) => info!("No unresumable pending gateways from previous sessions"),
+                        Ok(removed) => info!("Removed {} pending gateway(s) that cannot resume", removed),
+                        Err(e) => error!("Skipped the pending gateway cleanup: {}", e),
                     }
                 });
             }
@@ -3628,7 +3589,7 @@ pub async fn run_axum_proxy(
         // (browser redirect target) is the only piece that must remain public.
         let (credential_delegation_mgmt_router, credential_delegation_oauth_router) =
             if let (Some(cp_store), Some(dv_store)) = (&credential_provider_store, &delegation_vault_store) {
-                let base_url = format!("https://{}", network_config.did.domain);
+                let base_url = network_config.https_base_url();
 
                 let cp_router = crate::credential_providers::router::create_credential_providers_router(
                     cp_store.clone(),
@@ -4294,6 +4255,81 @@ async fn initialize_saml_state(
         notification_store,
         terms_manager,
     })
+}
+
+/// Remove the pending or paused acceptances that cannot finish after a restart,
+/// returning how many were removed.
+///
+/// A paused gateway is kept while its temporary connection point's invitation is
+/// unexpired. A `Pending` gateway is kept while that point is unexpired, has left
+/// the pause, and its handshake state is stored. Nothing is removed when a stored
+/// connection point cannot be read, since an unreadable record may belong to a
+/// gateway that is still resumable.
+pub(crate) async fn remove_unresumable_gateways<G, C>(
+    gateways: &G,
+    points: &C,
+    pending: &crate::gateways::PendingConnectionStore,
+    now: chrono::DateTime<chrono::Utc>,
+) -> anyhow::Result<usize>
+where
+    G: GatewayStore,
+    C: ConnectionPointStore,
+{
+    use crate::gateways::types::GatewayStatus;
+
+    let all_points = points
+        .list_all_checked()
+        .await?;
+    let mut removed = 0;
+    for gateway in gateways.list_all().await? {
+        if !matches!(gateway.status, GatewayStatus::Pending | GatewayStatus::AwaitingMediatorAccess) {
+            continue;
+        }
+        let temporary: Vec<_> = all_points
+            .iter()
+            .filter(|point| point.is_temporary_point_of(&gateway.id))
+            .collect();
+        let live_until = temporary
+            .iter()
+            .filter_map(|point| point.expires_at)
+            .max();
+        let handshake = pending
+            .get_by_temporary_did(&gateway.did)
+            .await;
+        let lapsed = match gateway.status {
+            GatewayStatus::AwaitingMediatorAccess => gateway.pause_has_lapsed(live_until, now),
+            _ => {
+                live_until.is_none_or(|expires_at| expires_at <= now)
+                    || handshake.is_none()
+                    || temporary
+                        .iter()
+                        .any(|point| point.awaiting_mediator_access)
+            }
+        };
+        if !lapsed {
+            continue;
+        }
+        warn!(gateway_id = %gateway.id, "Removing a pending gateway that cannot resume");
+        for point in temporary {
+            if let Err(e) = points.delete(&point.id).await {
+                warn!(connection_point_id = %point.id, "Failed to delete a pending gateway's connection point: {}", e);
+            }
+        }
+        if let Err(e) = gateways
+            .delete(&gateway.id)
+            .await
+        {
+            error!(gateway_id = %gateway.id, "Failed to delete a pending gateway: {}", e);
+            continue;
+        }
+        if let Some(handshake) = handshake {
+            pending
+                .remove(&handshake.id)
+                .await;
+        }
+        removed += 1;
+    }
+    Ok(removed)
 }
 
 #[cfg(test)]
@@ -5276,5 +5312,202 @@ mod tests {
 
         mode::set_server_mode(ServerMode::Active);
         assert!(mode::mark_activation_ready(mode::current_activation_generation()));
+    }
+    mod unresumable_gateways {
+        use super::super::remove_unresumable_gateways;
+        use crate::gateways::connection_points::ConnectionPointStore;
+        use crate::gateways::connection_points::types::{ConnectionPointType, GatewayConnectionPoint};
+        use crate::gateways::filesystem::GatewayStore;
+        use crate::gateways::types::{Gateway, GatewayStatus, GatewayType};
+        use crate::gateways::{
+            ConnectionRole, ConnectionState, FileSystemConnectionPointStore, FileSystemGatewayStore,
+            PendingConnectionStore, PendingOOBConnection,
+        };
+        use chrono::{Duration, Utc};
+
+        struct Fixture {
+            _dirs: Vec<tempfile::TempDir>,
+            gateways: FileSystemGatewayStore,
+            points: FileSystemConnectionPointStore,
+            pending: PendingConnectionStore,
+        }
+
+        async fn fixture() -> Fixture {
+            let dirs: Vec<_> = (0..3)
+                .map(|_| tempfile::tempdir().unwrap())
+                .collect();
+            Fixture {
+                gateways: FileSystemGatewayStore::new(
+                    dirs[0].path().to_path_buf(),
+                    Some("did:web:self.example".into()),
+                )
+                .await
+                .unwrap(),
+                points: FileSystemConnectionPointStore::new(dirs[1].path().to_path_buf())
+                    .await
+                    .unwrap(),
+                pending: PendingConnectionStore::new(dirs[2].path().to_path_buf())
+                    .await
+                    .unwrap(),
+                _dirs: dirs,
+            }
+        }
+
+        async fn gateway(
+            f: &Fixture,
+            id: &str,
+            status: GatewayStatus,
+        ) {
+            let mut gateway =
+                Gateway::new(id.into(), String::new(), format!("did:peer:2.test-{id}"), GatewayType::Remote);
+            gateway.id = id.into();
+            gateway.status = status;
+            f.gateways
+                .create(&gateway)
+                .await
+                .unwrap();
+        }
+
+        async fn temporary_point(
+            f: &Fixture,
+            gateway_id: &str,
+            expires_in: Duration,
+            awaiting: bool,
+        ) {
+            let mut point = GatewayConnectionPoint::new(
+                gateway_id.into(),
+                "did:web:mediator.example".into(),
+                format!("did:peer:2.test-temporary-{gateway_id}"),
+                "temporary".into(),
+                String::new(),
+                String::new(),
+                String::new(),
+                serde_json::json!({ "pending_gateway_id": gateway_id }),
+                Some(Utc::now() + expires_in),
+                ConnectionPointType::System,
+                "a-secret-of-at-least-thirty-two-bytes".into(),
+            );
+            point.awaiting_mediator_access = awaiting;
+            f.points
+                .create(&point)
+                .await
+                .unwrap();
+        }
+
+        async fn handshake(
+            f: &Fixture,
+            gateway_id: &str,
+        ) {
+            f.pending
+                .store(PendingOOBConnection {
+                    id: format!("invitation-{gateway_id}"),
+                    invitation_id: format!("invitation-{gateway_id}"),
+                    our_temporary_did: "did:peer:2.test-ours".into(),
+                    our_secure_did: "did:peer:2.test-secure".into(),
+                    their_temporary_did: format!("did:peer:2.test-{gateway_id}"),
+                    their_secure_did: None,
+                    mediator_did: "did:web:mediator.example".into(),
+                    connection_point_id: String::new(),
+                    role: ConnectionRole::Acceptor,
+                    state: ConnectionState::WaitingForResponse,
+                    created_at: Utc::now(),
+                    expires_at: Utc::now() + Duration::hours(1),
+                    secure_cp_id: None,
+                    temporary_cp_id: None,
+                })
+                .await;
+        }
+
+        async fn kept(
+            f: &Fixture,
+            id: &str,
+        ) -> bool {
+            f.gateways
+                .get(id)
+                .await
+                .unwrap()
+                .is_some()
+        }
+
+        #[tokio::test]
+        async fn the_sweep_keeps_an_unexpired_pause_and_removes_a_lapsed_one() {
+            let f = fixture().await;
+            gateway(&f, "live", GatewayStatus::AwaitingMediatorAccess).await;
+            temporary_point(&f, "live", Duration::hours(1), true).await;
+            gateway(&f, "lapsed", GatewayStatus::AwaitingMediatorAccess).await;
+            temporary_point(&f, "lapsed", Duration::seconds(-1), true).await;
+            gateway(&f, "orphaned", GatewayStatus::AwaitingMediatorAccess).await;
+
+            let removed = remove_unresumable_gateways(&f.gateways, &f.points, &f.pending, Utc::now())
+                .await
+                .unwrap();
+
+            assert_eq!(removed, 2);
+            assert!(kept(&f, "live").await);
+            assert!(!kept(&f, "lapsed").await);
+            assert!(!kept(&f, "orphaned").await);
+            assert!(
+                f.points
+                    .list_by_gateway("lapsed")
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(
+                f.points
+                    .list_by_gateway("live")
+                    .await
+                    .unwrap()
+                    .len(),
+                1
+            );
+        }
+
+        #[tokio::test]
+        async fn the_sweep_keeps_a_pending_gateway_whose_invitation_and_handshake_survive() {
+            let f = fixture().await;
+            gateway(&f, "resumable", GatewayStatus::Pending).await;
+            temporary_point(&f, "resumable", Duration::hours(1), false).await;
+            handshake(&f, "resumable").await;
+            gateway(&f, "expired", GatewayStatus::Pending).await;
+            temporary_point(&f, "expired", Duration::seconds(-1), false).await;
+            handshake(&f, "expired").await;
+            gateway(&f, "no-handshake", GatewayStatus::Pending).await;
+            temporary_point(&f, "no-handshake", Duration::hours(1), false).await;
+
+            let removed = remove_unresumable_gateways(&f.gateways, &f.points, &f.pending, Utc::now())
+                .await
+                .unwrap();
+
+            assert_eq!(removed, 2);
+            assert!(kept(&f, "resumable").await);
+            assert!(!kept(&f, "expired").await);
+            assert!(!kept(&f, "no-handshake").await);
+            assert!(
+                f.pending
+                    .get_by_temporary_did("did:peer:2.test-expired")
+                    .await
+                    .is_none()
+            );
+            assert!(
+                f.pending
+                    .get_by_temporary_did("did:peer:2.test-resumable")
+                    .await
+                    .is_some()
+            );
+        }
+
+        #[tokio::test]
+        async fn the_sweep_leaves_active_gateways_alone() {
+            let f = fixture().await;
+            gateway(&f, "active", GatewayStatus::Active).await;
+
+            let removed = remove_unresumable_gateways(&f.gateways, &f.points, &f.pending, Utc::now())
+                .await
+                .unwrap();
+
+            assert_eq!(removed, 0);
+            assert!(kept(&f, "active").await);
+        }
     }
 }

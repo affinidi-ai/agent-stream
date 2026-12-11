@@ -375,7 +375,7 @@ pub async fn resolve_and_validate_mediator_documents(
     Ok(documents)
 }
 
-fn rest_endpoint(document: &Value) -> Option<String> {
+pub(crate) fn rest_endpoint(document: &Value) -> Option<String> {
     let mut endpoints = Vec::new();
     for service in document
         .get("service")?

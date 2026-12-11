@@ -41,12 +41,12 @@ const ResolveStep: React.FC<ResolveStepProps> = ({ did, onResolved, onBack, onCa
         setAuthCompatible(true);
       } else {
         setAuthCompatible(false);
-        setAuthCheckError(response.data.error || 'Authentication endpoint check failed');
+        setAuthCheckError(response.data.error || 'Endpoint check failed');
       }
     } catch (err: any) {
       console.error('Authentication check failed:', err);
       setAuthCompatible(false);
-      setAuthCheckError(err.message || 'Failed to check authentication endpoints');
+      setAuthCheckError(err.message || "Failed to check the mediator's endpoint");
     } finally {
       setCheckingAuth(false);
     }
@@ -156,7 +156,7 @@ const ResolveStep: React.FC<ResolveStepProps> = ({ did, onResolved, onBack, onCa
                   <div className="spinner-border spinner-border-sm me-2" role="status">
                     <span className="visually-hidden"></span>
                   </div>
-                  <span>Checking authentication endpoint compatibility...</span>
+                  <span>Checking the mediator's endpoint...</span>
                 </div>
               </div>
             )}
@@ -164,16 +164,16 @@ const ResolveStep: React.FC<ResolveStepProps> = ({ did, onResolved, onBack, onCa
             {!checkingAuth && authCompatible === true && (
               <div className="alert alert-success">
                 <i className="fas fa-check-circle me-2"></i>
-                <strong>Authentication Compatible!</strong> The mediator's authentication endpoints
-                are accessible.
+                <strong>Endpoint Found!</strong> The mediator's DID names an endpoint. Whether the
+                mediator admits this Agent Stream is checked when you create it.
               </div>
             )}
 
             {!checkingAuth && authCompatible === false && (
               <div className="alert alert-danger">
                 <i className="fas fa-exclamation-triangle me-2"></i>
-                <strong>Authentication Incompatible!</strong> The mediator's authentication
-                endpoints cannot be reached.
+                <strong>No Usable Endpoint!</strong> The mediator's DID does not name an endpoint
+                this Agent Stream can use.
                 {authCheckError && (
                   <div className="mt-2">
                     <small>
@@ -182,10 +182,7 @@ const ResolveStep: React.FC<ResolveStepProps> = ({ did, onResolved, onBack, onCa
                   </div>
                 )}
                 <div className="mt-2">
-                  <small>
-                    This mediator will not work for creating connection points with authenticated
-                    OOB invitations.
-                  </small>
+                  <small>This mediator will not work for creating connection points.</small>
                 </div>
               </div>
             )}
