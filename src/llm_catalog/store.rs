@@ -581,6 +581,13 @@ impl LlmProviderCatalog {
                 },
             }
         }
+        if providers.is_empty() && !refused.is_empty() {
+            return Err(CatalogError::Validation(format!(
+                "the refreshed catalog would install no provider: the base URL of every provider in it did not pass \
+                 the public-address check ({})",
+                refused.join(", ")
+            )));
+        }
         let merged = serde_json::json!({ "providers": &providers });
         validate_catalog_document(&merged).map_err(|e| {
             CatalogError::Conflict(format!("the stored built-in LLM catalog is not valid after the merge: {e}"))
@@ -3161,6 +3168,29 @@ mod tests {
             assert_eq!(stored[0]["enum_value"], "openai");
             assert_eq!(stored[0]["description"], "Refreshed", "{url} must not hold back the other providers");
         }
+    }
+
+    #[tokio::test]
+    async fn refresh_installs_nothing_when_every_provider_would_be_left_out() {
+        let catalog = temp_path("refresh_all_left_out");
+        std::fs::create_dir_all(catalog.parent().unwrap()).unwrap();
+        std::fs::write(&catalog, json!({ "providers": [] }).to_string()).unwrap();
+        let store = LlmProviderCatalog::new(catalog.clone(), None).unwrap();
+        let before = std::fs::read(&catalog).unwrap();
+
+        let refused = store
+            .refresh_builtin(json!({ "providers": [
+                with_base_url(listed("acme"), "http://10.0.0.5:8000"),
+                with_base_url(listed("zeta"), "http://192.168.1.9/v1"),
+            ] }))
+            .await;
+
+        assert!(
+            matches!(&refused, Err(CatalogError::Validation(message)) if message.contains("(acme, zeta)")),
+            "{refused:?}"
+        );
+        assert_eq!(std::fs::read(&catalog).unwrap(), before);
+        assert!(!store.has_backup());
     }
 
     #[tokio::test]

@@ -13,8 +13,10 @@ changes:
         is now left out, with a warning, and the rest of the publication is installed.
         POST /api/v1/llm-providers/refresh names it in a new refused list, the dashboard's
         install message shows it, the review leaves it out, and the next install checks it
-        again. A provider is still added only after its address passes the check, and a
-        new provider that lists no models still refuses the publication.
+        again. The review checks addresses each time it is opened, so it lists such a
+        provider once its address passes. A provider is still added only after its address
+        passes the check, a new provider that lists no models still refuses the
+        publication, and so does a publication that would install no provider at all.
   removed: []
   security: []
   breaking: []

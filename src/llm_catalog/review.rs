@@ -20,7 +20,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::refresh::{CatalogManifest, RefreshFailure, RefreshFailureKind, catalog_failure, download_catalog};
+use super::refresh::{RefreshFailure, RefreshFailureKind, catalog_failure};
 use super::store::{
     CatalogError, LlmProviderCatalog, ModelLifecycle, ModelStatus, awaits_approval, kept_when_omitted, model_lifecycle,
     write_file_atomically,
@@ -243,24 +243,23 @@ pub(crate) fn counted_new_models(providers: &[ProviderNewModels]) -> usize {
         .count()
 }
 
-/// Download the catalog `manifest` names, run the checks an install applies
-/// against `catalog`, and return the providers an install would take: a new
+/// Run the checks an install applies to the downloaded `document` against
+/// `catalog`, and return the providers an install would take now: a new
 /// provider whose `default_base_url` fails the public-address check is left
-/// out, as the install leaves it out. Never changes `llm.json`.
-pub(crate) async fn fetch_published(
+/// out, as the install leaves it out. What a host resolves to can change, so
+/// the answer holds for this call only. Never changes `llm.json`.
+pub(crate) async fn installable_providers(
     catalog: &LlmProviderCatalog,
-    manifest: &CatalogManifest,
-    allow_insecure_source: bool,
+    document: &Value,
 ) -> Result<Vec<Value>, RefreshFailure> {
-    let mut document = download_catalog(manifest, allow_insecure_source).await?;
     let added = catalog
-        .check_refresh(&document)
+        .check_refresh(document)
         .await
         .map_err(catalog_failure)?;
     let mut providers = document
-        .get_mut("providers")
-        .and_then(Value::as_array_mut)
-        .map(std::mem::take)
+        .get("providers")
+        .and_then(Value::as_array)
+        .cloned()
         .ok_or_else(|| RefreshFailure::new(RefreshFailureKind::Validation, "the catalog has no providers array"))?;
     providers.retain(|provider| !added.leaves_out(provider));
     Ok(providers)
@@ -572,6 +571,15 @@ pub(crate) mod tests {
         std::fs::write(&path, json!({ "providers": [provider("openai", &["gpt-4o"], json!({}))] }).to_string())
             .unwrap();
         LlmProviderCatalog::new(path, None).unwrap()
+    }
+
+    async fn fetch_published(
+        catalog: &LlmProviderCatalog,
+        manifest: &CatalogManifest,
+        allow_insecure_source: bool,
+    ) -> Result<Vec<Value>, RefreshFailure> {
+        let document = crate::llm_catalog::refresh::download_catalog(manifest, allow_insecure_source).await?;
+        installable_providers(catalog, &document).await
     }
 
     pub(crate) fn write_publications(

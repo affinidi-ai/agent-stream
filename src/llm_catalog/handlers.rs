@@ -15,11 +15,11 @@ use tracing::info;
 use super::guards::{GuardRefusal, HoldReason};
 use super::install::PostInstall;
 use super::refresh::{
-    CatalogManifest, CatalogRefresher, RefreshFailure, RefreshFailureKind, RefreshOutcome, installed_publication,
-    pending_publication, reset_sequence, rollback_catalog,
+    CatalogManifest, CatalogRefresher, RefreshFailure, RefreshFailureKind, RefreshOutcome, download_catalog,
+    installed_publication, pending_publication, reset_sequence, rollback_catalog,
 };
 use super::review::{
-    RemovedModel, UpdateMode, counted_new_models, fetch_published, lifecycle_providers, new_models, read_record,
+    RemovedModel, UpdateMode, counted_new_models, installable_providers, lifecycle_providers, new_models, read_record,
     removed_models, set_update_mode,
 };
 use super::store::{CatalogError, LlmProviderCatalog};
@@ -37,12 +37,14 @@ pub struct LlmCatalogState {
     pub(crate) refresher: Option<Arc<CatalogRefresher>>,
     /// The steps after an install, shared with the daily check.
     pub(crate) post_install: Arc<PostInstall>,
-    /// The providers of the last pending publication reviewed, so a review
-    /// downloads each publication once.
+    /// The last pending publication a review downloaded, so a review
+    /// downloads each publication once. The checks an install applies run on
+    /// every review: what a new provider's host resolves to can change
+    /// between two reviews of one publication.
     pub(crate) reviewed: Arc<tokio::sync::Mutex<Option<ReviewedPublication>>>,
 }
 
-pub(crate) type ReviewedPublication = (CatalogManifest, Arc<Vec<Value>>);
+pub(crate) type ReviewedPublication = (CatalogManifest, Arc<Value>);
 
 const STORAGE_ERROR: &str = "The LLM catalog could not be read or written. See the server log.";
 
@@ -252,15 +254,20 @@ async fn published_providers(
     refresher: &CatalogRefresher,
     pending: &CatalogManifest,
 ) -> Result<Arc<Vec<Value>>, RefreshFailure> {
-    let mut reviewed = state.reviewed.lock().await;
-    if let Some((manifest, providers)) = reviewed.as_ref()
-        && manifest == pending
-    {
-        return Ok(providers.clone());
-    }
-    let providers = Arc::new(fetch_published(&state.catalog, pending, refresher.allows_insecure_source()).await?);
-    *reviewed = Some((pending.clone(), providers.clone()));
-    Ok(providers)
+    let document = {
+        let mut reviewed = state.reviewed.lock().await;
+        match reviewed.as_ref() {
+            Some((manifest, document)) if manifest == pending => document.clone(),
+            _ => {
+                let document = Arc::new(download_catalog(pending, refresher.allows_insecure_source()).await?);
+                *reviewed = Some((pending.clone(), document.clone()));
+                document
+            }
+        }
+    };
+    installable_providers(&state.catalog, &document)
+        .await
+        .map(Arc::new)
 }
 
 /// Whether the caller may view Surfaces: its role holds `pipes.view` and the
@@ -976,6 +983,45 @@ mod tests {
         let answer = review_of_a_provider_less_reference(true).await;
 
         assert_eq!(answer["affected_pipes"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn test_a_review_opened_again_checks_a_new_providers_address_again() {
+        use crate::llm_catalog::review::tests::provider;
+        use crate::llm_catalog::update_check::tests::Well;
+        let well = Well::start().await;
+        let _allowed = well.allow();
+        well.publish_document(
+            2,
+            &json!({ "providers": [
+                provider("openai", &["gpt-4o", "gpt-5"], json!({})),
+                provider("acme", &["a1"], json!({ "default_base_url": "https://llm.acme.test/v1" })),
+            ] }),
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(&directory, Some(&well.manifest_url())).await;
+        check(&state).await;
+        let lists_acme = |answer: &Value| {
+            answer["providers"]
+                .as_array()
+                .is_some_and(|providers| {
+                    providers
+                        .iter()
+                        .any(|provider| provider["enum_value"] == "acme")
+                })
+        };
+
+        let sinkholed = crate::url_validation::test_dns::answer("llm.acme.test", &[[10, 0, 0, 7].into()]);
+        let (status, first) = review(&state, None).await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        assert!(!lists_acme(&first), "a provider the install would leave out is not reviewed: {first}");
+        drop(sinkholed);
+
+        let _public = crate::url_validation::test_dns::answer("llm.acme.test", &[[93, 184, 216, 34].into()]);
+        let (status, second) = review(&state, None).await;
+        assert_eq!(status, StatusCode::OK, "{second}");
+        assert!(lists_acme(&second), "the same publication, reviewed again, lists what an install now adds: {second}");
+        assert_eq!(second["version_id"], first["version_id"]);
     }
 
     #[tokio::test]
