@@ -129,10 +129,26 @@ shared-credential rules apply as on any other provider that appends the
 caller's path. A built-in `provider_type` keeps the paths fixed in code
 whatever its catalog entry says.
 
-The prefix applies to the path a caller chose, not to a target's own
-`endpoint_url`: a relative `endpoint_url` on a Judge, juror, Decider candidate,
-merger, failover or load-balancing target of such a provider is joined to
-`default_base_url` as written, so it names its own version
+The prefix is plain path segments: ASCII letters, digits, `.`, `-`, `_` and
+`~`, with no `.` or `..` segment, query, fragment, escape or backslash
+(`valid_version_prefix`). Create, update and custom save refuse any other
+value with `400`. A stored value that is not one is not used, and the caller's
+path is then sent as written. The prefix can therefore only choose a path
+under the provider's base URL, which is the destination a stored key is
+paired with
+([Who may choose where a stored secret is sent](#who-may-choose-where-a-stored-secret-is-sent)).
+It is set where `default_base_url` is set, on create, update and custom save
+under `llm_catalog.edit`; a built-in refresh never changes a stored provider's
+prefix.
+
+The prefix applies wherever the caller's path is appended to such a provider.
+That is the Surface's own provider, and a failover, load-balancing or
+routing-rule target: each runs as a copy of the Surface with the target as its
+provider, the target's `endpoint_url` as the base URL when it is absolute and
+`default_base_url` when it is relative or empty, and the caller's path after
+it. A Judge, juror, Decider router or candidate and Mirror merger call their
+own `endpoint_url` instead, which the prefix does not touch: a relative one is
+joined to `default_base_url` as written, so it names its own version
 (`/v3/chat/completions`) or is an absolute URL.
 
 ![The custom catalog JSON editor with unsaved changes, defining a provider with enum_value acme_internal_llm, a default base URL, the openai api_schema, an API key label, a Chat Completions endpoint, and one model. A note says custom providers are merged into the runtime catalog without changing the shipped llm.json.](assets/diagrams/screenshot-providers-custom-catalog.png)
@@ -176,7 +192,9 @@ on every write through the API, and so is a single provider sent on its own
 (`POST /api/v1/llm-providers` and `PUT /api/v1/llm-providers/{enum_value}`).
 `POST` refuses an `enum_value` a built-in provider already uses, compared
 case-insensitively, a provider whose `models` is missing or empty ("lists no models"), and an
-`endpoints[].path` that does not start with a single `/`.
+`endpoints[].path` that does not start with a single `/`. `POST`, `PUT` and a custom save
+refuse an `api_version_prefix` that is not plain path segments
+([API version prefix](#api-version-prefix)).
 
 A provider's `default_base_url` is dialled with its provider key attached. On create,
 update and custom save, a new or changed `default_base_url` must pass the

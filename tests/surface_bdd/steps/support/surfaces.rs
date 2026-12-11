@@ -247,6 +247,22 @@ pub(crate) async fn publish_llm_surface_on_catalog_provider(
     catalog_provider: &str,
     version_prefix: &str,
 ) {
+    save_catalog_provider(world, catalog_provider, version_prefix).await;
+    let provider = json!({
+        "provider_type": catalog_provider,
+        "model": "mock-small",
+        "base_url": world.provider(provider_name).server.base_url()
+    });
+    publish_llm_surface_with_provider(world, surface_name, route, provider, json!({}), None).await;
+}
+
+/// Define `catalog_provider` in the custom catalog as an OpenAI-compatible
+/// provider whose API sits under `version_prefix`.
+pub(crate) async fn save_catalog_provider(
+    world: &mut SurfaceWorld,
+    catalog_provider: &str,
+    version_prefix: &str,
+) {
     world.ensure_operator().await;
     let saved = world
         .admin_client()
@@ -263,12 +279,6 @@ pub(crate) async fn publish_llm_surface_on_catalog_provider(
         )
         .await;
     assert_eq!(saved.status, 200, "the catalog should accept provider {catalog_provider:?}: {}", saved.text);
-    let provider = json!({
-        "provider_type": catalog_provider,
-        "model": "mock-small",
-        "base_url": world.provider(provider_name).server.base_url()
-    });
-    publish_llm_surface_with_provider(world, surface_name, route, provider, json!({}), None).await;
 }
 
 async fn publish_llm_surface_with_provider(

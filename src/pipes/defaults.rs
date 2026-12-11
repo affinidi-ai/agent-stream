@@ -302,7 +302,9 @@ fn catalog_provider_text(
 
 /// The `api_version_prefix` of a catalog provider that is not a built-in
 /// type, with one leading `/` and no trailing one. `None` for a built-in type,
-/// whose paths are fixed in code, and for a provider that names no prefix.
+/// whose paths are fixed in code, for a provider that names no prefix, and for
+/// a prefix [`valid_version_prefix`] refuses: the caller's path is then sent
+/// as written.
 fn catalog_version_prefix(
     providers: &[serde_json::Value],
     provider_type: &str,
@@ -311,8 +313,29 @@ fn catalog_version_prefix(
         return None;
     }
     let prefix = catalog_provider_text(providers, provider_type, "api_version_prefix")?;
+    if !valid_version_prefix(&prefix) {
+        return None;
+    }
     let prefix = prefix.trim_matches('/');
     (!prefix.is_empty()).then(|| format!("/{prefix}"))
+}
+
+/// Whether `prefix` may be a catalog provider's `api_version_prefix`: empty,
+/// or path segments of ASCII letters, digits, `.`, `-`, `_` and `~`, none of
+/// them `.` or `..`. The prefix is joined into the path a provider key is sent
+/// to, so a dot segment, a query, a fragment, an escape or a backslash in it
+/// could move that request off the provider's base path.
+pub(crate) fn valid_version_prefix(prefix: &str) -> bool {
+    let segments = prefix.trim_matches('/');
+    segments.is_empty()
+        || segments
+            .split('/')
+            .all(|segment| {
+                !matches!(segment, "" | "." | "..")
+                    && segment
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b'~'))
+            })
 }
 
 #[cfg(test)]
@@ -378,6 +401,51 @@ mod tests {
         assert_eq!(catalog_version_prefix(&providers, "ark").as_deref(), Some("/v3"));
         assert_eq!(catalog_version_prefix(&providers, "ARK").as_deref(), Some("/v3"));
         assert_eq!(catalog_version_prefix(&providers, "paas").as_deref(), Some("/api/paas/v4"));
+    }
+
+    #[test]
+    fn a_version_prefix_is_plain_path_segments() {
+        for prefix in ["", "/", "/v3", "v3", "/api/paas/v4", "api/paas/v4/", "/v1beta", "/2024-10-01", "/api_v2.1~x"] {
+            assert!(valid_version_prefix(prefix), "{prefix:?} is a prefix");
+        }
+        for prefix in [
+            "/..",
+            "/../admin",
+            "/v3/../admin",
+            "/v3/./x",
+            "/v3//x",
+            "/v3?x=1",
+            "/v3#x",
+            "/v3%2f..",
+            "/v3\\x",
+            "/v3 x",
+            " /v3",
+            "/v3\n",
+            "/v3;x",
+            "/v3:x",
+            "/v3@host",
+            "/{version}",
+            "/v\u{e9}",
+        ] {
+            assert!(!valid_version_prefix(prefix), "{prefix:?} is not a prefix");
+        }
+    }
+
+    #[test]
+    fn a_prefix_that_is_not_plain_path_segments_is_not_used() {
+        let providers = vec![
+            serde_json::json!({ "enum_value": "climbs", "api_version_prefix": "/../../other/v3" }),
+            serde_json::json!({ "enum_value": "queries", "api_version_prefix": "/v3?x=" }),
+            serde_json::json!({ "enum_value": "escapes", "api_version_prefix": "/v3/%2e%2e" }),
+        ];
+        for provider_type in ["climbs", "queries", "escapes"] {
+            assert_eq!(catalog_version_prefix(&providers, provider_type), None, "{provider_type}");
+            assert_eq!(
+                path_under_prefix(catalog_version_prefix(&providers, provider_type).as_deref(), "/v1/chat/completions"),
+                "/v1/chat/completions",
+                "{provider_type}"
+            );
+        }
     }
 
     #[test]
