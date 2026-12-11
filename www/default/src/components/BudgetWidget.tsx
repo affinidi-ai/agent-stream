@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { apiClient } from '../api';
+import { pipeApiPath } from '../utils/apiPath';
 
 interface BudgetUsage {
   pipe_id: string;
@@ -33,7 +34,7 @@ const BudgetWidget: React.FC<BudgetWidgetProps> = ({ pipeId }) => {
       setLoading(true);
       setError(null);
 
-      const response = await apiClient.fetch(`/api/v1/pipes/${pipeId}/budget`);
+      const response = await apiClient.fetch(pipeApiPath(pipeId, '/budget'));
 
       if (!response.ok) {
         throw new Error(`Failed to fetch budget: ${response.status}`);

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClient } from '../../../api';
+import { pipeApiPath } from '../../../utils/apiPath';
 import type { integrationIntegration } from '../../../components/connection-points/IntegrationsStep';
 import type { LLMProvider, PipeFormData } from '../types';
 import { buildPipePayload } from '../pipeMappingHelpers';
@@ -127,7 +128,7 @@ export function usePipeSave(args: UsePipeSaveArgs): PipeSave {
         });
 
         const response = await apiClient.fetch(
-          isNew ? '/api/v1/pipes' : `/api/v1/pipes/${pipeId}`,
+          isNew ? '/api/v1/pipes' : pipeApiPath(pipeId ?? ''),
           {
             method: isNew ? 'POST' : 'PUT',
             headers: { 'Content-Type': 'application/json' },
@@ -237,7 +238,7 @@ export function usePipeSave(args: UsePipeSaveArgs): PipeSave {
         console.error('Failed to check IDE surface references:', checkError);
       }
 
-      const response = await apiClient.fetch(`/api/v1/pipes/${pipeId}`, {
+      const response = await apiClient.fetch(pipeApiPath(pipeId ?? ''), {
         method: 'DELETE',
       });
       if (!response.ok) {

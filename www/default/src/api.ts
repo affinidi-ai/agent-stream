@@ -11,8 +11,16 @@ import {
 // Agent Surface types
 import type { SurfaceStatus } from './generated/SurfaceStatus';
 import { formatApiError } from './utils/apiError';
+import { isConfinedApiPath } from './utils/apiPath';
 
 const API_BASE = '/api/v1';
+
+/** Refuses a path that would reach another endpoint once the browser resolves it. */
+function assertConfinedApiPath(path: string): void {
+  if (!isConfinedApiPath(path)) {
+    throw new Error('Refused a request path that leaves its endpoint');
+  }
+}
 
 export const TERMS_ACCEPTANCE_REQUIRED_EVENT = 'terms-acceptance-required';
 export const TERMS_OPERATIONAL_FAILURE_EVENT = 'terms-operational-failure';
@@ -153,6 +161,7 @@ class APIClient {
     options?: RequestInit & { timeout?: number }
   ): Promise<T> {
     const url = `${API_BASE}${endpoint}`;
+    assertConfinedApiPath(url);
 
     // Setup timeout using AbortController
     const controller = new AbortController();
@@ -236,6 +245,7 @@ class APIClient {
    * can inspect status, stream the body, etc.
    */
   async fetch(input: string, init?: RequestInit): Promise<Response> {
+    assertConfinedApiPath(input);
     const response = await fetch(input, {
       ...init,
       headers: {

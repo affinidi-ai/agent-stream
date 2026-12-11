@@ -1,0 +1,18 @@
+branch: fix/dashboard-encode-route-ids
+changes:
+  added: []
+  changed: []
+  fixed: []
+  removed: []
+  security:
+    - timestamp: '2026-12-11T06:43:05.000Z'
+      title: Keep dashboard API calls on the endpoint their page is for
+      description: >-
+        Affected: 1.0.3 and earlier. Fixed: the next release. The Surface editors put the
+        Surface id from the page address into their API paths unencoded, and React Router turns
+        `%2F` in a route parameter back into `/`. A crafted link to an editor could therefore
+        make an action on that page, such as Delete, call another dashboard API endpoint with the
+        signed-in user's rights. Surface ids are now encoded in every API path, and the
+        dashboard's API client refuses a path with a `.` or `..` segment, which also covers
+        ids read from the address on every other page.
+  breaking: []

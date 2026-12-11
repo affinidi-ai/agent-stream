@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { apiClient } from '../../../api';
+import { pipeApiPath } from '../../../utils/apiPath';
 import { useApp } from '../../../context/AppContext';
 import PipeActivityViewer from '../../../components/shared/PipeActivityViewer';
 import { mergeStreamedContent } from './streamMerge';
@@ -305,7 +306,7 @@ const ChatSandboxTab: React.FC<ChatSandboxTabProps> = ({
     const reqStart = Date.now();
     // eslint-disable-next-line no-console
     console.log('[sandbox-stream] sending request at t=0');
-    const resp = await apiClient.fetch(`/api/v1/pipes/${pipeId}/execute/stream`, {
+    const resp = await apiClient.fetch(pipeApiPath(pipeId, '/execute/stream'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -485,7 +486,7 @@ const ChatSandboxTab: React.FC<ChatSandboxTabProps> = ({
       if (streamEnabled && (await runStreaming(messages, startTime)) === 'handled') {
         return;
       }
-      const response = await apiClient.post(`/pipes/${pipeId}/execute`, {
+      const response = await apiClient.post(`/pipes/${encodeURIComponent(pipeId)}/execute`, {
         request: {
           model: formData.model,
           messages,
