@@ -571,8 +571,7 @@ pub async fn create_policy_definition(
     .await;
     info!(author = ?author, "Creating policy definition: {} ({})", policy.name, policy.id);
 
-    let response = policy.clone();
-    store
+    let response = store
         .save_authored(policy, author, None)
         .await
         .map_err(|e| {
@@ -683,8 +682,7 @@ pub async fn update_policy_definition(
     .await;
     info!(author = ?author, "Updating policy definition: {} ({})", policy.name, policy.id);
 
-    let response = policy.clone();
-    store
+    let response = store
         .save_authored(policy, author, None)
         .await
         .map_err(|e| {
@@ -1785,6 +1783,101 @@ mod tests {
                 .evaluate_policy(&deleted.id, serde_json::json!({}))
                 .unwrap()
         );
+    }
+
+    async fn policy_store_in(dir: &std::path::Path) -> FileSystemPolicyDefinitionStore {
+        FileSystemPolicyDefinitionStore::new(
+            dir.join("policies")
+                .to_string_lossy()
+                .to_string(),
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_create_answers_with_the_stored_created_at_and_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = policy_store_in(dir.path()).await;
+        let sent = PolicyDefinition {
+            created_at: String::new(),
+            ..definition(ALLOW_LLM)
+        };
+
+        let answer = store
+            .save_authored(sent, None, None)
+            .await
+            .unwrap();
+
+        assert!(!answer.created_at.is_empty(), "the store fills in created_at");
+        assert_eq!(answer.version, Some(1));
+        assert!(answer.content_hash.is_some());
+        assert_eq!(
+            answer.created_at,
+            store
+                .get("p1")
+                .await
+                .unwrap()
+                .created_at
+        );
+    }
+
+    #[tokio::test]
+    async fn an_update_answers_with_the_new_version_and_content_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = policy_store_in(dir.path()).await;
+        let before = store
+            .save_authored(definition(ALLOW_LLM), None, None)
+            .await
+            .unwrap();
+        // What a client sends back after editing a `GET` answer: the old
+        // version and content hash.
+        let sent = PolicyDefinition {
+            policy: DENY_LLM.to_string(),
+            ..before.clone()
+        };
+
+        let answer = store
+            .save_authored(sent, None, None)
+            .await
+            .unwrap();
+
+        assert_eq!(answer.version, Some(2));
+        assert_ne!(answer.content_hash, before.content_hash);
+        assert_eq!(answer.policy, DENY_LLM);
+        assert_eq!(answer.created_at, before.created_at);
+    }
+
+    #[tokio::test]
+    async fn an_answer_is_the_definition_this_call_saved_whatever_is_written_after() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = policy_store_in(dir.path()).await;
+        let ours = PolicyDefinition {
+            tenant_id: Some("tenant-a".to_string()),
+            sample_input: Some("ours".to_string()),
+            ..definition(ALLOW_LLM)
+        };
+
+        let answer = store
+            .save_authored(ours, None, None)
+            .await
+            .unwrap();
+        store
+            .save_authored(
+                PolicyDefinition {
+                    tenant_id: Some("tenant-b".to_string()),
+                    sample_input: Some("theirs".to_string()),
+                    ..definition(DENY_LLM)
+                },
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(answer.tenant_id.as_deref(), Some("tenant-a"));
+        assert_eq!(answer.sample_input.as_deref(), Some("ours"));
+        assert_eq!(answer.policy, ALLOW_LLM);
     }
 
     #[tokio::test]
