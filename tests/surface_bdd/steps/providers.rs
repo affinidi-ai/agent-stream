@@ -468,6 +468,24 @@ async fn provider_received_chat_completion_request(
     );
 }
 
+#[then(expr = "provider {string} received the chat completion request at path {string}")]
+async fn provider_received_chat_completion_at_path(
+    world: &mut SurfaceWorld,
+    provider_name: String,
+    path: String,
+) {
+    let received = world
+        .provider(&provider_name)
+        .server
+        .received_api_requests("POST", &path)
+        .await;
+    assert_eq!(
+        received.len(),
+        1,
+        "expected provider {provider_name:?} to receive one chat completion request at {path:?}"
+    );
+}
+
 #[then(expr = "provider {string} received a chat completion request with an image")]
 async fn provider_received_chat_completion_request_with_image(
     world: &mut SurfaceWorld,

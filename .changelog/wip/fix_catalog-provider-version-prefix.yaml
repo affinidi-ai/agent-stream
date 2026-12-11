@@ -1,0 +1,30 @@
+branch: fix/catalog-provider-version-prefix
+changes:
+  added: []
+  changed: []
+  fixed:
+    - timestamp: '2026-12-10T10:35:00.000Z'
+      title: Send a catalog provider's requests under its API version prefix
+      description: >-
+        A catalog provider that is not a built-in type was always called at its base URL
+        plus the caller's path, so an OpenAI-compatible provider whose API sits under
+        another version (for example /api/v3 or /api/paas/v4) received /v1/chat/completions
+        and answered 404. Its api_version_prefix now replaces the caller's leading /v1, on
+        the chat, embeddings, upload, GET and text-to-speech paths alike, wherever the
+        caller's path is appended to such a provider: the Surface's own provider and a
+        failover, load-balancing or routing-rule target. A provider whose prefix is /v1,
+        empty or absent, every built-in provider type, and the endpoint_url a Judge,
+        juror, Decider router or candidate or Mirror merger calls are handled as before.
+  removed: []
+  security:
+    - timestamp: '2026-12-11T12:00:00.000Z'
+      title: Accept only plain path segments as a provider's API version prefix
+      description: >-
+        A catalog provider's api_version_prefix is joined into the path its provider key
+        is sent to. Creating or updating a provider and saving the custom catalog now
+        refuse a prefix that is not plain path segments (letters, digits, '.', '-', '_'
+        and '~', with no '.' or '..' segment, query, fragment, escape or backslash), and
+        a stored prefix that is not one is not used, so the caller's path is sent as
+        written. The prefix can therefore only choose a path under the provider's base
+        URL.
+  breaking: []

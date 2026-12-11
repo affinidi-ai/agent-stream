@@ -96,7 +96,8 @@ preset model costs nothing until a price is added (and an operator key will not
 serve it on a tenant's Surface; see
 [An operator key never serves an unpriced model](#an-operator-key-never-serves-an-unpriced-model)).
 A vendor whose API sits under a non-standard path uses `custom` with a full
-endpoint.
+endpoint, or a catalog provider with its own
+[`api_version_prefix`](#api-version-prefix).
 
 ### Custom catalog providers
 
@@ -105,6 +106,50 @@ Any other `provider_type` is resolved against the merged catalog
 maps to the variant its `api_schema` implies, so it is usable in a Surface like
 a built-in one. An unknown type that is not in the catalog fails to
 deserialise.
+
+#### API version prefix
+
+An OpenAI-compatible client starts its path with `/v1`, and a provider that
+appends the caller's path receives it under its base URL. A catalog provider
+that is not one of the built-in types above, and whose `api_version_prefix`
+names another prefix, receives that prefix in place of the leading `/v1`
+(`upstream_path` in [`src/pipes/defaults.rs`](../src/pipes/defaults.rs)):
+
+| `default_base_url` | `api_version_prefix` | Caller's path | Sent to |
+| --- | --- | --- | --- |
+| `https://llm.example.com/api` | `/v3` | `/v1/chat/completions` | `https://llm.example.com/api/v3/chat/completions` |
+| `https://llm.example.com` | `/api/paas/v4` | `/v1/embeddings` | `https://llm.example.com/api/paas/v4/embeddings` |
+| `https://llm.example.com` | `/v1`, empty or absent | `/v1/chat/completions` | `https://llm.example.com/v1/chat/completions` |
+| `https://llm.example.com/api` | `/v3` | `/v3/chat/completions` | `https://llm.example.com/api/v3/chat/completions` |
+
+Only a leading `/v1` segment is replaced; any other path is sent as the caller
+wrote it. A Surface's own `base_url` replaces `default_base_url` and keeps the
+prefix. The prefix changes only the address: the metering and
+shared-credential rules apply as on any other provider that appends the
+caller's path. A built-in `provider_type` keeps the paths fixed in code
+whatever its catalog entry says.
+
+The prefix is plain path segments: ASCII letters, digits, `.`, `-`, `_` and
+`~`, with no `.` or `..` segment, query, fragment, escape or backslash
+(`valid_version_prefix`). Create, update and custom save refuse any other
+value with `400`. A stored value that is not one is not used, and the caller's
+path is then sent as written. The prefix can therefore only choose a path
+under the provider's base URL, which is the destination a stored key is
+paired with
+([Who may choose where a stored secret is sent](#who-may-choose-where-a-stored-secret-is-sent)).
+It is set where `default_base_url` is set, on create, update and custom save
+under `llm_catalog.edit`; a built-in refresh never changes a stored provider's
+prefix.
+
+The prefix applies wherever the caller's path is appended to such a provider.
+That is the Surface's own provider, and a failover, load-balancing or
+routing-rule target: each runs as a copy of the Surface with the target as its
+provider, the target's `endpoint_url` as the base URL when it is absolute and
+`default_base_url` when it is relative or empty, and the caller's path after
+it. A Judge, juror, Decider router or candidate and Mirror merger call their
+own `endpoint_url` instead, which the prefix does not touch: a relative one is
+joined to `default_base_url` as written, so it names its own version
+(`/v3/chat/completions`) or is an absolute URL.
 
 ![The custom catalog JSON editor with unsaved changes, defining a provider with enum_value acme_internal_llm, a default base URL, the openai api_schema, an API key label, a Chat Completions endpoint, and one model. A note says custom providers are merged into the runtime catalog without changing the shipped llm.json.](assets/diagrams/screenshot-providers-custom-catalog.png)
 
@@ -147,7 +192,9 @@ on every write through the API, and so is a single provider sent on its own
 (`POST /api/v1/llm-providers` and `PUT /api/v1/llm-providers/{enum_value}`).
 `POST` refuses an `enum_value` a built-in provider already uses, compared
 case-insensitively, a provider whose `models` is missing or empty ("lists no models"), and an
-`endpoints[].path` that does not start with a single `/`.
+`endpoints[].path` that does not start with a single `/`. `POST`, `PUT` and a custom save
+refuse an `api_version_prefix` that is not plain path segments
+([API version prefix](#api-version-prefix)).
 
 A provider's `default_base_url` is dialled with its provider key attached. On create,
 update and custom save, a new or changed `default_base_url` must pass the
@@ -765,8 +812,9 @@ menu instead; see [IDE_SURFACES.md](IDE_SURFACES.md#model-discovery).
 The data plane is one wildcard route per Surface, so the path after the
 Surface's route reaches the executor as the *path suffix*. On a provider that
 appends it, a call to `{route}/v1/embeddings` is sent to
-`{base}/v1/embeddings`. A provider with a fixed endpoint ignores the suffix and
-stays chat-only.
+`{base}/v1/embeddings`, or under the provider's own
+[API version prefix](#api-version-prefix) where a catalog provider names one.
+A provider with a fixed endpoint ignores the suffix and stays chat-only.
 
 | Request | How it runs |
 | --- | --- |

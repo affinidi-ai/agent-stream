@@ -24,6 +24,16 @@ Feature: LLM Surface provider failover
     And provider "charlie" received the chat completion request
     And the failover metrics record a successful failover to the first backup
 
+  Scenario: A backup on a catalog provider whose API sits under another version is called at that version
+    Given provider "bravo" is unavailable for chat completions
+    And provider "charlie" can return chat completions
+    And the operator can use the Admin API
+    And the operator has published LLM Surface "resilient-chat" for route "/resilient-chat" targeting provider "bravo"
+    And LLM Surface "resilient-chat" fails over to provider "charlie" as catalog provider "regional_llm" with API version prefix "/v3"
+    When the caller sends a chat completion request to LLM Surface "resilient-chat"
+    Then the caller receives a successful chat completion from provider "charlie"
+    And provider "charlie" received the chat completion request at path "/v3/chat/completions"
+
   Scenario: Failover tries backup providers in order until one succeeds
     Given provider "bravo" is unavailable for chat completions
     And provider "charlie" is unavailable for chat completions

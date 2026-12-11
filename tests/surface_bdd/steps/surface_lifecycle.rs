@@ -42,6 +42,28 @@ async fn operator_has_published_llm_surface_at_custom_endpoint(
     publish_llm_surface_at_custom_endpoint(world, surface_name, route, &provider_name).await;
 }
 
+#[given(
+    expr = "the operator has published LLM Surface {string} for route {string} targeting provider {string} as catalog provider {string} with API version prefix {string}"
+)]
+async fn operator_has_published_llm_surface_on_catalog_provider(
+    world: &mut SurfaceWorld,
+    surface_name: String,
+    route: String,
+    provider_name: String,
+    catalog_provider: String,
+    version_prefix: String,
+) {
+    publish_llm_surface_on_catalog_provider(
+        world,
+        surface_name,
+        route,
+        &provider_name,
+        &catalog_provider,
+        &version_prefix,
+    )
+    .await;
+}
+
 #[given(expr = "the operator has published LLM Surface {string} for route {string}")]
 async fn operator_has_published_llm_surface(
     world: &mut SurfaceWorld,

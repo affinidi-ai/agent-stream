@@ -381,6 +381,7 @@ impl LlmProviderCatalog {
         self.refuse_builtin_ids(&providers)?;
         let mut seen = HashSet::new();
         for provider in &providers {
+            validate_version_prefix(provider)?;
             let enum_value = validate_provider(provider)?;
             if !seen.insert(enum_value.to_ascii_lowercase()) {
                 return Err(CatalogError::Validation(format!(
@@ -1398,7 +1399,26 @@ fn validate_catalog_document(doc: &Value) -> Result<(), CatalogError> {
 /// provider of a catalog document, then its identity and prices.
 fn validate_provider_document(provider: &Value) -> Result<String, CatalogError> {
     validate_against_schema(&serde_json::json!({ "providers": [provider] }))?;
+    validate_version_prefix(provider)?;
     validate_provider(provider)
+}
+
+/// Refuse an `api_version_prefix` that is not plain path segments. It is
+/// joined into the path a provider key is sent to, so a dot segment, a query
+/// or a fragment in it could move that request off the provider's base path.
+fn validate_version_prefix(provider: &Value) -> Result<(), CatalogError> {
+    match provider
+        .get("api_version_prefix")
+        .and_then(Value::as_str)
+    {
+        Some(prefix) if !crate::pipes::defaults::valid_version_prefix(prefix) => {
+            Err(CatalogError::Validation(format!(
+                "api_version_prefix of '{}' must be path segments of letters, digits, '.', '-', '_' or '~'",
+                provider_enum_value(provider).unwrap_or_default()
+            )))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Set on a provider whose `default_base_url` passed the public-address check
@@ -1954,6 +1974,51 @@ mod tests {
         assert_eq!(created["endpoints"][0]["path"], json!("/chat/completions"));
         assert_eq!(created["models"], json!([{ "name": "Model", "value": "acme-model" }]));
         assert_eq!(store.model_enabled("acme", "acme-model"), Some(true));
+    }
+
+    #[tokio::test]
+    async fn a_version_prefix_that_is_not_plain_path_segments_is_refused_on_every_write() {
+        let (store, _custom) = store_with_builtin("version_prefix_guards");
+        let refused = |result: &Result<Value, CatalogError>| matches!(result, Err(CatalogError::Validation(message)) if message.contains("api_version_prefix of 'acme'"));
+
+        for prefix in ["/../../other/v3", "/v3/../admin", "/v3?x=", "/v3#x", "/v3%2f..", "/v3\\x", "/v3 x"] {
+            let mut acme = listed("acme");
+            acme["api_version_prefix"] = json!(prefix);
+            let created = store
+                .create_provider(acme.clone())
+                .await;
+            assert!(refused(&created), "create accepted {prefix:?}: {created:?}");
+            let saved = store
+                .save_custom(json!({ "providers": [acme] }))
+                .await
+                .map(Value::Array);
+            assert!(refused(&saved), "custom save accepted {prefix:?}: {saved:?}");
+        }
+        assert_eq!(
+            store
+                .list_providers()
+                .unwrap(),
+            vec![provider("openai")]
+        );
+
+        let mut acme = listed("acme");
+        acme["api_version_prefix"] = json!("/api/paas/v4");
+        store
+            .create_provider(acme.clone())
+            .await
+            .unwrap();
+        acme["api_version_prefix"] = json!("/v3/../admin");
+        let updated = store
+            .update_provider("acme", acme)
+            .await;
+        assert!(refused(&updated), "update accepted a climbing prefix: {updated:?}");
+        assert_eq!(
+            store
+                .get_provider("acme")
+                .unwrap()
+                .unwrap()["api_version_prefix"],
+            json!("/api/paas/v4")
+        );
     }
 
     #[tokio::test]

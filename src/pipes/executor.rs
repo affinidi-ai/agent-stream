@@ -749,18 +749,7 @@ fn binary_endpoint(
     use crate::pipes::types::llm_provider_ext::LLMProviderExt;
 
     let suffix = path_suffix.filter(|_| provider.supports_path_suffix())?;
-    let suffix = if suffix.starts_with('/') {
-        suffix.to_string()
-    } else {
-        format!("/{suffix}")
-    };
-    let endpoint = format!(
-        "{}{}",
-        provider
-            .get_endpoint()
-            .trim_end_matches('/'),
-        suffix
-    );
+    let endpoint = provider.endpoint_for_path(Some(suffix));
     crate::pipes::metering::binary_call(&endpoint)
         .is_ok()
         .then_some(endpoint)
@@ -2365,23 +2354,7 @@ impl PipeExecutor {
         // URLs under the provider's own endpoint.
         let direct_endpoint = match &routed {
             Some((_, candidate_endpoint, _)) => candidate_endpoint.clone(),
-            None => {
-                let mut endpoint = provider.get_endpoint();
-                if provider.supports_path_suffix()
-                    && let Some(suffix) = &path_suffix
-                {
-                    endpoint = endpoint
-                        .trim_end_matches('/')
-                        .to_string();
-                    let suffix = if suffix.starts_with('/') {
-                        suffix.clone()
-                    } else {
-                        format!("/{}", suffix)
-                    };
-                    endpoint.push_str(&suffix);
-                }
-                endpoint
-            }
+            None => provider.endpoint_for_path(path_suffix.as_deref()),
         };
         let request_url = if schema == "copilot" {
             provider.get_endpoint()
@@ -3060,20 +3033,7 @@ impl PipeExecutor {
         };
 
         // Endpoint (+ optional path suffix for OpenAI-compatible providers).
-        let mut endpoint = provider.get_endpoint();
-        if provider.supports_path_suffix()
-            && let Some(suffix) = &path_suffix
-        {
-            endpoint = endpoint
-                .trim_end_matches('/')
-                .to_string();
-            let suffix = if suffix.starts_with('/') {
-                suffix.clone()
-            } else {
-                format!("/{}", suffix)
-            };
-            endpoint.push_str(&suffix);
-        }
+        let endpoint = provider.endpoint_for_path(path_suffix.as_deref());
 
         // ── SSRF guard ──
         crate::url_validation::validate_service_endpoint_url(&endpoint)
@@ -3239,20 +3199,7 @@ impl PipeExecutor {
         };
 
         // Endpoint (+ optional path suffix for OpenAI-compatible providers).
-        let mut endpoint = provider.get_endpoint();
-        if provider.supports_path_suffix()
-            && let Some(suffix) = &path_suffix
-        {
-            endpoint = endpoint
-                .trim_end_matches('/')
-                .to_string();
-            let suffix = if suffix.starts_with('/') {
-                suffix.clone()
-            } else {
-                format!("/{}", suffix)
-            };
-            endpoint.push_str(&suffix);
-        }
+        let endpoint = provider.endpoint_for_path(path_suffix.as_deref());
 
         // ── SSRF guard ──
         crate::url_validation::validate_service_endpoint_url(&endpoint)
@@ -4913,27 +4860,8 @@ impl PipeExecutor {
                     let endpoint = if let Some(ep) = decider_endpoint.as_ref() {
                         ep.clone()
                     } else {
-                        let mut endpoint = provider.get_endpoint();
-
-                        // Only append path suffix for OpenAI-compatible providers
-                        if provider.supports_path_suffix()
-                            && let Some(ref suffix) = path_suffix
-                        {
-                            // Ensure proper path joining - remove trailing slash from endpoint, ensure suffix starts with /
-                            endpoint = endpoint
-                                .trim_end_matches('/')
-                                .to_string();
-                            let suffix = if suffix.starts_with('/') {
-                                suffix.clone()
-                            } else {
-                                format!("/{}", suffix)
-                            };
-                            endpoint.push_str(&suffix);
-                            debug!(
-                                "Appended path suffix to endpoint: {}",
-                                crate::url_validation::redact_url_for_logging(&endpoint)
-                            );
-                        }
+                        let endpoint = provider.endpoint_for_path(path_suffix.as_deref());
+                        debug!("Upstream endpoint: {}", crate::url_validation::redact_url_for_logging(&endpoint));
                         endpoint
                     };
 

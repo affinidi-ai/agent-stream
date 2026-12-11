@@ -12,6 +12,35 @@ async fn llm_surface_fails_over_to_provider(
     configure_llm_surface_failover(world, &surface_name, [&provider_name]).await;
 }
 
+#[given(
+    expr = "LLM Surface {string} fails over to provider {string} as catalog provider {string} with API version prefix {string}"
+)]
+async fn llm_surface_fails_over_to_catalog_provider(
+    world: &mut SurfaceWorld,
+    surface_name: String,
+    provider_name: String,
+    catalog_provider: String,
+    version_prefix: String,
+) {
+    save_catalog_provider(world, &catalog_provider, &version_prefix).await;
+    let target = json!({
+        "llm": {
+            "provider_type": catalog_provider,
+            "model": "mock-small",
+            "endpoint_url": world.provider(&provider_name).server.base_url(),
+            "timeout_secs": 5,
+            "api_schema": "openai"
+        }
+    });
+    update_surface(
+        world,
+        &surface_name,
+        |pipe| pipe["failover"] = json!({ "enabled": true, "targets": [target] }),
+        "failover",
+    )
+    .await;
+}
+
 #[given(expr = "LLM Surface {string} fails over in order to provider {string} then provider {string}")]
 async fn llm_surface_fails_over_in_order_to_providers(
     world: &mut SurfaceWorld,

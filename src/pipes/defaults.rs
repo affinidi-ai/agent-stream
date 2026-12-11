@@ -234,8 +234,59 @@ pub fn resolve_endpoint_url(
 /// registered or the provider is absent — callers then fall back to treating a
 /// relative endpoint as unresolvable.
 fn catalog_base_url(provider_type: &str) -> Option<String> {
-    let catalog = crate::llm_catalog::global_catalog()?;
-    let providers = catalog.cached_providers();
+    catalog_provider_text(&catalog_providers(), provider_type, "default_base_url")
+}
+
+/// The version segment an OpenAI-compatible client starts its path with.
+const CLIENT_VERSION_PREFIX: &str = "/v1";
+
+/// The path sent upstream for the path a caller chose, on a provider that
+/// appends it to its base URL. An OpenAI-compatible client starts its path
+/// with `/v1`. A catalog provider that is not a built-in type and whose API
+/// sits under another `api_version_prefix` gets that prefix in its place, so
+/// `/v1/chat/completions` reaches a provider with the prefix `/v3` as
+/// `/v3/chat/completions`. Every other path, and every path to a built-in
+/// provider type, is sent as the caller wrote it.
+pub fn upstream_path(
+    provider_type: &str,
+    caller_path: &str,
+) -> String {
+    let prefix = catalog_version_prefix(&catalog_providers(), provider_type);
+    path_under_prefix(prefix.as_deref(), caller_path)
+}
+
+/// `caller_path` with a leading `/`, and with `prefix` in place of its leading
+/// [`CLIENT_VERSION_PREFIX`] segment when both are there.
+fn path_under_prefix(
+    prefix: Option<&str>,
+    caller_path: &str,
+) -> String {
+    let path = if caller_path.starts_with('/') {
+        caller_path.to_string()
+    } else {
+        format!("/{caller_path}")
+    };
+    match (prefix, path.strip_prefix(CLIENT_VERSION_PREFIX)) {
+        (Some(prefix), Some(rest)) if rest.is_empty() || rest.starts_with('/') => format!("{prefix}{rest}"),
+        _ => path,
+    }
+}
+
+/// The merged catalog's providers, or none when no catalog is registered.
+fn catalog_providers() -> std::sync::Arc<Vec<serde_json::Value>> {
+    crate::llm_catalog::global_catalog()
+        .map(|catalog| catalog.cached_providers())
+        .unwrap_or_default()
+}
+
+/// A text field of the catalog provider whose `enum_value` is `provider_type`,
+/// ignoring case. `None` when the provider is absent or the field is missing
+/// or empty.
+fn catalog_provider_text(
+    providers: &[serde_json::Value],
+    provider_type: &str,
+    field: &str,
+) -> Option<String> {
     providers
         .iter()
         .find(|p| {
@@ -243,10 +294,48 @@ fn catalog_base_url(provider_type: &str) -> Option<String> {
                 .and_then(|v| v.as_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case(provider_type))
         })
-        .and_then(|p| p.get("default_base_url"))
+        .and_then(|p| p.get(field))
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
         .map(str::to_string)
+}
+
+/// The `api_version_prefix` of a catalog provider that is not a built-in
+/// type, with one leading `/` and no trailing one. `None` for a built-in type,
+/// whose paths are fixed in code, for a provider that names no prefix, and for
+/// a prefix [`valid_version_prefix`] refuses: the caller's path is then sent
+/// as written.
+fn catalog_version_prefix(
+    providers: &[serde_json::Value],
+    provider_type: &str,
+) -> Option<String> {
+    if crate::pipes::types::llm::BUILT_IN_PROVIDER_TYPES.contains(&provider_type) {
+        return None;
+    }
+    let prefix = catalog_provider_text(providers, provider_type, "api_version_prefix")?;
+    if !valid_version_prefix(&prefix) {
+        return None;
+    }
+    let prefix = prefix.trim_matches('/');
+    (!prefix.is_empty()).then(|| format!("/{prefix}"))
+}
+
+/// Whether `prefix` may be a catalog provider's `api_version_prefix`: empty,
+/// or path segments of ASCII letters, digits, `.`, `-`, `_` and `~`, none of
+/// them `.` or `..`. The prefix is joined into the path a provider key is sent
+/// to, so a dot segment, a query, a fragment, an escape or a backslash in it
+/// could move that request off the provider's base path.
+pub(crate) fn valid_version_prefix(prefix: &str) -> bool {
+    let segments = prefix.trim_matches('/');
+    segments.is_empty()
+        || segments
+            .split('/')
+            .all(|segment| {
+                !matches!(segment, "" | "." | "..")
+                    && segment
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b'~'))
+            })
 }
 
 #[cfg(test)]
@@ -293,5 +382,123 @@ mod tests {
     #[test]
     fn resolve_endpoint_url_returns_relative_path_unchanged_for_unknown_provider() {
         assert_eq!(resolve_endpoint_url("not-a-provider", "/messages"), "/messages");
+    }
+
+    fn catalog() -> Vec<serde_json::Value> {
+        vec![
+            serde_json::json!({ "enum_value": "ark", "default_base_url": "https://ark.example/api", "api_version_prefix": "/v3" }),
+            serde_json::json!({ "enum_value": "paas", "api_version_prefix": "api/paas/v4/" }),
+            serde_json::json!({ "enum_value": "plain", "api_version_prefix": "" }),
+            serde_json::json!({ "enum_value": "slash", "api_version_prefix": "/" }),
+            serde_json::json!({ "enum_value": "unset" }),
+            serde_json::json!({ "enum_value": "openai", "api_version_prefix": "/v2" }),
+        ]
+    }
+
+    #[test]
+    fn a_catalog_providers_version_prefix_is_read_with_one_leading_slash() {
+        let providers = catalog();
+        assert_eq!(catalog_version_prefix(&providers, "ark").as_deref(), Some("/v3"));
+        assert_eq!(catalog_version_prefix(&providers, "ARK").as_deref(), Some("/v3"));
+        assert_eq!(catalog_version_prefix(&providers, "paas").as_deref(), Some("/api/paas/v4"));
+    }
+
+    #[test]
+    fn a_version_prefix_is_plain_path_segments() {
+        for prefix in ["", "/", "/v3", "v3", "/api/paas/v4", "api/paas/v4/", "/v1beta", "/2024-10-01", "/api_v2.1~x"] {
+            assert!(valid_version_prefix(prefix), "{prefix:?} is a prefix");
+        }
+        for prefix in [
+            "/..",
+            "/../admin",
+            "/v3/../admin",
+            "/v3/./x",
+            "/v3//x",
+            "/v3?x=1",
+            "/v3#x",
+            "/v3%2f..",
+            "/v3\\x",
+            "/v3 x",
+            " /v3",
+            "/v3\n",
+            "/v3;x",
+            "/v3:x",
+            "/v3@host",
+            "/{version}",
+            "/v\u{e9}",
+        ] {
+            assert!(!valid_version_prefix(prefix), "{prefix:?} is not a prefix");
+        }
+    }
+
+    #[test]
+    fn a_prefix_that_is_not_plain_path_segments_is_not_used() {
+        let providers = vec![
+            serde_json::json!({ "enum_value": "climbs", "api_version_prefix": "/../../other/v3" }),
+            serde_json::json!({ "enum_value": "queries", "api_version_prefix": "/v3?x=" }),
+            serde_json::json!({ "enum_value": "escapes", "api_version_prefix": "/v3/%2e%2e" }),
+        ];
+        for provider_type in ["climbs", "queries", "escapes"] {
+            assert_eq!(catalog_version_prefix(&providers, provider_type), None, "{provider_type}");
+            assert_eq!(
+                path_under_prefix(catalog_version_prefix(&providers, provider_type).as_deref(), "/v1/chat/completions"),
+                "/v1/chat/completions",
+                "{provider_type}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_provider_without_a_version_prefix_has_none() {
+        let providers = catalog();
+        for provider_type in ["plain", "slash", "unset", "absent"] {
+            assert_eq!(catalog_version_prefix(&providers, provider_type), None, "{provider_type}");
+        }
+        assert_eq!(catalog_version_prefix(&[], "ark"), None);
+    }
+
+    #[test]
+    fn a_built_in_provider_type_never_takes_the_catalog_prefix() {
+        let providers = catalog();
+        assert_eq!(catalog_provider_text(&providers, "openai", "api_version_prefix").as_deref(), Some("/v2"));
+        assert_eq!(catalog_version_prefix(&providers, "openai"), None);
+    }
+
+    #[test]
+    fn the_callers_version_segment_is_replaced_by_the_providers_prefix() {
+        assert_eq!(path_under_prefix(Some("/v3"), "/v1/chat/completions"), "/v3/chat/completions");
+        assert_eq!(path_under_prefix(Some("/api/paas/v4"), "v1/embeddings"), "/api/paas/v4/embeddings");
+        assert_eq!(path_under_prefix(Some("/v3"), "/v1"), "/v3");
+        assert_eq!(path_under_prefix(Some("/v1"), "/v1/chat/completions"), "/v1/chat/completions");
+    }
+
+    #[test]
+    fn a_path_without_the_client_version_segment_is_sent_as_written() {
+        for path in ["/chat/completions", "/v1beta/models", "/v2/chat/completions", "/v3/chat/completions", "/v10/x"] {
+            assert_eq!(path_under_prefix(Some("/v3"), path), path);
+        }
+    }
+
+    #[test]
+    fn a_path_is_sent_as_written_when_the_provider_has_no_prefix() {
+        assert_eq!(path_under_prefix(None, "/v1/chat/completions"), "/v1/chat/completions");
+        assert_eq!(path_under_prefix(None, "v1/chat/completions"), "/v1/chat/completions");
+    }
+
+    #[test]
+    fn upstream_path_leaves_a_built_in_providers_path_alone() {
+        assert_eq!(upstream_path("openai", "/v1/chat/completions"), "/v1/chat/completions");
+        assert_eq!(upstream_path("groq", "v1/chat/completions"), "/v1/chat/completions");
+    }
+
+    #[test]
+    fn a_catalog_providers_base_url_is_found_ignoring_case() {
+        let providers = catalog();
+        assert_eq!(
+            catalog_provider_text(&providers, "Ark", "default_base_url").as_deref(),
+            Some("https://ark.example/api")
+        );
+        assert_eq!(catalog_provider_text(&providers, "paas", "default_base_url"), None);
+        assert_eq!(catalog_provider_text(&providers, "absent", "default_base_url"), None);
     }
 }
