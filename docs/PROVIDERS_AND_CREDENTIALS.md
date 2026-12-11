@@ -126,12 +126,14 @@ Only a leading `/v1` segment is replaced; any other path is sent as the caller
 wrote it. A Surface's own `base_url` replaces `default_base_url` and keeps the
 prefix. The prefix changes only the address: the metering and
 shared-credential rules apply as on any other provider that appends the
-caller's path. A relative
-`endpoint_url` on a target of such a provider (a Judge, juror, Decider
-candidate, merger, failover or load-balancing target) resolves to
-`default_base_url`, then `api_version_prefix` unless the path already starts
-with it, then the path, as a built-in provider's does. A built-in
-`provider_type` keeps the paths fixed in code whatever its catalog entry says.
+caller's path. A built-in `provider_type` keeps the paths fixed in code
+whatever its catalog entry says.
+
+The prefix applies to the path a caller chose, not to a target's own
+`endpoint_url`: a relative `endpoint_url` on a Judge, juror, Decider candidate,
+merger, failover or load-balancing target of such a provider is joined to
+`default_base_url` as written, so it names its own version
+(`/v3/chat/completions`) or is an absolute URL.
 
 ![The custom catalog JSON editor with unsaved changes, defining a provider with enum_value acme_internal_llm, a default base URL, the openai api_schema, an API key label, a Chat Completions endpoint, and one model. A note says custom providers are merged into the runtime catalog without changing the shipped llm.json.](assets/diagrams/screenshot-providers-custom-catalog.png)
 

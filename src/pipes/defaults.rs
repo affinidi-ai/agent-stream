@@ -183,8 +183,7 @@ pub fn provider_defaults(provider_type: &str) -> Option<ProviderDefaults> {
 ///
 /// If `endpoint_url` starts with '/', it's treated as a relative path and resolved
 /// against the provider's `default_base_url` + `api_version_prefix` from the provider
-/// defaults (which mirror the pipes.json configuration), or from the catalog for a
-/// provider that is not a built-in type.
+/// defaults (which mirror the pipes.json configuration).
 ///
 /// If `endpoint_url` is already an absolute URL (starts with http:// or https://),
 /// it's returned as-is.
@@ -198,15 +197,27 @@ pub fn resolve_endpoint_url(
     }
 
     match provider_defaults(provider_type) {
-        Some(defaults) => versioned_url(defaults.base_url, defaults.api_version_prefix, endpoint_url),
+        Some(defaults) => {
+            let base = defaults
+                .base_url
+                .trim_end_matches('/');
+            let prefix = defaults.api_version_prefix;
+            // Avoid doubling the prefix: if the path already starts with the
+            // api_version_prefix, don't add it again.
+            if !prefix.is_empty() && endpoint_url.starts_with(prefix) {
+                format!("{}{}", base, endpoint_url)
+            } else {
+                format!("{}{}{}", base, prefix, endpoint_url)
+            }
+        }
         None => {
-            // Not a provider with defaults in code: it may be a catalog
-            // provider, whose `default_base_url` and `api_version_prefix` then
-            // apply as a built-in provider's defaults do.
-            let providers = catalog_providers();
-            if let Some(base) = catalog_provider_text(&providers, provider_type, "default_base_url") {
-                let prefix = catalog_version_prefix(&providers, provider_type).unwrap_or_default();
-                return versioned_url(&base, &prefix, endpoint_url);
+            // Not a built-in provider — it may be a user-defined catalog
+            // provider. Resolve the base URL from the catalog's
+            // `default_base_url` so a relative endpoint still yields an absolute
+            // URL (used by save-time SSRF validation). Path exactness is not
+            // required here — the runtime builds the concrete provider variant.
+            if let Some(base) = catalog_base_url(provider_type) {
+                return format!("{}{}", base.trim_end_matches('/'), endpoint_url);
             }
             tracing::warn!(
                 "Cannot resolve relative endpoint '{}' — unknown provider '{}'; using as-is",
@@ -218,18 +229,12 @@ pub fn resolve_endpoint_url(
     }
 }
 
-/// `base`, then `prefix` unless `path` already starts with it, then `path`.
-fn versioned_url(
-    base: &str,
-    prefix: &str,
-    path: &str,
-) -> String {
-    let base = base.trim_end_matches('/');
-    if !prefix.is_empty() && path.starts_with(prefix) {
-        format!("{base}{path}")
-    } else {
-        format!("{base}{prefix}{path}")
-    }
+/// Look up a custom catalog provider's `default_base_url` by `provider_type`
+/// (case-insensitive on `enum_value`). Returns `None` when no catalog is
+/// registered or the provider is absent — callers then fall back to treating a
+/// relative endpoint as unresolvable.
+fn catalog_base_url(provider_type: &str) -> Option<String> {
+    catalog_provider_text(&catalog_providers(), provider_type, "default_base_url")
 }
 
 /// The version segment an OpenAI-compatible client starts its path with.
@@ -419,18 +424,13 @@ mod tests {
     }
 
     #[test]
-    fn a_relative_endpoint_is_joined_under_the_base_and_prefix() {
+    fn a_catalog_providers_base_url_is_found_ignoring_case() {
+        let providers = catalog();
         assert_eq!(
-            versioned_url("https://ark.example/api/", "/v3", "/chat/completions"),
-            "https://ark.example/api/v3/chat/completions"
+            catalog_provider_text(&providers, "Ark", "default_base_url").as_deref(),
+            Some("https://ark.example/api")
         );
-        assert_eq!(
-            versioned_url("https://ark.example/api", "/v3", "/v3/chat/completions"),
-            "https://ark.example/api/v3/chat/completions"
-        );
-        assert_eq!(
-            versioned_url("https://plain.example", "", "/chat/completions"),
-            "https://plain.example/chat/completions"
-        );
+        assert_eq!(catalog_provider_text(&providers, "paas", "default_base_url"), None);
+        assert_eq!(catalog_provider_text(&providers, "absent", "default_base_url"), None);
     }
 }

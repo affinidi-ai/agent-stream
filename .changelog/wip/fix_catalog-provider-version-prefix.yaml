@@ -10,10 +10,9 @@ changes:
         plus the caller's path, so an OpenAI-compatible provider whose API sits under
         another version (for example /api/v3 or /api/paas/v4) received /v1/chat/completions
         and answered 404. Its api_version_prefix now replaces the caller's leading /v1, on
-        the chat, embeddings, upload, GET and text-to-speech paths alike, and a relative
-        endpoint_url on a Judge, juror, Decider, merger, failover or load-balancing target
-        of such a provider resolves under the prefix too. A provider whose prefix is /v1,
-        empty or absent, and every built-in provider type, are called as before.
+        the chat, embeddings, upload, GET and text-to-speech paths alike. A provider whose
+        prefix is /v1, empty or absent, every built-in provider type, and a target's own
+        endpoint_url are handled as before.
   removed: []
   security: []
   breaking: []
