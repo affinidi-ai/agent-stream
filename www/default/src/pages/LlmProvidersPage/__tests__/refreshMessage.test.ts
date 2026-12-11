@@ -21,6 +21,7 @@ describe('refreshMessage', () => {
         providers: 12,
         added: 2,
         skipped: [],
+        refused: [],
         backup: true,
       })
     ).toBe('Built-in models refreshed to catalog 1.0.3 — 12 providers, 2 added disabled.');
@@ -35,11 +36,49 @@ describe('refreshMessage', () => {
         providers: 12,
         added: 0,
         skipped: ['acme', 'globex'],
+        refused: [],
         backup: true,
       })
     ).toBe(
       'Built-in models refreshed to catalog 1.0.3 — 12 providers, 0 added disabled. ' +
         'Skipped because a custom provider uses the same id: acme, globex.'
+    );
+  });
+
+  it('names the providers left out by the public-address check', () => {
+    expect(
+      refreshMessage({
+        outcome: 'updated',
+        version: '1.0.3',
+        publication_sequence: 4,
+        providers: 12,
+        added: 1,
+        skipped: [],
+        refused: ['initech', 'umbrella'],
+        backup: true,
+      })
+    ).toBe(
+      'Built-in models refreshed to catalog 1.0.3 — 12 providers, 1 added disabled. ' +
+        'Left out because the base URL did not pass the public-address check: initech, umbrella.'
+    );
+  });
+
+  it('names skipped and left-out providers together', () => {
+    expect(
+      refreshMessage({
+        outcome: 'updated',
+        version: '1.0.3',
+        publication_sequence: 4,
+        providers: 12,
+        added: 0,
+        skipped: ['acme'],
+        refused: ['initech'],
+        backup: true,
+      })
+    ).toBe(
+      'Built-in models refreshed to catalog 1.0.3 — 12 providers, 0 added disabled. ' +
+        'Skipped because a custom provider uses the same id: acme. ' +
+        'Left out because the base URL did not pass the public-address check: initech.'
     );
   });
 

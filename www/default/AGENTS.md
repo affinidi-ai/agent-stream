@@ -585,7 +585,9 @@ answers `available: true`:
     in the drawer (`llm-install-error`) and reloads the status, then the review, so other
     content republished under the same `version_id` is reviewed before the next install; on success the drawer closes,
     `refreshMessage` shows in the card (`llm-refresh-msg`, dismissed with
-    `llm-refresh-dismiss-button`), and the providers and status reload.
+    `llm-refresh-dismiss-button`), and the providers and status reload. The message names
+    the new providers the install skipped for matching a custom provider (`skipped`) and
+    those it left out because their base URL failed the public-address check (`refused`).
 - after an install, **What changed** (`llm-update-changes-button`) reopens the drawer for the
   installed list, with **Done** (`llm-update-done-button`).
 

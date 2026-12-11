@@ -1,0 +1,22 @@
+branch: fix/catalog-refresh-refused-provider
+changes:
+  added: []
+  changed: []
+  fixed:
+    - timestamp: '2026-12-10T11:20:00.000Z'
+      title: Install a model list when one new provider's address is refused
+      description: >-
+        A model list refresh refused the whole publication when one provider new to the
+        appliance had a default_base_url that failed the public-address check, so an
+        appliance that could not resolve that one host, or resolved it to an internal
+        address, stopped receiving models and prices for every provider. Such a provider
+        is now left out, with a warning, and the rest of the publication is installed.
+        POST /api/v1/llm-providers/refresh names it in a new refused list, the dashboard's
+        install message shows it, the review leaves it out, and the next install checks it
+        again. The review checks addresses each time it is opened, so it lists such a
+        provider once its address passes. A provider is still added only after its address
+        passes the check, a new provider that lists no models still refuses the
+        publication, and so does a publication that would install no provider at all.
+  removed: []
+  security: []
+  breaking: []

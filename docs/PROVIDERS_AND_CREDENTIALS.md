@@ -155,8 +155,8 @@ update and custom save, a new or changed `default_base_url` must pass the
 `validate_resolved_webhook_url`); a URL it refuses gets `400`. The URL already stored
 for the same provider passes, so built-in Ollama on `localhost` and a self-hosted
 provider written to disk keep working. A built-in refresh never changes a stored
-provider's `default_base_url`, and a provider new in the download must pass the same
-check ([Refreshing the built-in catalog](#refreshing-the-built-in-catalog)). A URL that
+provider's `default_base_url`, and adds a provider new in the download only when it
+passes the same check ([Refreshing the built-in catalog](#refreshing-the-built-in-catalog)). A URL that
 passed the check is marked `default_base_url_public` (set by the server, never taken
 from the request body), and the DNS check every outbound service client uses
 (`validate_service_endpoint_addresses` in
@@ -381,7 +381,10 @@ local providers in `custom_llm.json`, which a refresh never touches.
   lists omits, which the install removes; those carry `omitted: true` and
   `status: retired` with no dates, and come first) and `affected_pipes` (the Surfaces the
   caller may list that use them). A new provider whose id matches a custom
-  provider is left out, as the install skips it. `affected_pipes` is empty
+  provider is left out, as the install skips it, and so is one whose
+  `default_base_url` fails the public-address check, as the install leaves it
+  out. That check runs on every review, so a provider left out of one review
+  is listed by a later one once its address passes. `affected_pipes` is empty
   unless the caller's role holds `pipes.view` and the access token used, if
   scoped, names it. A Surface reference that names no provider counts only
   when no other provider lists the same model. Each publication is
@@ -480,7 +483,18 @@ local providers in `custom_llm.json`, which a refresh never touches.
        the catalog does not list.
      - A provider only in the download is added with `enabled: false`, and
        each of its models too, after its `default_base_url` passes the
-       public-address check a new provider gets. Its models stay off across
+       public-address check a new provider gets. One whose `default_base_url`
+       fails that check (its host does not resolve, or is or resolves to a
+       private, loopback, link-local or cloud metadata address) is left out,
+       with a warning, and named in `refused`. Everything else in the download
+       is installed: what a host resolves to depends on the appliance's
+       network, not on the publication, so one such provider never holds back
+       the other providers' models and prices. Nothing of it is stored, so the
+       next install checks it again and adds it once the check passes. On an
+       appliance that stores no built-in provider, a download whose every
+       provider would be left out is refused whole and nothing is recorded,
+       so the next refresh tries it again. An
+       added provider's models stay off across
        later refreshes until an administrator enables them. It is also marked
        `added_by_refresh`, and while it carries that marker a Surface naming
        any of its models is refused, listed or not, even one whose own
@@ -552,7 +566,7 @@ local providers in `custom_llm.json`, which a refresh never touches.
 
   | `outcome` | Other fields |
   | --- | --- |
-  | `updated` | `providers` (built-in providers after the merge), `added` (providers added disabled), `skipped` (ids skipped for matching a custom provider), `backup` (`true`) |
+  | `updated` | `providers` (built-in providers after the merge), `added` (providers added disabled), `skipped` (ids skipped for matching a custom provider), `refused` (ids of new providers left out because their `default_base_url` failed the public-address check), `backup` (`true`) |
   | `unchanged` | None |
 
   Upgrading from 1.0.2 or earlier: a refresh on those versions replaced

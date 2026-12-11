@@ -168,6 +168,34 @@ async fn affinidi_well_publishes_model_list(
     publish_model_list(world, &version, &model).await;
 }
 
+#[when(
+    expr = "Affinidi Well publishes model list {string} adding model {string} and new provider {string} at an internal address"
+)]
+async fn affinidi_well_publishes_model_list_with_internal_provider(
+    world: &mut SurfaceWorld,
+    version: String,
+    model: String,
+    provider: String,
+) {
+    world.ensure_operator().await;
+    let mut catalogue = MockAffinidiWell::model_list_catalogue(&[&model]);
+    catalogue["providers"]
+        .as_array_mut()
+        .expect("the model list catalogue should list providers")
+        .push(serde_json::json!({
+            "enum_value": provider,
+            "name": provider,
+            "default_base_url": "http://10.0.0.5:8000",
+            "models": [{ "name": "Internal model", "value": "internal-model" }],
+        }));
+    world
+        .affinidi_well
+        .as_ref()
+        .expect("Affinidi Well should be running")
+        .publish_model_list(&version, &catalogue)
+        .await;
+}
+
 #[given(expr = "model list {string} adding model {string} waits to be installed")]
 async fn model_list_adding_model_waits(
     world: &mut SurfaceWorld,
@@ -220,4 +248,24 @@ async fn user_is_notified_of_available_list(
     version: String,
 ) {
     assert_notified(world, &role_name, &username, &version, "available").await;
+}
+
+#[then(expr = "the appliance has no built-in provider {string}")]
+async fn appliance_has_no_builtin_provider(
+    world: &mut SurfaceWorld,
+    provider: String,
+) {
+    let providers = world
+        .admin_client()
+        .get_api_json("/v1/llm-providers")
+        .await;
+    assert_eq!(providers.status, 200, "built-in providers should be listed: {}", providers.text);
+    let ids: Vec<&str> = providers.body["providers"]
+        .as_array()
+        .expect("providers should be a list")
+        .iter()
+        .filter_map(|p| p["enum_value"].as_str())
+        .collect();
+    assert!(ids.contains(&"openai"), "the built-in providers should still include openai: {ids:?}");
+    assert!(!ids.contains(&provider.as_str()), "the built-in providers should not include {provider:?}: {ids:?}");
 }
