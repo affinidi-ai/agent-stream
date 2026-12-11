@@ -1,0 +1,24 @@
+branch: fix/sandbox-body-and-connection-test
+changes:
+  added: []
+  changed: []
+  fixed:
+    - timestamp: '2026-12-11T06:40:43.000Z'
+      title: Refuse a Surface run whose request is not a JSON object
+      description: >-
+        The Admin API run endpoints (`POST /v1/pipes/{pipe_id}/execute` and `/execute/stream`)
+        accepted any JSON value as `request`. An array, string, number or boolean made a
+        streaming run fail part-way, dropping the connection with no answer. Both endpoints
+        now answer `422` for such a body before the Surface is loaded.
+  removed: []
+  security:
+    - timestamp: '2026-12-11T06:40:43.000Z'
+      title: Stop connection tests from showing what an endpoint's host resolves to
+      description: >-
+        Affected: 1.0.0 to 1.0.3. Fixed: the next release. The LLM Surface connection tests,
+        including the pre-save test any user with `pipes.edit` can run, refused an endpoint
+        that is not a public address with a message naming the address its host resolved to,
+        so a dashboard user could learn how internal hostnames resolve. No request was sent to
+        such an address. The tests now answer with a fixed message and write the reason only
+        to the log.
+  breaking: []
