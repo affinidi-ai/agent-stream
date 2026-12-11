@@ -110,7 +110,10 @@ and the realtime route for a key given as a subprotocol (see
 scheme: managed keys are generated without spaces, so the value with its scheme is never one.
 The keys in an `api_key` secret are compared with the token and with the value as sent, so a
 stored key that itself starts with `Bearer ` still matches. Any other scheme, such as `Basic`,
-is compared as sent.
+is compared as sent, and so is a value with the scheme twice, such as `Bearer Bearer <key>`:
+the presented header is withheld from upstream with at most one scheme removed (see
+[What a failure does](#what-a-failure-does)), so a key found only under a second scheme
+would not be.
 
 Managed API keys are created with `POST /api/v1/api-keys/{agent_id}`
 ([`src/api_keys/handlers.rs`](../src/api_keys/handlers.rs)). The `agent_id` names the

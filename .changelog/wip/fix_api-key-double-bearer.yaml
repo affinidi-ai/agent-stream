@@ -1,0 +1,18 @@
+branch: fix/api-key-double-bearer
+changes:
+  added: []
+  changed: []
+  fixed: []
+  removed: []
+  security:
+    - timestamp: '2026-12-10T20:06:22.000Z'
+      title: Refuse a Surface API key sent with the Bearer scheme twice
+      description: >-
+        Affected: 1.0.3. Fixed: the next release. For an API key stored in a secret that itself
+        starts with `Bearer `, `Authorization: Bearer Bearer <key>` authenticated. The check that
+        keeps a front-door credential from being sent upstream as the caller's provider key
+        removes only one scheme, so on a Surface that accepts the caller's provider key, the
+        stored key without its scheme could be sent to the provider. A value with the scheme
+        twice is now compared only as sent, as it was before 1.0.3, so the stored key
+        authenticates only as `Bearer <key>`, whose token is withheld.
+  breaking: []
