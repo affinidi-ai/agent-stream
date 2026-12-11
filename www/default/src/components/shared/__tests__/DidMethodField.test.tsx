@@ -47,7 +47,7 @@ const option = (name: string) => screen.getByRole('option', { name }) as HTMLOpt
 
 describe('DidMethodField', () => {
   it('offers the three methods, all enabled, on a public domain', () => {
-    renderField({ value: 'web', mediatorIsLocal: false });
+    renderField({ value: 'web', mediatorIsLocal: false, mediatorIsLoopback: false });
 
     expect(option('Web (did:web)').disabled).toBe(false);
     expect(option('WebVH (did:webvh)').disabled).toBe(false);
@@ -56,27 +56,46 @@ describe('DidMethodField', () => {
   });
 
   it('disables Web and WebVH, and says why, for a hosted mediator on a loopback domain', () => {
-    renderField({ support: loopbackAddress, mediatorIsLocal: false });
+    renderField({ support: loopbackAddress, mediatorIsLocal: false, mediatorIsLoopback: false });
 
     expect(option('Web (did:web)').disabled).toBe(true);
     expect(option('WebVH (did:webvh)').disabled).toBe(true);
     expect(option('Peer (did:peer)').disabled).toBe(false);
     expect(screen.getByTestId('did-method-local-host-reason')).toHaveTextContent(
-      "This gateway runs on 127.0.0.1:8183, so a hosted mediator can't fetch a did:web or did:webvh from it. Use did:peer, or run the gateway on a public domain."
+      "This gateway runs on 127.0.0.1:8183, so a mediator on another machine can't fetch a did:web or did:webvh from it. Use did:peer, or run the gateway on a public domain."
     );
     const describedBy = screen.getByTestId('did-method').getAttribute('aria-describedby') ?? '';
     expect(describedBy.split(' ')).toContain('didMethod-local-host-reason');
   });
 
+  it('disables Web and WebVH for a mediator on the private network on a loopback domain', () => {
+    // Another machine on the LAN can't reach this machine's loopback.
+    renderField({
+      support: loopbackAddress,
+      mediatorIsLocal: true,
+      mediatorIsLoopback: false,
+      value: 'webvh',
+    });
+
+    expect(option('Web (did:web)').disabled).toBe(true);
+    expect(option('WebVH (did:webvh)').disabled).toBe(true);
+    expect(screen.getByTestId('did-method-local-host-reason')).toBeInTheDocument();
+  });
+
   it('keeps WebVH enabled for a local mediator on a loopback domain', () => {
-    renderField({ support: loopbackAddress, mediatorIsLocal: true, value: 'webvh' });
+    renderField({
+      support: loopbackAddress,
+      mediatorIsLocal: true,
+      mediatorIsLoopback: true,
+      value: 'webvh',
+    });
 
     expect(option('WebVH (did:webvh)').disabled).toBe(false);
     expect(option('Web (did:web)').disabled).toBe(false);
   });
 
   it('disables only Web on a localhost name with a local mediator, and says why', () => {
-    renderField({ support: loopback, mediatorIsLocal: true });
+    renderField({ support: loopback, mediatorIsLocal: true, mediatorIsLoopback: true });
 
     expect(option('Web (did:web)').disabled).toBe(true);
     expect(option('WebVH (did:webvh)').disabled).toBe(false);
@@ -89,6 +108,7 @@ describe('DidMethodField', () => {
     const { rerender } = renderField({
       support: privateHost,
       mediatorIsLocal: false,
+      mediatorIsLoopback: false,
       value: 'web',
     });
 
@@ -103,6 +123,7 @@ describe('DidMethodField', () => {
         onChange={jest.fn()}
         support={privateHost}
         mediatorIsLocal={false}
+        mediatorIsLoopback={false}
         help="Which method to use."
       />
     );

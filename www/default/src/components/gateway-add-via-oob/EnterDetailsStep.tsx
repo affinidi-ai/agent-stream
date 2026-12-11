@@ -4,6 +4,7 @@ import {
   DidMethodSupport,
   effectiveDidMethod,
   isLocalMediatorUrl,
+  isLoopbackMediatorUrl,
   mediatorHostOf,
 } from '../../utils/didMethods';
 import { decodeUrlInput } from '../../utils/urlValidation';
@@ -48,10 +49,11 @@ const EnterDetailsStep: React.FC<EnterDetailsStepProps> = ({
   const linkUrl = decodeUrlInput(oobLink);
   const mediatorHost = mediatorHostOf(linkUrl);
   const mediatorIsLocal = isLocalMediatorUrl(linkUrl);
+  const mediatorIsLoopback = isLoopbackMediatorUrl(linkUrl);
   const didMethod = effectiveDidMethod(
     pickedDidMethod,
     didMethodSupport,
-    mediatorIsLocal,
+    mediatorIsLoopback,
     didMethodLoading
   );
   const [error, setError] = useState('');
@@ -138,6 +140,7 @@ const EnterDetailsStep: React.FC<EnterDetailsStepProps> = ({
             support={didMethodSupport}
             loading={didMethodLoading}
             mediatorIsLocal={mediatorIsLocal}
+            mediatorIsLoopback={mediatorIsLoopback}
             help="The DID method used to generate the identity for this connection. Web and WebVH are disabled when the inviter's mediator can't fetch DIDs from this gateway."
             testId="wizard-oob-did-method-select"
           />

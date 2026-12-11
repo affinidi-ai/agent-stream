@@ -25,8 +25,10 @@ interface EnterDetailsStepProps {
   didMethodSupport?: DidMethodSupport | null;
   /** `didMethodSupport` is still loading: no default yet, and Next waits for it. */
   didMethodLoading?: boolean;
-  /** Whether the selected mediator is on a local host. */
+  /** Whether the selected mediator is on this machine or its private network. */
   mediatorEndpointIsLocal?: boolean;
+  /** Whether the selected mediator is on this machine. */
+  mediatorEndpointIsLoopback?: boolean;
 }
 
 interface Gateway {
@@ -48,6 +50,7 @@ const EnterDetailsStep: React.FC<EnterDetailsStepProps> = ({
   didMethodSupport = null,
   didMethodLoading = false,
   mediatorEndpointIsLocal = false,
+  mediatorEndpointIsLoopback = false,
 }) => {
   const [gateways, setGateways] = useState<Gateway[]>([]);
   const [selectedGatewayId, setSelectedGatewayId] = useState(initialGatewayId || '');
@@ -58,7 +61,7 @@ const EnterDetailsStep: React.FC<EnterDetailsStepProps> = ({
   const didMethod = effectiveDidMethod(
     pickedDidMethod,
     didMethodSupport,
-    mediatorEndpointIsLocal,
+    mediatorEndpointIsLoopback,
     didMethodLoading
   );
   const [expiryDateTime, setExpiryDateTime] = useState('');
@@ -262,6 +265,7 @@ const EnterDetailsStep: React.FC<EnterDetailsStepProps> = ({
             support={didMethodSupport}
             loading={didMethodLoading}
             mediatorIsLocal={mediatorEndpointIsLocal}
+            mediatorIsLoopback={mediatorEndpointIsLoopback}
             help="The DID method used to generate the identity for this connection point."
             labelClassName="form-label"
             testId="connection-point-did-method-select"

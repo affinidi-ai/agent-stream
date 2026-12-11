@@ -48,6 +48,7 @@ interface WizardState {
   /** Empty until the details are entered, so the details step offers the default. */
   didMethod: string;
   mediatorEndpointIsLocal: boolean;
+  mediatorEndpointIsLoopback: boolean;
   integrations: integrationIntegration[];
   connectionPoint: any;
   mediatorAccess: MediatorAccess | null;
@@ -67,6 +68,7 @@ const CreateGatewayConnectionPointWizardPage: React.FC = () => {
     secret: '',
     didMethod: '',
     mediatorEndpointIsLocal: false,
+    mediatorEndpointIsLoopback: false,
     integrations: [] as any[],
     connectionPoint: null,
     mediatorAccess: null,
@@ -259,6 +261,7 @@ const CreateGatewayConnectionPointWizardPage: React.FC = () => {
       ...prev,
       mediatorId,
       mediatorEndpointIsLocal: mediator?.endpoint_is_local === true,
+      mediatorEndpointIsLoopback: mediator?.endpoint_is_loopback === true,
     }));
     nextStep();
   };
@@ -431,6 +434,7 @@ const CreateGatewayConnectionPointWizardPage: React.FC = () => {
             didMethodSupport={didMethodSupport}
             didMethodLoading={didMethodLoading}
             mediatorEndpointIsLocal={wizardState.mediatorEndpointIsLocal}
+            mediatorEndpointIsLoopback={wizardState.mediatorEndpointIsLoopback}
           />
         );
       case 'integrations':

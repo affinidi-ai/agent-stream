@@ -172,7 +172,7 @@ test.describe('Create Connection Point', () => {
         await expect(method.locator('option[value="web"]')).toBeDisabled();
         await expect(method.locator('option[value="webvh"]')).toBeDisabled();
         await expect(page.getByTestId('did-method-local-host-reason')).toContainText(
-            "so a hosted mediator can't fetch a did:web or did:webvh from it",
+            "so a mediator on another machine can't fetch a did:web or did:webvh from it",
         );
     });
 

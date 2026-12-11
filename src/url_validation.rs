@@ -1383,6 +1383,20 @@ pub(crate) fn is_local_url(raw: &str) -> bool {
         })
 }
 
+/// Whether `raw`, an absolute URL such as a mediator's endpoint, names a host only this
+/// machine can reach: `localhost`, a `*.localhost` name, or a loopback or unspecified
+/// address. Only such a mediator can fetch a DID served on a loopback DID domain: one on
+/// a private network can't reach this machine's loopback. A URL that does not parse or
+/// has no host is not loopback.
+pub(crate) fn is_loopback_url(raw: &str) -> bool {
+    Url::parse(raw)
+        .ok()
+        .is_some_and(|url| {
+            url.host()
+                .is_some_and(|host| is_loopback_host(&host))
+        })
+}
+
 // ── Tests ───────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -2395,6 +2409,30 @@ mod tests {
         assert!(!is_local_url("https://mediator.example/mediator/v1"));
         assert!(!is_local_url("not a url"));
         assert!(!is_local_url("localhost:7037"));
+    }
+
+    #[test]
+    fn a_loopback_url_is_on_this_machine_only() {
+        for url in [
+            "http://localhost:7037",
+            "https://mediator.localhost",
+            "https://127.0.0.1:7037/mediator/v1",
+            "http://[::1]:7037",
+            "http://0.0.0.0:7037",
+        ] {
+            assert!(is_loopback_url(url), "{url} is loopback");
+        }
+        for url in [
+            "http://192.168.1.10:7037",
+            "http://10.0.0.5",
+            "http://[fe80::1]",
+            "http://[fd12::1]",
+            "https://mediator.example",
+            "not a url",
+            "localhost:7037",
+        ] {
+            assert!(!is_loopback_url(url), "{url} is not loopback");
+        }
     }
 
     #[test]

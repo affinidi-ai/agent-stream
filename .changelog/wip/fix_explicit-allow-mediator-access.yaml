@@ -22,9 +22,10 @@ changes:
         `GET /api/v1/connection-points/did-methods` returns the DID domain, whether it is local
         or loopback, whether a did:web can resolve there at all, and the recommended method
         (`peer` on a local domain, else `web`). Every mediator in `GET /api/v1/mediators`,
-        `/{id}` and `/compatible` now carries `endpoint_is_local`, read from its stored DID
-        document. Both dashboard wizards preselect the recommended method and disable Web and
-        WebVH, with the reason, when a hosted mediator cannot reach a loopback DID domain.
+        `/{id}` and `/compatible` now carries `endpoint_is_local` and `endpoint_is_loopback`, read
+        from its stored DID document. Both dashboard wizards preselect the recommended method and disable Web and
+        WebVH, with the reason, when a mediator on another machine, hosted or on the private
+        network, cannot reach a loopback DID domain.
         Add Gateway asks for the invitation link first, then disables Web and WebVH, with the
         reason, when this gateway's DID domain is loopback and the inviter's mediator, read from
         the link's host, cannot reach it.
@@ -50,10 +51,10 @@ changes:
         pairing when it creates it instead of minting one at connection setup and approval. An invitation that is used, expired, disabled or missing is now
         answered with `connection-rejected` instead of being dropped without a reply.
     - timestamp: '2026-12-07T12:00:03.000Z'
-      title: Refuse a did:web or did:webvh a hosted mediator can't reach
+      title: Refuse a did:web or did:webvh a mediator on another machine can't reach
       description: >-
         Creating a Connection Point or accepting an invitation with a did:web or did:webvh on
-        a loopback DID domain through a mediator that is not local now answers `400` with
+        a loopback DID domain through a mediator that is not on this machine now answers `400` with
         `did_method_unreachable` before any DID or record is written, and so does a did:web on a
         `localhost` name through any mediator. `POST .../continue` answers `502` when the
         mediator cannot fetch a DID's document, naming did:peer for a did:web or did:webvh on a

@@ -6,8 +6,10 @@ export interface MediatorOption {
   name?: string;
   description?: string;
   did: string;
-  /** Whether the mediator's endpoint is on a local host. */
+  /** Whether the mediator's endpoint is on this machine or its private network. */
   endpoint_is_local?: boolean;
+  /** Whether the mediator's endpoint is on this machine. */
+  endpoint_is_loopback?: boolean;
 }
 
 interface SelectMediatorStepProps {

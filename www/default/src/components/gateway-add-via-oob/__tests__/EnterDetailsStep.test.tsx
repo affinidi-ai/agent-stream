@@ -80,7 +80,7 @@ describe('Add Gateway EnterDetailsStep DID method', () => {
     expect(option('Web (did:web)').disabled).toBe(true);
     expect(option('WebVH (did:webvh)').disabled).toBe(true);
     expect(screen.getByTestId('did-method-local-host-reason')).toHaveTextContent(
-      "This gateway runs on 127.0.0.1:8448, so a hosted mediator can't fetch a did:web or did:webvh from it."
+      "This gateway runs on 127.0.0.1:8448, so a mediator on another machine can't fetch a did:web or did:webvh from it."
     );
     fireEvent.click(screen.getByTestId('wizard-next'));
     expect(onNext).toHaveBeenCalledWith('Remote', '', 'peer', 'webvh');

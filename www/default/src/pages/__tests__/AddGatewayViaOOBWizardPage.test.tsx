@@ -329,7 +329,7 @@ describe('AddGatewayViaOOBWizardPage DID method', () => {
     expect(option('Web (did:web)').disabled).toBe(true);
     expect(option('WebVH (did:webvh)').disabled).toBe(true);
     expect(screen.getByTestId('did-method-local-host-reason')).toHaveTextContent(
-      'This gateway runs on localhost:8976, so a hosted mediator'
+      'This gateway runs on localhost:8976, so a mediator on another machine'
     );
     expect(method().value).toBe('peer');
 

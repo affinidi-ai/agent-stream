@@ -247,15 +247,15 @@ buttons, empty states, list/table, page shell) and a new-page recipe, see
     `utils/didMethods.ts`. `useDidMethodSupport` reads
     `GET /connection-points/did-methods` once (10 second cap); until it answers no method is
     set and **Next** stays disabled, and a failed request falls back to Web. The default is the
-    `recommended` method. With a hosted mediator (`endpoint_is_local` false) on a loopback DID
+    `recommended` method. With a mediator on another machine (`endpoint_is_loopback` false) on a loopback DID
     domain, Web and WebVH are disabled, the reason is shown next to **DID Method**
     (`aria-describedby`), and a picked Web or WebVH switches to Peer. On a private domain a
     softer hint shows while Web or WebVH is selected. With `did_web_unresolvable`, Web is
     disabled. Add Gateway asks for the invitation link first (`enter-link`, `enter-details`, then
     Mediator Access, Connect, Complete), so the details step knows the inviter's mediator:
-    `isLocalMediatorUrl` reads the link's host (the backend's `is_local_url` tiers, no DNS),
+    `isLoopbackMediatorUrl` and `isLocalMediatorUrl` read the link's host (the backend's `is_loopback_url` and `is_local_url` tiers, no DNS): the first decides the blocking, the second the softer private-domain hint;
     the host is shown as "Inviter's mediator", and `DidMethodField` disables Web and WebVH
-    for a hosted one on a loopback domain, with the same reason as the Create Connection
+    for one on another machine on a loopback domain, with the same reason as the Create Connection
     Point wizard. A pick that is blocked is kept but Peer is used, and `connect-via-oob` is
     sent when leaving the details step. Back from the details step returns to the link; a
     changed link re-evaluates the method.

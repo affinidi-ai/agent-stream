@@ -9,6 +9,7 @@ import {
   effectiveDidMethod,
   mediatorHostOf,
   isLocalMediatorUrl,
+  isLoopbackMediatorUrl,
   useDidMethodSupport,
   webDidBlocked,
   webDidReason,
@@ -109,7 +110,7 @@ describe('DID method choice', () => {
 
   it('words the reason to match the tier', () => {
     expect(didHostReason(local)).toBe(
-      "This gateway runs on localhost:8976, so a hosted mediator can't fetch a did:web or did:webvh from it. Use did:peer, or run the gateway on a public domain."
+      "This gateway runs on localhost:8976, so a mediator on another machine can't fetch a did:web or did:webvh from it. Use did:peer, or run the gateway on a public domain."
     );
     expect(didHostReason(privateHost)).toBe(
       "This gateway's DIDs are on 192.168.1.20:8976, a local-network address a hosted mediator usually can't reach. Use did:peer unless the mediator is on the same network."
@@ -156,6 +157,35 @@ describe('DID method choice', () => {
     expect(effectiveDidMethod('', null, false, true)).toBe('');
     expect(effectiveDidMethod('webvh', null, false, true)).toBe('webvh');
     expect(effectiveDidMethod('', null, false, false)).toBe('web');
+  });
+});
+
+describe('isLoopbackMediatorUrl', () => {
+  it.each([
+    'http://localhost:7037/oob?_oobid=a',
+    'https://mediator.localhost/oob',
+    'http://127.0.0.1:7037/oob',
+    'http://0.0.0.0/oob',
+    'http://[::1]:7037/oob',
+    'http://[::ffff:127.0.0.1]/oob',
+  ])('treats %s as on this machine', url => {
+    expect(isLoopbackMediatorUrl(url)).toBe(true);
+  });
+
+  it.each([
+    'http://192.168.1.10:7037/oob',
+    'http://10.1.2.3/oob',
+    'http://169.254.10.20/oob',
+    'http://[fe80::1]/oob',
+    'http://[fd12:3456::1]/oob',
+    'http://[::ffff:10.0.0.1]/oob',
+    'https://mediator.example/oob',
+  ])('treats %s as another machine', url => {
+    expect(isLoopbackMediatorUrl(url)).toBe(false);
+  });
+
+  it('cannot tell without a host', () => {
+    expect(isLoopbackMediatorUrl('not a url')).toBeUndefined();
   });
 });
 

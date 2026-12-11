@@ -97,15 +97,16 @@ export function needsReachableDidHost(method: string): boolean {
 
 /**
  * Whether did:web and did:webvh can't work: this gateway's DIDs live on a loopback host
- * and the mediator is known to be hosted elsewhere. `mediatorIsLocal` is `undefined`
- * when the mediator isn't known yet. A private (not loopback) host is never blocked: a
- * mediator on the same network might reach it.
+ * and the mediator is known to be on another machine, hosted or on the same private
+ * network, neither of which can reach this machine's loopback. `mediatorIsLoopback` is
+ * `undefined` when the mediator isn't known yet. A private (not loopback) host is never
+ * blocked: a mediator on the same network might reach it.
  */
 export function webDidsBlocked(
   support: DidMethodSupport | null,
-  mediatorIsLocal: boolean | undefined
+  mediatorIsLoopback: boolean | undefined
 ): boolean {
-  return Boolean(support?.did_host_is_loopback) && mediatorIsLocal === false;
+  return Boolean(support?.did_host_is_loopback) && mediatorIsLoopback === false;
 }
 
 /** Whether did:web can't work with any mediator: this gateway's DIDs live on a `localhost` name. */
@@ -117,10 +118,10 @@ export function webDidBlocked(support: DidMethodSupport | null): boolean {
 export function didMethodBlocked(
   method: string,
   support: DidMethodSupport | null,
-  mediatorIsLocal: boolean | undefined
+  mediatorIsLoopback: boolean | undefined
 ): boolean {
   return (
-    (webDidsBlocked(support, mediatorIsLocal) && needsReachableDidHost(method)) ||
+    (webDidsBlocked(support, mediatorIsLoopback) && needsReachableDidHost(method)) ||
     (method === 'web' && webDidBlocked(support))
   );
 }
@@ -171,6 +172,18 @@ function isLocalIpv4([a, b, c, d]: number[]): boolean {
   );
 }
 
+function isLoopbackIpv4([a, b, c, d]: number[]): boolean {
+  return (a === 0 && b === 0 && c === 0 && d === 0) || a === 127;
+}
+
+function isLoopbackIpv6(groups: number[]): boolean {
+  const loopback = groups.slice(0, 7).every(g => g === 0) && groups[7] === 1;
+  const unspecified = groups.every(g => g === 0);
+  if (loopback || unspecified) return true;
+  const embedded = embeddedIpv4(groups);
+  return embedded !== null && isLoopbackIpv4(embedded);
+}
+
 function isLocalIpv6(groups: number[]): boolean {
   const loopback = groups.slice(0, 7).every(g => g === 0) && groups[7] === 1;
   const unspecified = groups.every(g => g === 0);
@@ -191,6 +204,25 @@ function isLocalIpv6(groups: number[]): boolean {
  * (`100.64/10`) or a `*.local` name counts as hosted. `undefined` when `url` has no host.
  */
 export function isLocalMediatorUrl(url: string): boolean | undefined {
+  return classifyMediatorHost(url, isLocalIpv4, isLocalIpv6);
+}
+
+/**
+ * Whether the host of `url` is on this machine only: `localhost`, `*.localhost`, or a
+ * loopback or unspecified address, also in the IPv4 forms an IPv6 address can carry.
+ * Mirrors the backend's `is_loopback_url`. Only such a mediator can fetch a DID served on
+ * a loopback host: one on the private network can't reach this machine's loopback.
+ * `undefined` when `url` has no host.
+ */
+export function isLoopbackMediatorUrl(url: string): boolean | undefined {
+  return classifyMediatorHost(url, isLoopbackIpv4, isLoopbackIpv6);
+}
+
+function classifyMediatorHost(
+  url: string,
+  ipv4: (octets: number[]) => boolean,
+  ipv6: (groups: number[]) => boolean
+): boolean | undefined {
   let hostname: string;
   try {
     hostname = new URL(url.trim()).hostname.toLowerCase();
@@ -200,13 +232,13 @@ export function isLocalMediatorUrl(url: string): boolean | undefined {
   if (!hostname) return undefined;
   if (hostname.startsWith('[') && hostname.endsWith(']')) {
     const groups = ipv6Groups(hostname.slice(1, -1));
-    return groups ? isLocalIpv6(groups) : undefined;
+    return groups ? ipv6(groups) : undefined;
   }
   const name = hostname.endsWith('.') ? hostname.slice(0, -1) : hostname;
   if (name === 'localhost' || name.endsWith('.localhost')) return true;
   const parts = name.split('.');
   if (parts.length === 4 && parts.every(p => /^\d{1,3}$/.test(p))) {
-    return isLocalIpv4(parts.map(Number));
+    return ipv4(parts.map(Number));
   }
   return false;
 }
@@ -218,7 +250,7 @@ export function webDidReason(didHost: string): string {
 
 /** Why did:web and did:webvh can't work from a loopback DID host. */
 export function loopbackDidHostReason(didHost: string): string {
-  return `This gateway runs on ${didHost}, so a hosted mediator can't fetch a did:web or did:webvh from it. Use did:peer, or run the gateway on a public domain.`;
+  return `This gateway runs on ${didHost}, so a mediator on another machine can't fetch a did:web or did:webvh from it. Use did:peer, or run the gateway on a public domain.`;
 }
 
 /** Why did:web and did:webvh likely won't work from a private DID host. */
@@ -242,10 +274,10 @@ export function didHostReason(support: DidMethodSupport): string {
 export function effectiveDidMethod(
   picked: string,
   support: DidMethodSupport | null,
-  mediatorIsLocal: boolean | undefined,
+  mediatorIsLoopback: boolean | undefined,
   loading = false
 ): string {
   if (!picked && loading) return '';
   const chosen = picked || defaultDidMethod(support);
-  return didMethodBlocked(chosen, support, mediatorIsLocal) ? 'peer' : chosen;
+  return didMethodBlocked(chosen, support, mediatorIsLoopback) ? 'peer' : chosen;
 }

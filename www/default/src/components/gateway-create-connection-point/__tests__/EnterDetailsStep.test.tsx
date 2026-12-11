@@ -60,7 +60,11 @@ describe('connection point EnterDetailsStep DID method', () => {
   });
 
   it('starts on the recommended method and submits it', async () => {
-    const onCreate = mountStep({ didMethodSupport: loopback, mediatorEndpointIsLocal: true });
+    const onCreate = mountStep({
+      didMethodSupport: loopback,
+      mediatorEndpointIsLocal: true,
+      mediatorEndpointIsLoopback: true,
+    });
     await screen.findByRole('option', { name: 'Self' });
 
     expect(method().value).toBe('peer');
@@ -96,6 +100,7 @@ describe('connection point EnterDetailsStep DID method', () => {
     mountStep({
       didMethodSupport: { ...loopback, did_web_unresolvable: false },
       mediatorEndpointIsLocal: false,
+      mediatorEndpointIsLoopback: false,
     });
     await screen.findByRole('option', { name: 'Self' });
 
@@ -106,7 +111,7 @@ describe('connection point EnterDetailsStep DID method', () => {
       (screen.getByRole('option', { name: 'WebVH (did:webvh)' }) as HTMLOptionElement).disabled
     ).toBe(true);
     expect(screen.getByTestId('did-method-local-host-reason')).toHaveTextContent(
-      "This gateway runs on localhost:8183, so a hosted mediator can't fetch a did:web or did:webvh from it."
+      "This gateway runs on localhost:8183, so a mediator on another machine can't fetch a did:web or did:webvh from it."
     );
   });
 
@@ -114,6 +119,7 @@ describe('connection point EnterDetailsStep DID method', () => {
     const onCreate = mountStep({
       didMethodSupport: loopback,
       mediatorEndpointIsLocal: false,
+      mediatorEndpointIsLoopback: false,
       initialDidMethod: 'webvh',
     });
     await screen.findByRole('option', { name: 'Self' });
@@ -128,6 +134,7 @@ describe('connection point EnterDetailsStep DID method', () => {
     mountStep({
       didMethodSupport: loopback,
       mediatorEndpointIsLocal: true,
+      mediatorEndpointIsLoopback: true,
       initialDidMethod: 'web',
     });
     await screen.findByRole('option', { name: 'Self' });

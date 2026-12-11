@@ -113,6 +113,10 @@ pub struct MediatorResponse {
     /// this machine or a private network, so it can resolve a did:web or did:webvh on
     /// a local DID domain. `false` when the endpoint can't be read.
     pub endpoint_is_local: bool,
+    /// Whether the mediator's HTTP endpoint is on this machine, so it can resolve a
+    /// did:web or did:webvh on a loopback DID domain. `false` when the endpoint can't be
+    /// read.
+    pub endpoint_is_loopback: bool,
     /// Whether the mediator refused `our_did` and waits for its administrator to add it.
     pub awaiting_mediator_access: bool,
     pub created_at: chrono::DateTime<chrono::Utc>,
@@ -137,6 +141,8 @@ impl From<Mediator> for MediatorResponse {
         } = mediator;
         let endpoint_is_local =
             crate::gateways::connection_points::did_reach::mediator_endpoint_is_local(did_document.as_ref());
+        let endpoint_is_loopback =
+            crate::gateways::connection_points::did_reach::mediator_endpoint_is_loopback(did_document.as_ref());
         Self {
             id,
             name,
@@ -147,6 +153,7 @@ impl From<Mediator> for MediatorResponse {
             did_document,
             our_did,
             endpoint_is_local,
+            endpoint_is_loopback,
             awaiting_mediator_access,
             created_at,
             updated_at,
@@ -214,6 +221,11 @@ mod tests {
 
         assert!(!MediatorResponse::from(hosted).endpoint_is_local);
         assert!(MediatorResponse::from(local).endpoint_is_local);
+        let mut on_the_network = mediator_with_secrets();
+        on_the_network.did_document = Some(document("http://192.168.1.10:7037"));
+        let on_the_network = MediatorResponse::from(on_the_network);
+        assert!(on_the_network.endpoint_is_local);
+        assert!(!on_the_network.endpoint_is_loopback);
         assert!(!MediatorResponse::from(unreadable).endpoint_is_local);
     }
 

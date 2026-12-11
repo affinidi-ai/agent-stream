@@ -415,7 +415,10 @@ the dashboard to preselect a method:
 The API default for `did_method` stays `web`. Each item of the Mediator list
 (`GET /api/v1/mediators`, `/{id}` and `/compatible`) carries `endpoint_is_local`: whether the
 first HTTP(S) endpoint of the stored DID document is on this machine or a private network
-(`false` when it cannot be read).
+(`false` when it cannot be read), and `endpoint_is_loopback`: whether that endpoint is on this
+machine. On a loopback DID domain only a loopback Mediator can fetch a `did:web` or `did:webvh`:
+one on another machine of the private network can't reach this machine's loopback, so the
+create and `connect-via-oob` check refuses it.
 
 #### Which scheme a DID is fetched with
 
