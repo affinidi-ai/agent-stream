@@ -40,7 +40,9 @@ async fn authorize_pipe_read(
 
 #[derive(Debug, Deserialize)]
 pub struct ExecuteRequest {
-    /// The request body to send to the LLM/service
+    /// The request body to send to the LLM/service. It must be a JSON object;
+    /// any other value is refused before the Surface is loaded.
+    #[serde(deserialize_with = "json_object")]
     pub request: Value,
     /// Optional estimated input tokens for rate limiting
     pub estimated_input_tokens: Option<u64>,
@@ -72,6 +74,13 @@ pub struct ExecuteRequest {
     /// `x-agent-stream-conversation-id` header so the client can send it back.
     #[serde(default)]
     pub conversation_id: Option<String>,
+}
+
+fn json_object<'de, D>(deserializer: D) -> Result<Value, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    serde_json::Map::<String, Value>::deserialize(deserializer).map(Value::Object)
 }
 
 #[derive(Debug, Serialize)]
@@ -1572,7 +1581,7 @@ pub struct BudgetUsageResponse {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_caller_auth_header, record_sandbox_incurred_usage, sandbox_trace_id};
+    use super::{ExecuteRequest, build_caller_auth_header, record_sandbox_incurred_usage, sandbox_trace_id};
     use crate::observability::trace_context::normalize_trace_id;
     use crate::pipes::budget_tracker::BudgetTracker;
     use crate::pipes::config::{
@@ -1662,6 +1671,35 @@ mod tests {
     /// hexadecimal digits, not all zero.
     fn is_written_trace_id(id: &str) -> bool {
         normalize_trace_id(id).as_deref() == Some(id)
+    }
+
+    #[test]
+    fn a_run_request_must_carry_a_json_object() {
+        use axum::{Json, http::StatusCode, response::IntoResponse};
+
+        for body in [
+            r#"{"request":[1]}"#,
+            r#"{"request":"hello"}"#,
+            r#"{"request":7}"#,
+            r#"{"request":true}"#,
+            r#"{"request":null}"#,
+            r#"{}"#,
+        ] {
+            let refused = Json::<ExecuteRequest>::from_bytes(body.as_bytes()).expect_err(body);
+            assert_eq!(
+                refused
+                    .into_response()
+                    .status(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{body}"
+            );
+        }
+
+        let Json(accepted) =
+            Json::<ExecuteRequest>::from_bytes(br#"{"request":{"model":"m","messages":[]},"variant":"fast"}"#)
+                .expect("an object");
+        assert_eq!(accepted.request, serde_json::json!({"model": "m", "messages": []}));
+        assert_eq!(accepted.variant.as_deref(), Some("fast"));
     }
 
     #[test]

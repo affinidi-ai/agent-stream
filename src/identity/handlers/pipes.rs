@@ -1707,10 +1707,9 @@ pub async fn test_llm_connection(
         .starts_with("http")
         && let Err(reason) = crate::url_validation::validate_resolved_webhook_url(&test_req.endpoint).await
     {
-        warn!("Blocked LLM connection test to unsafe endpoint '{}': {}", safe_endpoint, reason);
         return Ok(Json(serde_json::json!({
             "status": "error",
-            "message": format!("Endpoint rejected: {}", reason),
+            "message": connection_test_endpoint_rejected(&test_req.endpoint, &reason),
             "provider": test_req.provider,
         })));
     }
@@ -1879,6 +1878,23 @@ pub async fn test_pipe(
     }
 }
 
+/// What a connection test answers when its endpoint is refused. The refusal
+/// can name the address a host resolves to, which would let the caller map
+/// internal hostnames, so it is logged and not returned.
+const CONNECTION_TEST_ENDPOINT_REJECTED: &str = "Endpoint rejected: use a public http or https address";
+
+fn connection_test_endpoint_rejected(
+    endpoint: &str,
+    reason: &str,
+) -> String {
+    warn!(
+        "Blocked LLM connection test to unsafe endpoint '{}': {}",
+        crate::url_validation::redact_url_for_logging(endpoint),
+        reason
+    );
+    CONNECTION_TEST_ENDPOINT_REJECTED.to_string()
+}
+
 /// Test connection to an LLM provider with actual API call
 pub async fn test_llm_provider(
     provider: &str,
@@ -1922,7 +1938,7 @@ pub async fn test_llm_provider(
             let test_url = format!("{}/v1/models", base_url);
             crate::url_validation::validate_strict_service_endpoint_url(&test_url)
                 .await
-                .map_err(|e| format!("Endpoint rejected: {}", e))?;
+                .map_err(|e| connection_test_endpoint_rejected(&test_url, &e))?;
             let response = client
                 .get(&test_url)
                 .header("Authorization", format!("Bearer {}", api_key))
@@ -1950,7 +1966,7 @@ pub async fn test_llm_provider(
             let test_url = format!("{}/v1/models", base_url);
             crate::url_validation::validate_strict_service_endpoint_url(&test_url)
                 .await
-                .map_err(|e| format!("Endpoint rejected: {}", e))?;
+                .map_err(|e| connection_test_endpoint_rejected(&test_url, &e))?;
             let response = client
                 .get(&test_url)
                 .header("Authorization", format!("Bearer {}", api_key))
@@ -1976,7 +1992,7 @@ pub async fn test_llm_provider(
             let test_url = format!("{}/v1/models", base_url);
             crate::url_validation::validate_strict_service_endpoint_url(&test_url)
                 .await
-                .map_err(|e| format!("Endpoint rejected: {}", e))?;
+                .map_err(|e| connection_test_endpoint_rejected(&test_url, &e))?;
             let response = client
                 .get(&test_url)
                 .header("x-api-key", api_key)
@@ -2012,7 +2028,7 @@ pub async fn test_llm_provider(
             let test_url = format!("{}/openai/deployments?api-version={}", azure_base, api_version);
             crate::url_validation::validate_strict_service_endpoint_url(&test_url)
                 .await
-                .map_err(|e| format!("Endpoint rejected: {}", e))?;
+                .map_err(|e| connection_test_endpoint_rejected(&test_url, &e))?;
 
             let response = client
                 .get(&test_url)
@@ -2034,7 +2050,7 @@ pub async fn test_llm_provider(
             let test_url = format!("{}/v1beta/models", base_url);
             crate::url_validation::validate_strict_service_endpoint_url(&test_url)
                 .await
-                .map_err(|e| format!("Endpoint rejected: {}", e))?;
+                .map_err(|e| connection_test_endpoint_rejected(&test_url, &e))?;
             let response = client
                 .get(&test_url)
                 .header("x-goog-api-key", api_key)
@@ -2074,6 +2090,45 @@ mod tests {
         // Path-traversal and filesystem separators must never reach the store.
         for id in ["../../etc/passwd", "a/b", "a\\b", ".."] {
             assert!(matches!(validate_pipe_id(id), Err(AppError::InvalidInput(_))), "expected {id} to be rejected");
+        }
+    }
+
+    #[test]
+    fn a_refused_connection_test_endpoint_does_not_say_what_its_host_resolves_to() {
+        let refused = connection_test_endpoint_rejected(
+            "http://build-cache.internal/v1",
+            "URL host 'build-cache.internal' resolves to blocked address '10.1.2.3': private, link-local, and \
+             cloud-provider metadata addresses are not allowed as webhook endpoints",
+        );
+        assert_eq!(refused, CONNECTION_TEST_ENDPOINT_REJECTED);
+        assert!(!refused.contains("10.1.2.3") && !refused.contains("build-cache"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn a_pre_save_connection_test_refuses_a_blocked_endpoint_with_the_fixed_message() {
+        let Json(answer) = test_llm_connection(
+            Extension("user-1".to_string()),
+            Json(TestLLMConnectionRequest {
+                provider: "openai".to_string(),
+                endpoint: "http://localhost:9/v1".to_string(),
+                secret_id: None,
+                azure_api_version: None,
+                region: None,
+            }),
+        )
+        .await
+        .expect("a refused endpoint is answered with an error status");
+        assert_eq!(answer["status"], "error");
+        assert_eq!(answer["message"], CONNECTION_TEST_ENDPOINT_REJECTED);
+    }
+
+    #[tokio::test]
+    async fn a_provider_connection_test_refuses_a_blocked_endpoint_with_the_fixed_message() {
+        for provider in ["openai", "anthropic", "gemini"] {
+            let refused = test_llm_provider(provider, "http://localhost:9/v1", "", &serde_json::Map::new())
+                .await
+                .expect_err(provider);
+            assert_eq!(refused, CONNECTION_TEST_ENDPOINT_REJECTED, "{provider}");
         }
     }
 

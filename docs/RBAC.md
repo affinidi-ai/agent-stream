@@ -140,11 +140,14 @@ read and export (`GET /v1/pipe-templates`, `GET /v1/pipe-templates/{id}`,
 and `pipes.delete` to delete (`DELETE /v1/pipe-templates/{id}`). Running a Surface from the
 Admin API (`POST /v1/pipes/{pipe_id}/execute` and `POST /v1/pipes/{pipe_id}/execute/stream`)
 needs `pipes.execute`, because it makes model calls on the Surface's provider credentials and
-spends its budget. Testing a saved Surface's
+spends its budget. Its body's `request` must be a JSON object; any other value is refused
+with `422` before the Surface is loaded. Testing a saved Surface's
 upstream connection (`POST /v1/pipes/{pipe_id}/test`) needs `pipes.execute`, because it
 sends the saved key only to the saved endpoint. The pre-save connection test
 (`POST /v1/pipes/test-llm-connection`) needs `pipes.edit` and refuses a stored-secret
-reference, so it can test only a provider that needs no key.
+reference, so it can test only a provider that needs no key. Both connection tests answer an
+endpoint that is not a public http or https address with the same fixed message; the reason,
+which can name the address the host resolves to, goes only to the log.
 
 `integrations.view` gates every read of integrations, including the Integrations tab of the
 LLM Surface and IDE Surface editors and the integration pickers in the Surface builder
