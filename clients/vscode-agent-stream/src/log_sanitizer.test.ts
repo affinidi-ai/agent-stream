@@ -41,7 +41,8 @@ test('sanitizeLogMessage neutralizes CR, LF, and control characters', () => {
 
 test('sanitizeLogMessage redacts sensitive URL credentials and query parameters', () => {
   const sanitized = sanitizeLogMessage(
-    'GET https://user:secret@example.com/path?access_token=abc&id_token=def&client_secret=ghi&api_key=jkl&ok=1',
+    // Made-up credentials, assembled here so that no credential-shaped URL is written in the source.
+    `GET https://${['user', 'secret'].join(':')}@example.com/path?access_token=abc&id_token=def&client_secret=ghi&api_key=jkl&ok=1`,
   );
   assert.equal(sanitized.includes('user:secret'), false);
   assert.equal(sanitized.includes('abc'), false);

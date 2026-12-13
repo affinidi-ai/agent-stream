@@ -1,6 +1,8 @@
 import * as vscode from 'vscode';
 
-import { log } from './log';
+import { detailedLog, log } from './log';
+import { readBodyStart, readBodyText } from './bounded_body';
+import { SurfaceTextError, withheld } from './remote_values';
 import { assertSameEndpointTarget, secureFetch, validateEndpointBase } from './security';
 import { resolveToolCallId } from './tool_call_id';
 import { serializeToolResult } from './tool_result_security';
@@ -143,6 +145,21 @@ export interface StreamParams {
 }
 
 const CHAT_TIMEOUT_MS = 300000;
+/** Longest silence tolerated once the answer has started: after this the stream is abandoned. */
+const STREAM_IDLE_TIMEOUT_MS = 120000;
+/** Longest single line of an event stream. A real event is a few kilobytes. */
+const MAX_STREAM_LINE_CHARS = 4 * 1024 * 1024;
+/** Largest buffered (non-stream) answer read into memory. Reading stops when it is passed. */
+const MAX_BUFFERED_BYTES = 32 * 1024 * 1024;
+/** Most of an error body that is read: enough for the start of a message. */
+const ERROR_BODY_BYTES = 4096;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+const textOf = (value: unknown): string => (typeof value === 'string' ? value : '');
+
+/** Most tool calls taken from one answer. */
+const MAX_TOOL_CALLS = 256;
 
 interface ToolCallAccumulator {
   id: string;
@@ -181,8 +198,8 @@ export async function streamChatCompletion(params: StreamParams): Promise<void> 
 
   if (!response.ok || !response.body) {
     const detail = await safeReadText(response);
-    log(`Response HTTP ${response.status} (error): ${detail}`);
-    throw new Error(`Agent Stream request failed (HTTP ${response.status}): ${detail}`);
+    log(`Response HTTP ${response.status} (error): ${detailedLog() ? detail : withheld(detail)}.`);
+    throw new SurfaceTextError(`Agent Stream request failed (HTTP ${response.status})`, detail);
   }
 
   const contentType = response.headers.get('content-type') ?? '';
@@ -197,39 +214,67 @@ export async function streamChatCompletion(params: StreamParams): Promise<void> 
   const toolAcc = new Map<number, ToolCallAccumulator>();
   let buffer = '';
 
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) {
-      break;
-    }
-    buffer += decoder.decode(value, { stream: true });
+  // The request's own time limit and Stop link end when the headers arrive (secureFetch), so the
+  // body needs its own: Stop cancels the read, and so does a surface that goes silent.
+  const onAbort = () => {
+    void reader.cancel(params.abortSignal.reason).catch(() => undefined);
+  };
+  if (params.abortSignal.aborted) {
+    onAbort();
+  } else {
+    params.abortSignal.addEventListener('abort', onAbort, { once: true });
+  }
+  try {
+    for (;;) {
+      const { done, value } = await readWithIdleLimit(reader, STREAM_IDLE_TIMEOUT_MS);
+      if (done) {
+        break;
+      }
+      buffer += decoder.decode(value, { stream: true });
 
-    let newlineIndex: number;
-    while ((newlineIndex = buffer.indexOf('\n')) >= 0) {
-      const line = buffer.slice(0, newlineIndex).trim();
-      buffer = buffer.slice(newlineIndex + 1);
-      if (!line.startsWith('data:')) {
-        continue;
+      let newlineIndex: number;
+      while ((newlineIndex = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, newlineIndex).trim();
+        buffer = buffer.slice(newlineIndex + 1);
+        if (!line.startsWith('data:')) {
+          continue;
+        }
+        const data = line.slice('data:'.length).trim();
+        if (data === '[DONE]') {
+          flushToolCalls(toolAcc, params.callbacks);
+          return;
+        }
+        consumeChunk(data, toolAcc, params.callbacks);
       }
-      const data = line.slice('data:'.length).trim();
-      if (data === '[DONE]') {
-        flushToolCalls(toolAcc, params.callbacks);
-        return;
+      if (buffer.length > MAX_STREAM_LINE_CHARS) {
+        throw new Error('Agent Stream sent a line longer than the connector accepts; the response was abandoned.');
       }
-      consumeChunk(data, toolAcc, params.callbacks);
     }
+  } finally {
+    params.abortSignal.removeEventListener('abort', onAbort);
+    void reader.cancel().catch(() => undefined); // no-op when the stream has ended; stops it when we left early
   }
 
-  flushToolCalls(toolAcc, params.callbacks);
+  // A stopped request hands nothing more to the editor.
+  if (!params.abortSignal.aborted) {
+    flushToolCalls(toolAcc, params.callbacks);
+  }
 }
 
-interface BufferedResponse {
-  choices?: Array<{
-    message?: {
-      content?: unknown;
-      tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: string } }>;
-    };
-  }>;
+/** One read of the stream, abandoned (and the stream cancelled) when nothing arrives within the limit. */
+async function readWithIdleLimit(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  limitMs: number,
+): Promise<ReadableStreamReadResult<Uint8Array>> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const silence = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`Agent Stream sent nothing for ${Math.round(limitMs / 1000)} seconds; the response was abandoned.`)), limitMs);
+  });
+  try {
+    return await Promise.race([reader.read(), silence]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Parse a non-streaming (buffered) chat completion into text + tool calls. */
@@ -237,15 +282,17 @@ async function handleBufferedResponse(
   response: Response,
   callbacks: StreamCallbacks,
 ): Promise<void> {
-  const raw = await response.text();
-  let parsed: BufferedResponse;
+  const raw = await readBodyText(response, MAX_BUFFERED_BYTES, 'Agent Stream returned a response larger than the connector accepts.');
+  let parsed: unknown;
   try {
-    parsed = JSON.parse(raw) as BufferedResponse;
+    parsed = JSON.parse(raw);
   } catch {
-    throw new Error(`Agent Stream returned an unparseable response: ${raw.slice(0, 500)}`);
+    throw new SurfaceTextError('Agent Stream returned an unparseable response', raw.slice(0, 500));
   }
 
-  const message = parsed.choices?.[0]?.message;
+  // Nothing here is trusted to have the right shape: each level is checked before it is read.
+  const choices = isRecord(parsed) && Array.isArray(parsed.choices) ? parsed.choices : [];
+  const message = isRecord(choices[0]) && isRecord(choices[0].message) ? choices[0].message : undefined;
   if (!message) {
     log('WARNING: Buffered response had no choices[0].message — nothing to emit.');
     return;
@@ -255,29 +302,18 @@ async function handleBufferedResponse(
     callbacks.onText(message.content);
   }
 
-  for (const call of message.tool_calls ?? []) {
-    if (!call.function?.name) {
+  for (const call of Array.isArray(message.tool_calls) ? message.tool_calls : []) {
+    const fn = isRecord(call) && isRecord(call.function) ? call.function : undefined;
+    const name = textOf(fn?.name);
+    if (!isRecord(call) || !name) {
       continue;
     }
     callbacks.onToolCall({
       callId: resolveToolCallId(call.id),
-      name: call.function.name,
-      input: parseArguments(call.function.arguments ?? ''),
+      name,
+      input: parseArguments(textOf(fn?.arguments)),
     });
   }
-}
-
-interface StreamChunk {
-  choices?: Array<{
-    delta?: {
-      content?: unknown;
-      tool_calls?: Array<{
-        index?: number;
-        id?: string;
-        function?: { name?: string; arguments?: string };
-      }>;
-    };
-  }>;
 }
 
 function consumeChunk(
@@ -285,15 +321,17 @@ function consumeChunk(
   toolAcc: Map<number, ToolCallAccumulator>,
   callbacks: StreamCallbacks,
 ): void {
-  let parsed: StreamChunk;
+  let parsed: unknown;
   try {
-    parsed = JSON.parse(data) as StreamChunk;
+    parsed = JSON.parse(data);
   } catch {
     // Ignore keep-alive comments and partial frames.
     return;
   }
 
-  const delta = parsed.choices?.[0]?.delta;
+  // An event of the wrong shape is skipped, like a partial frame: it must never end the chat.
+  const choices = isRecord(parsed) && Array.isArray(parsed.choices) ? parsed.choices : [];
+  const delta = isRecord(choices[0]) && isRecord(choices[0].delta) ? choices[0].delta : undefined;
   if (!delta) {
     return;
   }
@@ -304,16 +342,23 @@ function consumeChunk(
 
   if (Array.isArray(delta.tool_calls)) {
     for (const entry of delta.tool_calls) {
-      const index = typeof entry.index === 'number' ? entry.index : toolAcc.size;
+      if (!isRecord(entry)) {
+        continue;
+      }
+      const index = typeof entry.index === 'number' && Number.isInteger(entry.index) && entry.index >= 0 && entry.index < MAX_TOOL_CALLS ? entry.index : toolAcc.size;
+      if (index >= MAX_TOOL_CALLS) {
+        continue;
+      }
       const current = toolAcc.get(index) ?? { id: '', name: '', args: '' };
-      if (entry.id) {
-        current.id = entry.id;
+      const fn = isRecord(entry.function) ? entry.function : undefined;
+      if (textOf(entry.id)) {
+        current.id = textOf(entry.id);
       }
-      if (entry.function?.name) {
-        current.name = entry.function.name;
+      if (textOf(fn?.name)) {
+        current.name = textOf(fn?.name);
       }
-      if (entry.function?.arguments) {
-        current.args += entry.function.arguments;
+      if (textOf(fn?.arguments) && current.args.length < MAX_STREAM_LINE_CHARS) {
+        current.args += textOf(fn?.arguments);
       }
       toolAcc.set(index, current);
     }
@@ -342,8 +387,8 @@ function parseArguments(raw: string): object {
     return {};
   }
   try {
-    const value = JSON.parse(raw);
-    return value && typeof value === 'object' ? (value as object) : {};
+    const value: unknown = JSON.parse(raw);
+    return isRecord(value) ? value : {}; // named arguments only: a list or a bare value is not an input
   } catch {
     return {};
   }
@@ -351,7 +396,7 @@ function parseArguments(raw: string): object {
 
 async function safeReadText(response: Response): Promise<string> {
   try {
-    const text = (await response.text()).trim();
+    const text = (await readBodyStart(response, ERROR_BODY_BYTES)).trim();
     return text.length > 0 ? text.slice(0, 500) : response.statusText;
   } catch {
     return response.statusText;

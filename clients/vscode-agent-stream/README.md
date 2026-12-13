@@ -79,9 +79,15 @@ dashboard). How the `model` you send is resolved depends on the surface's
     the extension acquire that slot's token separately (its own
     tenant/client/scopes) and forward it in the
     `X-Agent-Stream-Upstream-Authorization` header, while your front-door token
-    still rides `Authorization`. This is fully surface-driven: you only ever set
-    `agentStream.endpoint`. VS Code may prompt a second Microsoft sign-in the
-    first time you use such a model (once per distinct scope set).
+    still rides `Authorization`. This is surface-driven, within a limit you set:
+    a token is requested only for a service listed in
+    `agentStream.entra.allowedScopePrefixes`. The default is `api://`, an
+    application's own identifier. For a slot whose scopes belong to another
+    service, list that service once in your User settings, for example
+    `"agentStream.entra.allowedScopePrefixes": ["api://", "https://graph.microsoft.com/"]`
+    for Microsoft 365 Copilot. A scope whose service is not listed is not
+    requested, and the log names it. VS Code may prompt a second Microsoft
+    sign-in the first time you use such a model (once per distinct scope set).
 
 ---
 
@@ -264,8 +270,13 @@ npm run compile
 Package a `.vsix` (optional, for distribution):
 
 ```bash
-npx @vscode/vsce package
+npm run package
 ```
+
+The packaging tool is a locked development dependency held at one version; nothing is fetched
+at packaging time. CI builds the same file for every change to the extension (workflow `CI`,
+job `Clients`, artifact `agent-stream-vscode`). Install that file in preference to one built on a
+laptop.
 
 Install the `.vsix` via **Extensions view → … → Install from VSIX**, or press
 `F5` in this folder to launch an Extension Development Host.
@@ -307,6 +318,15 @@ Add to your User/Machine `settings.json` (workspace settings are ignored for the
 - `agentStream.models[].model` is sent as the OpenAI `model` field (defaults to
   `id`) and must be a model the surface/provider accepts (unless the surface pins
   it with override policy `GatewayWins`).
+- `agentStream.entra.allowedScopePrefixes` (default `["api://"]`) lists the
+  services a surface may ask the Microsoft sign-in for. A scope the surface
+  publishes is requested only if it starts with one of these prefixes; a prefix
+  is `api://`, `api://<application id>/` or `https://<host>/`. Scopes you set
+  yourself in `agentStream.entra.scopes` are not limited by it.
+- `agentStream.diagnostics.detailedLog` (default `false`) adds to the log the
+  account label, the issuer, audience, tenant and application of each token, and
+  the text of an error response from the surface. A token is never logged. Leave
+  it off unless you are diagnosing a problem: the log is a file that gets shared.
 
 #### Dynamic discovery from an IDE Surface (recommended — only the endpoint is needed)
 
@@ -525,8 +545,10 @@ connected folder's `.claude/settings.local.json`.
   manifest, **VS Code's Microsoft account provider caches the previously-issued
   v1 token**, so nothing changes until you sign out: click your account (bottom
   left) → the Microsoft account → **Sign Out**, then **Developer: Reload Window**
-  and retry. Confirm on the next attempt by inspecting the token in the extension
-  output — the log line `Discovery: JWT payload = …` shows the token's `iss`.
+  and retry. Confirm on the next attempt by switching on
+  `agentStream.diagnostics.detailedLog` in your User settings: the log line
+  `Discovery: JWT metadata = …` then shows the token's `iss`. Switch it off
+  again afterwards.
 - **403 `policy_denied`** — OPA rejected the request; the user's token lacks the
   required group/role claim. Verify the App Role assignment or the optional
   `groups` claim is being emitted.

@@ -1,5 +1,5 @@
 import { lookup as dnsLookup } from 'dns/promises';
-import { isIP } from 'net';
+import { BlockList, isIP } from 'net';
 
 export interface EndpointSecurityOptions {
   allowLocalDevelopment?: boolean;
@@ -11,16 +11,28 @@ export interface TimeoutOptions {
   signal?: AbortSignal;
 }
 
-const CLOUD_METADATA_IPV4 = new Set([
-  '169.254.169.254',
-  '169.254.170.2',
-  '192.0.0.192',
-  '100.100.100.200',
-]);
+// Checked as addresses, never as text: an address can be written in many ways, and the URL
+// parser rewrites some of them (an IPv4-mapped IPv6 address comes back in hexadecimal).
+const CLOUD_METADATA = new BlockList();
+for (const address of ['169.254.169.254', '169.254.170.2', '192.0.0.192', '100.100.100.200']) {
+  CLOUD_METADATA.addAddress(address, 'ipv4');
+}
+CLOUD_METADATA.addAddress('168.63.129.16', 'ipv4'); // the Azure host agent
+CLOUD_METADATA.addAddress('fd00:ec2::254', 'ipv6');
 
-const CLOUD_METADATA_IPV6 = new Set([
-  'fd00:ec2::254',
-]);
+// Unspecified, private, loopback and link-local ranges.
+const PRIVATE_OR_LOCAL = new BlockList();
+// Also shared address space (100.64/10), protocol assignments (192.0.0/24), benchmarking (198.18/15),
+// and multicast and reserved space (224/3): none of them is a public surface.
+for (const [network, bits] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 3]] as Array<[string, number]>) {
+  PRIVATE_OR_LOCAL.addSubnet(network, bits, 'ipv4');
+}
+PRIVATE_OR_LOCAL.addAddress('::', 'ipv6');
+PRIVATE_OR_LOCAL.addAddress('::1', 'ipv6');
+PRIVATE_OR_LOCAL.addSubnet('fc00::', 7, 'ipv6');
+PRIVATE_OR_LOCAL.addSubnet('fe80::', 10, 'ipv6');
+PRIVATE_OR_LOCAL.addSubnet('fec0::', 10, 'ipv6'); // site-local (deprecated)
+PRIVATE_OR_LOCAL.addSubnet('ff00::', 8, 'ipv6'); // multicast
 
 const CLOUD_METADATA_HOSTS = new Set([
   'metadata',
@@ -39,65 +51,83 @@ function normalizeHostname(host: string): string {
   return stripIpv6Brackets(host).replace(/\.$/, '').toLowerCase();
 }
 
-function parseIpv4(address: string): number[] | undefined {
-  const parts = address.split('.');
-  if (parts.length !== 4) {
+/** The eight 16-bit groups of an IPv6 address, or undefined when the text is not one. */
+function ipv6Groups(address: string): number[] | undefined {
+  let text = address;
+  const dotted = /^(.*:)(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(text);
+  if (dotted) {
+    const o = dotted.slice(2).map(Number);
+    if (o.some((n) => n > 255)) {
+      return undefined;
+    }
+    text = `${dotted[1]}${((o[0] << 8) | o[1]).toString(16)}:${((o[2] << 8) | o[3]).toString(16)}`;
+  }
+  const halves = text.split('::');
+  if (halves.length > 2) {
     return undefined;
   }
-  const octets = parts.map((part) => Number(part));
-  return octets.every((octet) => Number.isInteger(octet) && octet >= 0 && octet <= 255)
-    ? octets
-    : undefined;
+  const head = halves[0] ? halves[0].split(':') : [];
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = halves.length === 2 ? 8 - head.length - tail.length : 0;
+  if (missing < 0) {
+    return undefined;
+  }
+  const groups = [...head, ...Array<string>(missing).fill('0'), ...tail].map((g) => (/^[0-9a-f]{1,4}$/i.test(g) ? parseInt(g, 16) : NaN));
+  return groups.length === 8 && groups.every((g) => Number.isInteger(g)) ? groups : undefined;
 }
 
-function ipv4FromMappedIpv6(address: string): string | undefined {
-  const normalized = stripIpv6Brackets(address).toLowerCase();
-  const marker = '::ffff:';
-  if (!normalized.startsWith(marker)) {
+/**
+ * The IPv4 address an IPv6 address stands for, when it carries one: IPv4-mapped (::ffff:a.b.c.d),
+ * the deprecated IPv4-compatible form (::a.b.c.d), NAT64 (64:ff9b::/96) and 6to4 (2002::/16).
+ * A connection to any of these can end at that IPv4 address.
+ */
+function embeddedIpv4(address: string): string | undefined {
+  const g = ipv6Groups(address);
+  if (!g) {
     return undefined;
   }
-  const mapped = normalized.slice(marker.length);
-  return parseIpv4(mapped) ? mapped : undefined;
+  const dotted = (hi: number, lo: number) => `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+  const zero = (n: number) => g.slice(0, n).every((x) => x === 0);
+  if (zero(5) && g[5] === 0xffff) {
+    return dotted(g[6], g[7]);
+  }
+  if (zero(6) && (g[6] !== 0 || g[7] > 1)) {
+    return dotted(g[6], g[7]);
+  }
+  if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((x) => x === 0)) {
+    return dotted(g[6], g[7]);
+  }
+  if (g[0] === 0x2002) {
+    return dotted(g[1], g[2]);
+  }
+  return undefined;
+}
+
+/** Is the address in the list, as itself or as the IPv4 address it stands for? Anything that is not an address counts as listed. */
+function inList(list: BlockList, address: string): boolean {
+  const normalized = stripIpv6Brackets(address).toLowerCase();
+  const version = isIP(normalized);
+  try {
+    if (version === 4) {
+      return list.check(normalized, 'ipv4');
+    }
+    if (version === 6) {
+      const inner = embeddedIpv4(normalized);
+      return list.check(normalized, 'ipv6') || (inner !== undefined && list.check(inner, 'ipv4'));
+    }
+  } catch {
+    return true; // an address form the checker cannot read (a zone id, for instance) is refused
+  }
+  return true;
 }
 
 function isCloudMetadataAddress(address: string): boolean {
-  const normalized = stripIpv6Brackets(address).toLowerCase();
-  const mapped = ipv4FromMappedIpv6(normalized);
-  return CLOUD_METADATA_IPV4.has(mapped ?? normalized) || CLOUD_METADATA_IPV6.has(normalized);
+  // Not an address at all is not "metadata"; it is refused by the private-or-local check instead.
+  return isIP(stripIpv6Brackets(address).toLowerCase()) !== 0 && inList(CLOUD_METADATA, address);
 }
 
 function isPrivateOrLocalAddress(address: string): boolean {
-  const mapped = ipv4FromMappedIpv6(address);
-  const normalized = stripIpv6Brackets(mapped ?? address).toLowerCase();
-  const version = isIP(normalized);
-  if (version === 4) {
-    const octets = parseIpv4(normalized);
-    if (!octets) {
-      return true;
-    }
-    const [a, b] = octets;
-    return (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168)
-    );
-  }
-  if (version === 6) {
-    return (
-      normalized === '::' ||
-      normalized === '::1' ||
-      normalized.startsWith('fc') ||
-      normalized.startsWith('fd') ||
-      normalized.startsWith('fe8') ||
-      normalized.startsWith('fe9') ||
-      normalized.startsWith('fea') ||
-      normalized.startsWith('feb')
-    );
-  }
-  return true;
+  return inList(PRIVATE_OR_LOCAL, address);
 }
 
 function isBlockedHostname(hostname: string): boolean {
@@ -272,11 +302,12 @@ export async function secureFetch(
   init: RequestInit,
   timeoutMs: number,
   signal?: AbortSignal,
-  securityOptions?: EndpointSecurityOptions,
+  securityOptions: EndpointSecurityOptions = {},
 ): Promise<Response> {
-  if (securityOptions) {
-    await validateEndpointBase(input, securityOptions);
-  }
+  // Always validated, immediately before the request: HTTPS only, no embedded credentials, no
+  // cloud metadata, private, loopback or link-local address (by name or by what the name
+  // resolves to). A caller cannot skip this by leaving the options out.
+  await validateEndpointBase(input, securityOptions);
 
   const controller = new AbortController();
   const timeout = setTimeout(() => {
@@ -289,6 +320,7 @@ export async function secureFetch(
     } else {
       signal?.addEventListener('abort', onAbort, { once: true });
     }
+    // nosemgrep -- `input` passed validateEndpointBase above and redirects are not followed.
     return await fetch(input, {
       ...init,
       redirect: 'manual',

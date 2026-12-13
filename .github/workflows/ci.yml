@@ -70,6 +70,20 @@ jobs:
           npm run lint
           npm test
 
+      # Built here with the locked packaging tool, so the file people install does not come
+      # from a laptop.
+      - name: Package the VS Code extension
+        working-directory: clients/vscode-agent-stream
+        run: npm run package
+
+      - name: Keep the VS Code extension package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: agent-stream-vscode
+          path: clients/vscode-agent-stream/agent-stream-vscode.vsix
+          if-no-files-found: error
+          retention-days: 90
+
       - name: Test the Claude Code terminal helper
         run: python3 -I -m unittest discover -s clients/claude-code-connect -p 'test_*.py'
 

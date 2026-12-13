@@ -1,6 +1,8 @@
 import * as vscode from 'vscode';
 
-import { log } from './log';
+import { readBodyStart, readBodyText } from './bounded_body';
+import { SurfaceTextError, remoteIdentifier, remoteScopes } from './remote_values';
+import { log, detailedLog } from './log';
 import { resolveEndpointUrl, secureFetch, validateEndpointBase } from './security';
 
 /**
@@ -112,6 +114,56 @@ export interface DiscoveredModel {
 const DEFAULT_MAX_INPUT_TOKENS = 128000;
 const DEFAULT_MAX_OUTPUT_TOKENS = 8192;
 const DISCOVERY_TIMEOUT_MS = 30000;
+/** Largest bootstrap or catalogue document read. Real ones are a few kilobytes. */
+const MAX_DOCUMENT_BYTES = 2 * 1024 * 1024;
+const MAX_TOKEN_LIMIT = 100_000_000;
+const MAX_UPSTREAM_SLOTS = 20;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+const textOf = (value: unknown, max = 500): string => (typeof value === 'string' ? value.slice(0, max) : '');
+
+/** A response body as JSON. Reading stops, and the document is refused, once it is larger than a real one can be. */
+async function readJsonDocument(response: Response): Promise<unknown> {
+  return JSON.parse(await readBodyText(response, MAX_DOCUMENT_BYTES, 'the document is larger than the connector accepts'));
+}
+
+/**
+ * A bootstrap document with every field checked. A surface is the party being configured
+ * against, not a trusted author: a field of the wrong type is dropped, sign-in identifiers must
+ * look like identifiers, and scopes go through `remoteScopes`. Null when there is no usable
+ * `auth` block.
+ */
+export function normaliseBootstrap(payload: unknown): IdeBootstrap | null {
+  if (!isRecord(payload) || !isRecord(payload.auth)) {
+    return null;
+  }
+  const upstreams: IdeUpstreamAuth[] = [];
+  for (const slot of Array.isArray(payload.upstreams) ? payload.upstreams.slice(0, MAX_UPSTREAM_SLOTS) : []) {
+    const id = isRecord(slot) ? textOf(slot.id, 100).trim() : '';
+    if (!isRecord(slot) || !id) {
+      continue;
+    }
+    upstreams.push({
+      id,
+      provider: textOf(slot.provider, 50),
+      tenant_id: remoteIdentifier(slot.tenant_id) ?? '',
+      client_id: remoteIdentifier(slot.client_id) ?? '',
+      scopes: remoteScopes(slot.scopes),
+    });
+  }
+  return {
+    auth: {
+      provider: textOf(payload.auth.provider, 50),
+      tenant_id: remoteIdentifier(payload.auth.tenant_id) ?? '',
+      client_id: remoteIdentifier(payload.auth.client_id) ?? '',
+      scopes: remoteScopes(payload.auth.scopes),
+    },
+    upstreams,
+    models_path: textOf(payload.models_path),
+    chat_path: textOf(payload.chat_path),
+  };
+}
 
 /** Read the IDE Surface Access Point base URL from user/machine settings only. */
 export function accessPoint(): string {
@@ -230,14 +282,14 @@ export async function fetchBootstrap(base: string): Promise<IdeBootstrap | null>
     return null;
   }
   try {
-    const payload = (await response.json()) as IdeBootstrap;
-    if (!payload || typeof payload !== 'object' || !payload.auth) {
+    const payload = normaliseBootstrap(await readJsonDocument(response));
+    if (!payload) {
       log('Bootstrap ← malformed document (using manual settings).');
       return null;
     }
     log(
       `Bootstrap ← provider=${payload.auth.provider}, ` +
-        `scopes=${payload.auth.scopes?.length ?? 0}.`,
+        `scopes=${payload.auth.scopes.length}.`,
     );
     return payload;
   } catch (error) {
@@ -255,19 +307,24 @@ function hasCapability(caps: string[] | undefined, pattern: RegExp): boolean {
 
 /** Map a published catalogue entry to the provider's normalized model shape. */
 export function mapEntry(entry: IdeModelEntry): DiscoveredModel {
-  const ext = entry.agent_stream;
-  const caps = ext.capabilities ?? [];
+  // An entry is read field by field: anything missing or of the wrong type takes its default,
+  // so one odd entry can neither fail the whole list nor hand the editor a value it cannot use.
+  const raw: unknown = (entry as { agent_stream?: unknown }).agent_stream;
+  const ext: Record<string, unknown> = isRecord(raw) ? raw : {};
+  const caps = Array.isArray(ext.capabilities) ? ext.capabilities.filter((c): c is string => typeof c === 'string') : [];
+  const limit = (value: unknown, fallback: number): number =>
+    typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= MAX_TOKEN_LIMIT ? value : fallback;
   return {
     id: entry.id,
-    name: ext.display_name?.trim() || entry.id,
-    detail: ext.description ?? ext.group,
-    maxInputTokens: ext.max_input_tokens ?? DEFAULT_MAX_INPUT_TOKENS,
-    maxOutputTokens: ext.max_output_tokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
+    name: textOf(ext.display_name, 200).trim() || entry.id,
+    detail: textOf(ext.description) || textOf(ext.group) || undefined,
+    maxInputTokens: limit(ext.max_input_tokens, DEFAULT_MAX_INPUT_TOKENS),
+    maxOutputTokens: limit(ext.max_output_tokens, DEFAULT_MAX_OUTPUT_TOKENS),
     // Absent capability hints mean "unknown" — default tool calling on so
     // agentic Copilot modes keep working; narrow only when hints are present.
     toolCalling: caps.length === 0 ? true : hasCapability(caps, /tool|function/i),
     imageInput: hasCapability(caps, /vision|image/i),
-    upstreamAuthId: ext.upstream_auth_id?.trim() || undefined,
+    upstreamAuthId: textOf(ext.upstream_auth_id, 100).trim() || undefined,
   };
 }
 
@@ -343,7 +400,11 @@ export async function fetchCatalog(
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (accessToken) {
     headers.Authorization = `Bearer ${accessToken}`;
-    logAccessToken('Discovery', accessToken);
+    // Off unless the person switches it on: the issuer, audience and tenant of their token are
+    // details about them, and the log is a file that gets shared.
+    if (detailedLog()) {
+      logAccessToken('Discovery', accessToken);
+    }
   }
   let url: string;
   let response: Response;
@@ -373,12 +434,16 @@ export async function fetchCatalog(
     );
   }
   if (!response.ok) {
-    const text = await response.text().catch(() => '');
-    throw new Error(`Discovery failed: ${response.status} ${response.statusText} ${text}`.trim());
+    // Only the start of an error body is kept: it ends up in an error message and in the log.
+    const text = (await readBodyStart(response, 4096).catch(() => '')).slice(0, 500);
+    throw new SurfaceTextError(`Discovery failed: ${response.status} ${response.statusText}`.trim(), text.trim());
   }
-  const payload = (await response.json()) as IdeModelsResponse;
-  const data = Array.isArray(payload?.data) ? payload.data : [];
-  const models = data.filter((e) => e && typeof e.id === 'string' && e.id.length > 0).map(mapEntry);
+  const payload = await readJsonDocument(response);
+  const data: unknown[] = isRecord(payload) && Array.isArray(payload.data) ? payload.data : [];
+  const models = data
+    .filter((e): e is IdeModelEntry => isRecord(e) && typeof e.id === 'string' && e.id.length > 0 && e.id.length <= 200)
+    .slice(0, 500)
+    .map(mapEntry);
   log(`Discovery ← ${models.length} model(s) from IDE Surface.`);
   return models;
 }

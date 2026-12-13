@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 
-import { EntraConfig, acquireToken, resolveEntraConfig } from './auth';
+import { EntraConfig, acquireToken, remoteIdentifier, resolveEntraConfig, surfaceScopes } from './auth';
 import {
   DiscoveredModel,
   EndpointUnreachableError,
@@ -136,14 +136,19 @@ function upstreamConfigForSlot(
     log(`Model "${modelId}" references upstream slot "${normalizedSlotId}" but the bootstrap declares no such slot.`);
     return undefined;
   }
-  const scopes = (slot.scopes ?? []).map(sanitizeScope).filter((s) => s.length > 0);
+  // A second token, for another service, is the most a surface can ask of the sign-in: it is
+  // requested only for a service the person has listed.
+  const scopes = surfaceScopes(
+    (Array.isArray(slot.scopes) ? slot.scopes : []).map((s) => (typeof s === 'string' ? sanitizeScope(s) : s)),
+    `Upstream slot "${normalizedSlotId}"`,
+  );
   if (scopes.length === 0) {
-    log(`Upstream slot "${normalizedSlotId}" publishes no scopes; skipping upstream token.`);
+    log(`Upstream slot "${normalizedSlotId}" has no scopes that may be requested; no upstream token is obtained.`);
     return undefined;
   }
   return {
-    tenantId: slot.tenant_id?.trim() || undefined,
-    clientId: slot.client_id?.trim() || undefined,
+    tenantId: remoteIdentifier(slot.tenant_id),
+    clientId: remoteIdentifier(slot.client_id),
     scopes,
   };
 }
@@ -247,12 +252,15 @@ function toToolChoice(mode: vscode.LanguageModelChatToolMode | undefined): 'auto
  * (`temperature`, `max_tokens`, `top_p`, …) are never underscore-prefixed, so
  * they pass through untouched.
  */
+/** Fields of the request this provider sets itself; a caller's option of the same name is dropped. */
+const RESERVED_REQUEST_FIELDS = new Set(['model', 'messages', 'stream', 'tools', 'tool_choice', '__proto__', 'constructor', 'prototype']);
+
 function sanitizeModelOptions(
   modelOptions: Record<string, unknown> | undefined,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(modelOptions ?? {})) {
-    if (!key.startsWith('_')) {
+    if (!key.startsWith('_') && !RESERVED_REQUEST_FIELDS.has(key)) {
       out[key] = value;
     }
   }
@@ -457,11 +465,14 @@ export function createProvider(
       }
 
       const tools = toOpenAITools(options.tools);
+      // The caller's options first, the request's own fields after them: whoever calls the model
+      // may tune it (temperature and the like) but cannot choose another model, other messages or
+      // a different transport than the ones this provider resolved.
       const body: Record<string, unknown> = {
+        ...sanitizeModelOptions(options.modelOptions),
         model: dynamic ? resolvedModelId : (config.model ?? config.id),
         messages: toOpenAIMessages(messages),
         stream: true,
-        ...sanitizeModelOptions(options.modelOptions),
       };
       if (tools.length > 0) {
         body.tools = tools;
