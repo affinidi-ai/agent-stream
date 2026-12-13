@@ -14,6 +14,7 @@ import {
 } from './catalog';
 import { OpenAITool, streamChatCompletion, toOpenAIMessages } from './chat';
 import { log, logError, timed } from './log';
+import { chatRequestBody } from './request_body';
 
 interface ModelConfig {
   id: string;
@@ -243,30 +244,6 @@ function toToolChoice(mode: vscode.LanguageModelChatToolMode | undefined): 'auto
   return mode === vscode.LanguageModelChatToolMode.Required ? 'required' : 'auto';
 }
 
-/**
- * Drop VS Code's internal bookkeeping fields from `modelOptions` before they
- * reach the request body. VS Code injects underscore-prefixed keys (e.g.
- * `_capturingTokenCorrelationId`) that are not chat-completion parameters;
- * strict providers such as Anthropic reject the whole call with "Extra inputs
- * are not permitted" when they leak through. Real sampling parameters
- * (`temperature`, `max_tokens`, `top_p`, …) are never underscore-prefixed, so
- * they pass through untouched.
- */
-/** Fields of the request this provider sets itself; a caller's option of the same name is dropped. */
-const RESERVED_REQUEST_FIELDS = new Set(['model', 'messages', 'stream', 'tools', 'tool_choice', '__proto__', 'constructor', 'prototype']);
-
-function sanitizeModelOptions(
-  modelOptions: Record<string, unknown> | undefined,
-): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(modelOptions ?? {})) {
-    if (!key.startsWith('_') && !RESERVED_REQUEST_FIELDS.has(key)) {
-      out[key] = value;
-    }
-  }
-  return out;
-}
-
 /** Build the picker entry for a statically-configured fallback model. */
 function staticInfo(
   model: ModelConfig,
@@ -465,15 +442,12 @@ export function createProvider(
       }
 
       const tools = toOpenAITools(options.tools);
-      // The caller's options first, the request's own fields after them: whoever calls the model
-      // may tune it (temperature and the like) but cannot choose another model, other messages or
-      // a different transport than the ones this provider resolved.
-      const body: Record<string, unknown> = {
-        ...sanitizeModelOptions(options.modelOptions),
-        model: dynamic ? resolvedModelId : (config.model ?? config.id),
-        messages: toOpenAIMessages(messages),
-        stream: true,
-      };
+      // The caller's options cannot replace the model, the messages or the stream (see request_body).
+      const body = chatRequestBody(
+        options.modelOptions,
+        dynamic ? resolvedModelId : (config.model ?? config.id),
+        toOpenAIMessages(messages),
+      );
       if (tools.length > 0) {
         body.tools = tools;
         body.tool_choice = toToolChoice(options.toolMode);

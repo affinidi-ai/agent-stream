@@ -6,6 +6,7 @@ import { sanitizeLogMessage } from './log_sanitizer';
 import { SurfaceTextError, byAllowedService, errorForLog, remoteIdentifier, remoteScopes, scopePrefixes, withheld } from './remote_values';
 import { validateEndpointBase } from './security';
 import { resolveToolCallId } from './tool_call_id';
+import { chatRequestBody } from './request_body';
 
 // Regression tests for the findings of the 30 November 2026 security fuzzing and reviews.
 const noDns = { lookup: async () => { throw new Error('no name lookup in this test'); } };
@@ -186,4 +187,23 @@ test('a web address that cannot be read as one is logged without its user part a
   }
   // An address that can be read is handled as before.
   assert.equal(sanitizeLogMessage('GET https://gateway.example/ide?page=2'), 'GET https://gateway.example/ide?page=2');
+});
+
+test('options from the caller of the model cannot replace the model, the messages or the stream', () => {
+  const messages = [{ role: 'user', content: 'hello' }];
+  const options = JSON.parse(
+    '{"temperature":0.2,"max_tokens":64,"model":"other-model","messages":[],"stream":false,' +
+      '"tools":[],"tool_choice":"none","_capturingTokenCorrelationId":"x","__proto__":{"polluted":true}}',
+  ) as Record<string, unknown>;
+  const body = chatRequestBody(options, 'resolved-model', messages);
+  assert.equal(body.model, 'resolved-model');
+  assert.equal(body.messages, messages);
+  assert.equal(body.stream, true);
+  assert.equal(body.temperature, 0.2, 'a real sampling option still passes through');
+  assert.equal(body.max_tokens, 64);
+  for (const dropped of ['tools', 'tool_choice', '_capturingTokenCorrelationId']) {
+    assert.equal(Object.prototype.hasOwnProperty.call(body, dropped), false, dropped);
+  }
+  assert.equal(({} as Record<string, unknown>).polluted, undefined, 'no prototype pollution');
+  assert.equal(Object.getPrototypeOf(body), Object.prototype);
 });
