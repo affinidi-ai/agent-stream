@@ -4,6 +4,7 @@ import { detailedLog, log } from './log';
 import { readBodyStart, readBodyText } from './bounded_body';
 import { SurfaceTextError, withheld } from './remote_values';
 import { assertSameEndpointTarget, secureFetch, validateEndpointBase } from './security';
+import { readWithIdleLimit, streamIdleLimitMs } from './stream_limits';
 import { resolveToolCallId } from './tool_call_id';
 import { serializeToolResult } from './tool_result_security';
 
@@ -130,6 +131,11 @@ export interface StreamParams {
   url: string;
   expectedBaseUrl: string;
   allowLocalDevelopment: boolean;
+  /**
+   * Longest silence tolerated once the answer has started, in milliseconds
+   * (`agentStream.streamIdleTimeoutSeconds`); the default when absent.
+   */
+  idleLimitMs?: number;
   accessToken: string;
   /**
    * Optional distinct **upstream** bearer, forwarded as
@@ -145,8 +151,6 @@ export interface StreamParams {
 }
 
 const CHAT_TIMEOUT_MS = 300000;
-/** Longest silence tolerated once the answer has started: after this the stream is abandoned. */
-const STREAM_IDLE_TIMEOUT_MS = 120000;
 /** Longest single line of an event stream. A real event is a few kilobytes. */
 const MAX_STREAM_LINE_CHARS = 4 * 1024 * 1024;
 /** Largest buffered (non-stream) answer read into memory. Reading stops when it is passed. */
@@ -215,7 +219,9 @@ export async function streamChatCompletion(params: StreamParams): Promise<void> 
   let buffer = '';
 
   // The request's own time limit and Stop link end when the headers arrive (secureFetch), so the
-  // body needs its own: Stop cancels the read, and so does a surface that goes silent.
+  // body needs its own: Stop cancels the read, and so does a surface that goes silent for longer
+  // than the idle limit.
+  const idleLimitMs = params.idleLimitMs ?? streamIdleLimitMs(undefined);
   const onAbort = () => {
     void reader.cancel(params.abortSignal.reason).catch(() => undefined);
   };
@@ -226,7 +232,7 @@ export async function streamChatCompletion(params: StreamParams): Promise<void> 
   }
   try {
     for (;;) {
-      const { done, value } = await readWithIdleLimit(reader, STREAM_IDLE_TIMEOUT_MS);
+      const { done, value } = await readWithIdleLimit(reader, idleLimitMs);
       if (done) {
         break;
       }
@@ -258,22 +264,6 @@ export async function streamChatCompletion(params: StreamParams): Promise<void> 
   // A stopped request hands nothing more to the editor.
   if (!params.abortSignal.aborted) {
     flushToolCalls(toolAcc, params.callbacks);
-  }
-}
-
-/** One read of the stream, abandoned (and the stream cancelled) when nothing arrives within the limit. */
-async function readWithIdleLimit(
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  limitMs: number,
-): Promise<ReadableStreamReadResult<Uint8Array>> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const silence = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error(`Agent Stream sent nothing for ${Math.round(limitMs / 1000)} seconds; the response was abandoned.`)), limitMs);
-  });
-  try {
-    return await Promise.race([reader.read(), silence]);
-  } finally {
-    clearTimeout(timer);
   }
 }
 

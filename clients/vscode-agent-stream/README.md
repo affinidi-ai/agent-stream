@@ -327,6 +327,13 @@ Add to your User/Machine `settings.json` (workspace settings are ignored for the
   account label, the issuer, audience, tenant and application of each token, and
   the text of an error response from the surface. A token is never logged. Leave
   it off unless you are diagnosing a problem: the log is a file that gets shared.
+- `agentStream.streamIdleTimeoutSeconds` (default `300`, from `30` to `3600`) is
+  the longest silence a streamed answer may have once it has started; after it
+  the answer is abandoned with a message. A model that reasons before its first
+  word can be silent for minutes, and an answer passed through from a provider
+  carries no keep-alive, so raise it if such answers are cut off. **Stop** ends
+  an answer at any time. Before the answer starts, the request has its own
+  300-second limit.
 
 #### Dynamic discovery from an IDE Surface (recommended — only the endpoint is needed)
 
@@ -502,6 +509,10 @@ connected folder's `.claude/settings.local.json`.
   model picker). You'll now see a progress notification and a success/error toast
   (each with a **Show Logs** button). If `agentStream.entra.scopes` is empty the
   sign-in reports it instead of failing silently.
+- **"Agent Stream sent nothing for … seconds; the response was abandoned"** —
+  the answer started and then went silent for longer than
+  `agentStream.streamIdleTimeoutSeconds` (default 300). Raise it for a model
+  that reasons for a long time before it answers.
 - **"Could not connect to Agent Stream instance at `<url>`"** — the extension
   couldn't reach `agentStream.endpoint`: either the fetch failed at the network
   layer (DNS failure, connection refused, TLS handshake failure, timeout) or the

@@ -20,8 +20,10 @@ changes:
     - timestamp: '2026-12-13T23:00:00.000Z'
       title: Bound and type-check what the VS Code extension reads from a surface
       description: >-
-        Stop and the time limit end a response that has started. Response bodies, lines and
-        documents beyond a size limit are refused. A malformed event, answer or catalogue is
+        Stop and the time limit end a response that has started: a streamed answer silent for
+        longer than the new `agentStream.streamIdleTimeoutSeconds` setting (default 300, from 30
+        to 3600) is abandoned. Response bodies, lines and documents beyond a size limit are
+        refused. A malformed event, answer or catalogue is
         skipped or refused instead of throwing, and values are checked before they reach the
         editor.
     - timestamp: '2026-12-13T23:00:00.000Z'

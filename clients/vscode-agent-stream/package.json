@@ -183,6 +183,15 @@
             "scope": "machine",
             "markdownDescription": "Write more to the Agent Stream log: the account label; the issuer, audience, tenant and application of each token; and the text of an error response from the surface. Off by default, because the log is a file that gets shared and an error response can carry a credential. A token itself is never logged, and what is logged still passes through redaction. Switch it on to diagnose a sign-in or a failing request, then off again. Workspace settings are ignored for this setting.",
             "order": 9
+          },
+          "agentStream.streamIdleTimeoutSeconds": {
+            "type": "integer",
+            "default": 300,
+            "minimum": 30,
+            "maximum": 3600,
+            "scope": "machine",
+            "markdownDescription": "Longest silence, in seconds, that a streamed answer may have once it has started. After that the answer is abandoned with a message that names this setting. A model that reasons before its first word can be silent for minutes: raise this if such answers are cut off. Between 30 and 3600; **Stop** ends an answer at any time. Workspace settings are ignored for this setting.",
+            "order": 10
           }
         }
       }

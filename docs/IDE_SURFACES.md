@@ -979,6 +979,8 @@ refreshed by VS Code's Microsoft account provider.
   `agentStream.modelsPath` and `agentStream.chatPath` override the bootstrap.
 - For a model with an `upstream_auth_id` it acquires that slot's token and
   sends it in `X-Agent-Stream-Upstream-Authorization`.
+- A streamed answer that goes silent for longer than
+  `agentStream.streamIdleTimeoutSeconds` (default 300) is abandoned.
 - **Agent Stream: Refresh Models** re-fetches the menu; **Agent Stream: Show
   Logs** shows configuration, request URLs and statuses.
 - **Agent Stream: Connect Claude Code to this workspace** takes a

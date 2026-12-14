@@ -15,6 +15,7 @@ import {
 import { OpenAITool, streamChatCompletion, toOpenAIMessages } from './chat';
 import { log, logError, timed } from './log';
 import { chatRequestBody } from './request_body';
+import { streamIdleLimitMs } from './stream_limits';
 
 interface ModelConfig {
   id: string;
@@ -470,6 +471,9 @@ export function createProvider(
           url,
           expectedBaseUrl,
           allowLocalDevelopment: allowLocalEndpoints(),
+          idleLimitMs: streamIdleLimitMs(
+            vscode.workspace.getConfiguration('agentStream').inspect<number>('streamIdleTimeoutSeconds')?.globalValue,
+          ),
           accessToken: session.accessToken,
           upstreamAccessToken,
           body,
