@@ -4,7 +4,14 @@ const MAX_MESSAGE_CHARS = 8000;
 const CONTROL_CHARACTERS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
 const CRLF = /[\r\n]/g;
 // A scheme word followed by its credential, whatever separates them (a space, a tab, %20 or +).
-const SCHEME_TOKEN = /(?<![A-Za-z0-9_-])(Bearer|Basic|Token)(?:[ \t\u00a0]|%20|\+){1,8}([A-Za-z0-9._~+\/-]{1,4096}=*)/gi;
+// The words are also ordinary English, so a value is taken only when it can be a credential:
+// 8 characters or more after Bearer or Basic, which leaves "bearer token" and "Basic setup" as
+// they are, and after Token a value of 16 characters or more with a digit in it, which leaves
+// "Token refresh failed" and "no upstream token is obtained" as they are. A header names its
+// credential whatever it looks like (AUTH_HEADER).
+const SCHEME_SEPARATOR = '(?:[ \\t\\u00a0]|%20|\\+){1,8}';
+const BEARER_OR_BASIC = new RegExp(`(?<![A-Za-z0-9_-])(Bearer|Basic)${SCHEME_SEPARATOR}([A-Za-z0-9._~+\\/-]{8,4096}=*)`, 'gi');
+const TOKEN_SCHEME = new RegExp(`(?<![A-Za-z0-9_-])(Token)${SCHEME_SEPARATOR}([A-Za-z0-9._~+\\/-]{16,4096}=*)`, 'gi');
 const AUTH_HEADER = /(?<![A-Za-z0-9_-])(Authorization|Proxy-Authorization|X-Agent-Stream-Upstream-Authorization)\s{0,8}(?:[:=]|%3[ad])\s{0,8}(?:(?:Bearer|Basic|Token)\s{1,8})?([^,;\s]{1,4096})/gi;
 const SECRET_HEADER = /(?<![A-Za-z0-9_-])(X-Api-Key|Api-Key|ApiKey|X-Agent-Stream-Key|Ocp-Apim-Subscription-Key|Cookie|Set-Cookie)\s{0,8}(?:[:=]|%3[ad])\s{0,8}([^\r\n]{1,4096})/gi;
 // An Agent Stream personal key, wherever it appears.
@@ -54,7 +61,8 @@ export function sanitizeLogMessage(message: string): string {
   const bounded = text.length > MAX_MESSAGE_CHARS ? `${text.slice(0, MAX_MESSAGE_CHARS)} …[${text.length - MAX_MESSAGE_CHARS} more characters not logged]` : text;
   return bounded
     .replace(AUTH_HEADER, '$1: [redacted]')
-    .replace(SCHEME_TOKEN, '$1 [redacted]')
+    .replace(BEARER_OR_BASIC, '$1 [redacted]')
+    .replace(TOKEN_SCHEME, (match: string, word: string, value: string) => (/[0-9]/.test(value) ? `${word} [redacted]` : match))
     .replace(SECRET_HEADER, '$1: [redacted]')
     .replace(JWT, '[redacted-jwt]')
     .replace(PERSONAL_KEY, '[redacted]')

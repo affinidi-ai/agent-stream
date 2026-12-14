@@ -34,7 +34,9 @@ changes:
       description: >-
         Log messages are cut before redaction and every pattern is bounded, so a long or
         unusual message cannot slow the extension. Redaction now also covers tokens after
-        `%20` or `+`, quoted JSON inside JSON, and more credential names.
+        `%20` or `+`, quoted JSON inside JSON, and more credential names. After `Bearer` or
+        `Basic` it takes a value of 8 characters or more, and after `Token` only a
+        credential-shaped value, so ordinary log text such as "token is obtained" stays readable.
     - timestamp: '2026-12-13T23:00:00.000Z'
       title: Log token details and the account label only with the detailed log on
       description: >-

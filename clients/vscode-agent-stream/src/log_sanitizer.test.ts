@@ -32,6 +32,40 @@ test('sanitizeLogMessage redacts a bare personal key under any header name', () 
   assert.equal(sanitizeLogMessage('no key here: assessment_done'), 'no key here: assessment_done');
 });
 
+test('sanitizeLogMessage leaves scheme words in ordinary text alone', () => {
+  // Lines the extension writes itself, and ordinary text around a scheme word.
+  for (const line of [
+    'Upstream slot "oauth:graph-copilot" publishes no scopes; no upstream token is obtained.',
+    'Entra token acquired.',
+    'Entra token acquisition took 120ms.',
+    'Token refresh failed',
+    'Sign-in: bearer token is not a JWT (1 segments).',
+    'Basic setup failed',
+  ]) {
+    assert.equal(sanitizeLogMessage(line), line);
+  }
+});
+
+test('sanitizeLogMessage still redacts a credential after a scheme word', () => {
+  // Made-up values, built here so that no credential-shaped string is written in the source.
+  const opaque = 'abc123'.repeat(3);
+  const basic = Buffer.from('user:pass').toString('base64');
+  const hex = '9944b091'.repeat(5);
+  for (const [line, secret] of [
+    [`Bearer ${opaque}`, opaque],
+    [`bearer ${opaque}`, opaque],
+    [`Bearer%20${opaque}`, opaque],
+    [`Basic ${basic}`, basic],
+    [`Token ${hex}`, hex],
+    [`token ${hex} rejected`, hex],
+    [`Token+${hex}`, hex],
+    [`Authorization: Token ${opaque}`, opaque],
+    [`Authorization: token ${opaque}`, opaque],
+  ]) {
+    assert.equal(sanitizeLogMessage(line).includes(secret), false, line);
+  }
+});
+
 test('sanitizeLogMessage neutralizes CR, LF, and control characters', () => {
   const sanitized = sanitizeLogMessage('first\r\nFORGED: second\u0000third');
   assert.equal(sanitized.includes('\r'), false);
