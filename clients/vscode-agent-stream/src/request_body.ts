@@ -1,5 +1,8 @@
 // The chat request body, kept free of the VS Code API so it can be tested directly.
 
+/** Fields of the request this provider sets itself; a caller's option of the same name is dropped. */
+const RESERVED_REQUEST_FIELDS = new Set(['model', 'messages', 'stream', 'tools', 'tool_choice', '__proto__', 'constructor', 'prototype']);
+
 /**
  * Drop VS Code's internal bookkeeping fields from `modelOptions` before they
  * reach the request body. VS Code injects underscore-prefixed keys (e.g.
@@ -9,9 +12,6 @@
  * (`temperature`, `max_tokens`, `top_p`, …) are never underscore-prefixed, so
  * they pass through untouched.
  */
-/** Fields of the request this provider sets itself; a caller's option of the same name is dropped. */
-const RESERVED_REQUEST_FIELDS = new Set(['model', 'messages', 'stream', 'tools', 'tool_choice', '__proto__', 'constructor', 'prototype']);
-
 export function sanitizeModelOptions(
   modelOptions: Record<string, unknown> | undefined,
 ): Record<string, unknown> {

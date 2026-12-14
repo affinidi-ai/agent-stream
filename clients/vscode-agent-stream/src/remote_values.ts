@@ -4,8 +4,16 @@
 // is taken to have the right type, and nothing it publishes may steer the sign-in beyond naming
 // its own scopes. This module has no dependency on the editor, so its tests run anywhere.
 
+import type { IdeBootstrap, IdeUpstreamAuth } from './catalog';
+
 const MAX_REMOTE_SCOPES = 20;
 const MAX_SCOPE_LENGTH = 300;
+/** Most upstream slots read: one per model at most, and a catalogue is read for 500 models. */
+const MAX_UPSTREAM_SLOTS = 500;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+const textOf = (value: unknown, max = 500): string => (typeof value === 'string' ? value.slice(0, max) : '');
 
 /**
  * Scopes a surface published, made safe to pass to the sign-in: text only, trimmed, bounded,
@@ -28,6 +36,45 @@ export function remoteScopes(value: unknown): string[] {
 export function remoteIdentifier(value: unknown): string | undefined {
   const text = typeof value === 'string' ? value.trim() : '';
   return text.length > 0 && text.length <= 200 && /^[A-Za-z0-9._-]+$/.test(text) ? text : undefined;
+}
+
+/**
+ * A bootstrap document with every field checked. A surface is the party being configured
+ * against, not a trusted author: a field of the wrong type is dropped, sign-in identifiers must
+ * look like identifiers, and scopes go through `remoteScopes`. Null when there is no usable
+ * `auth` block. `personal_key_path` is kept as text; it is checked as a path on this surface
+ * where it is used.
+ */
+export function normaliseBootstrap(payload: unknown): IdeBootstrap | null {
+  if (!isRecord(payload) || !isRecord(payload.auth)) {
+    return null;
+  }
+  const upstreams: IdeUpstreamAuth[] = [];
+  for (const slot of Array.isArray(payload.upstreams) ? payload.upstreams.slice(0, MAX_UPSTREAM_SLOTS) : []) {
+    const id = isRecord(slot) ? textOf(slot.id, 100).trim() : '';
+    if (!isRecord(slot) || !id) {
+      continue;
+    }
+    upstreams.push({
+      id,
+      provider: textOf(slot.provider, 50),
+      tenant_id: remoteIdentifier(slot.tenant_id) ?? '',
+      client_id: remoteIdentifier(slot.client_id) ?? '',
+      scopes: remoteScopes(slot.scopes),
+    });
+  }
+  return {
+    auth: {
+      provider: textOf(payload.auth.provider, 50),
+      tenant_id: remoteIdentifier(payload.auth.tenant_id) ?? '',
+      client_id: remoteIdentifier(payload.auth.client_id) ?? '',
+      scopes: remoteScopes(payload.auth.scopes),
+    },
+    upstreams,
+    models_path: textOf(payload.models_path),
+    chat_path: textOf(payload.chat_path),
+    personal_key_path: textOf(payload.personal_key_path).trim() || undefined,
+  };
 }
 
 /** The service every Agent Stream surface signs in to: an application's own identifier. */
@@ -98,6 +145,27 @@ export function upstreamSignIn(
   const request =
     allowed.length > 0 ? { tenantId: remoteIdentifier(slot.tenant_id), clientId: remoteIdentifier(slot.client_id), scopes: allowed } : undefined;
   return { request, refused };
+}
+
+/**
+ * The upstream slot a model names, from the slots the surface's bootstrap carries. Undefined
+ * when the model names none. A model that names a slot the bootstrap does not carry is not
+ * sent: without that slot's token the surface would forward the sign-in token itself in its
+ * place, which is what naming a slot is meant to prevent.
+ */
+export function referencedSlot<T extends { id: string }>(slots: readonly T[] | undefined, slotId: string | undefined, model: string): T | undefined {
+  const id = slotId?.trim();
+  if (!id) {
+    return undefined;
+  }
+  const slot = (slots ?? []).find((s) => s.id === id);
+  if (!slot) {
+    throw new Error(
+      `Model "${model}" needs the second sign-in "${id}", which the surface's sign-in document does not describe, so the request was not sent. ` +
+        "Refresh the model list. If it happens again, ask the surface's administrator to check the model's upstream sign-in.",
+    );
+  }
+  return slot;
 }
 
 /**

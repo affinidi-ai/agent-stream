@@ -26,7 +26,8 @@ export function activate(context: vscode.ExtensionContext): void {
         event.affectsConfiguration('agentStream.endpoint') ||
         event.affectsConfiguration('agentStream.modelsPath') ||
         event.affectsConfiguration('agentStream.chatPath') ||
-        event.affectsConfiguration('agentStream.allowLocalEndpoints')
+        event.affectsConfiguration('agentStream.allowLocalEndpoints') ||
+        event.affectsConfiguration('agentStream.entra')
       ) {
         log('Configuration changed; refreshing model list.');
         didChangeModels.fire();

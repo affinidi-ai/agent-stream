@@ -14,7 +14,7 @@ import {
 } from './catalog';
 import { OpenAITool, streamChatCompletion, toOpenAIMessages } from './chat';
 import { log, logError, timed } from './log';
-import { upstreamNotListed, upstreamSignIn } from './remote_values';
+import { referencedSlot, upstreamNotListed, upstreamSignIn } from './remote_values';
 import { chatRequestBody } from './request_body';
 import { streamIdleLimitMs } from './stream_limits';
 
@@ -123,7 +123,8 @@ function discoveredModelFor(base: string, modelId: string): DiscoveredModel | un
  * tenant/client/scopes) to the surface so it can authenticate to the member's
  * upstream provider (e.g. Microsoft 365 Copilot's Graph API) with a different
  * identity than the front-door token. Returns `undefined` when the model needs
- * no separate upstream token or the slot is missing/blank from the bootstrap.
+ * no separate upstream token. A slot the bootstrap does not carry stops the
+ * request (see `referencedSlot`).
  *
  * That token is for another service and goes to the surface, so it is requested
  * only for a service the person named in `agentStream.entra.allowedScopePrefixes`.
@@ -136,15 +137,11 @@ function upstreamConfigForSlot(
   modelId: string,
   slotId: string | undefined,
 ): EntraConfig | undefined {
-  const normalizedSlotId = slotId?.trim();
-  if (!normalizedSlotId) {
-    return undefined;
-  }
-  const slot = (bootstrap?.upstreams ?? []).find((s) => s.id === normalizedSlotId);
+  const slot = referencedSlot(bootstrap?.upstreams, slotId, modelId);
   if (!slot) {
-    log(`Model "${modelId}" references upstream slot "${normalizedSlotId}" but the bootstrap declares no such slot.`);
     return undefined;
   }
+  const normalizedSlotId = slot.id;
   const published = (Array.isArray(slot.scopes) ? slot.scopes : []).map((s) => (typeof s === 'string' ? sanitizeScope(s) : s));
   const { request, refused } = upstreamSignIn({ ...slot, scopes: published }, upstreamScopePrefixes());
   if (refused.length > 0) {

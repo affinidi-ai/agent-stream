@@ -1,10 +1,10 @@
 import * as vscode from 'vscode';
 
 import { detailedLog, log } from './log';
-import { readBodyStart, readBodyText } from './bounded_body';
+import { BodyReadLimits, readBodyStart, readBodyText } from './bounded_body';
 import { SurfaceTextError, withheld } from './remote_values';
 import { assertSameEndpointTarget, secureFetch, validateEndpointBase } from './security';
-import { readWithIdleLimit, streamIdleLimitMs } from './stream_limits';
+import { MAX_STREAM_LINE_CHARS, readWithIdleLimit, splitStreamLines, streamIdleLimitMs } from './stream_limits';
 import { resolveToolCallId } from './tool_call_id';
 import { serializeToolResult } from './tool_result_security';
 
@@ -151,8 +151,6 @@ export interface StreamParams {
 }
 
 const CHAT_TIMEOUT_MS = 300000;
-/** Longest single line of an event stream. A real event is a few kilobytes. */
-const MAX_STREAM_LINE_CHARS = 4 * 1024 * 1024;
 /** Largest buffered (non-stream) answer read into memory. Reading stops when it is passed. */
 const MAX_BUFFERED_BYTES = 32 * 1024 * 1024;
 /** Most of an error body that is read: enough for the start of a message. */
@@ -200,8 +198,14 @@ export async function streamChatCompletion(params: StreamParams): Promise<void> 
     body: JSON.stringify(params.body),
   }, CHAT_TIMEOUT_MS, params.abortSignal, { allowLocalDevelopment: params.allowLocalDevelopment });
 
+  // The request's own time limit and Stop link end when the headers arrive (secureFetch), so every
+  // body read below carries its own: Stop cancels the read, and so does a surface that goes silent
+  // for longer than the idle limit.
+  const idleLimitMs = params.idleLimitMs ?? streamIdleLimitMs(undefined);
+  const bodyLimits = { signal: params.abortSignal, idleLimitMs };
+
   if (!response.ok || !response.body) {
-    const detail = await safeReadText(response);
+    const detail = await safeReadText(response, bodyLimits);
     log(`Response HTTP ${response.status} (error): ${detailedLog() ? detail : withheld(detail)}.`);
     throw new SurfaceTextError(`Agent Stream request failed (HTTP ${response.status})`, detail);
   }
@@ -209,7 +213,7 @@ export async function streamChatCompletion(params: StreamParams): Promise<void> 
   const contentType = response.headers.get('content-type') ?? '';
   log(`Response HTTP ${response.status} (${contentType || 'no content-type'}).`);
   if (!contentType.includes('text/event-stream')) {
-    await handleBufferedResponse(response, params.callbacks);
+    await handleBufferedResponse(response, params.callbacks, bodyLimits);
     return;
   }
 
@@ -218,10 +222,6 @@ export async function streamChatCompletion(params: StreamParams): Promise<void> 
   const toolAcc = new Map<number, ToolCallAccumulator>();
   let buffer = '';
 
-  // The request's own time limit and Stop link end when the headers arrive (secureFetch), so the
-  // body needs its own: Stop cancels the read, and so does a surface that goes silent for longer
-  // than the idle limit.
-  const idleLimitMs = params.idleLimitMs ?? streamIdleLimitMs(undefined);
   const onAbort = () => {
     void reader.cancel(params.abortSignal.reason).catch(() => undefined);
   };
@@ -238,10 +238,10 @@ export async function streamChatCompletion(params: StreamParams): Promise<void> 
       }
       buffer += decoder.decode(value, { stream: true });
 
-      let newlineIndex: number;
-      while ((newlineIndex = buffer.indexOf('\n')) >= 0) {
-        const line = buffer.slice(0, newlineIndex).trim();
-        buffer = buffer.slice(newlineIndex + 1);
+      const { lines, rest } = splitStreamLines(buffer);
+      buffer = rest;
+      for (const raw of lines) {
+        const line = raw.trim();
         if (!line.startsWith('data:')) {
           continue;
         }
@@ -251,9 +251,6 @@ export async function streamChatCompletion(params: StreamParams): Promise<void> 
           return;
         }
         consumeChunk(data, toolAcc, params.callbacks);
-      }
-      if (buffer.length > MAX_STREAM_LINE_CHARS) {
-        throw new Error('Agent Stream sent a line longer than the connector accepts; the response was abandoned.');
       }
     }
   } finally {
@@ -271,8 +268,10 @@ export async function streamChatCompletion(params: StreamParams): Promise<void> 
 async function handleBufferedResponse(
   response: Response,
   callbacks: StreamCallbacks,
+  limits: BodyReadLimits,
 ): Promise<void> {
-  const raw = await readBodyText(response, MAX_BUFFERED_BYTES, 'Agent Stream returned a response larger than the connector accepts.');
+  // A stopped read throws, so an answer that completes after Stop never reaches the editor.
+  const raw = await readBodyText(response, MAX_BUFFERED_BYTES, 'Agent Stream returned a response larger than the connector accepts.', limits);
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -384,9 +383,9 @@ function parseArguments(raw: string): object {
   }
 }
 
-async function safeReadText(response: Response): Promise<string> {
+async function safeReadText(response: Response, limits: BodyReadLimits): Promise<string> {
   try {
-    const text = (await readBodyStart(response, ERROR_BODY_BYTES)).trim();
+    const text = (await readBodyStart(response, ERROR_BODY_BYTES, limits)).trim();
     return text.length > 0 ? text.slice(0, 500) : response.statusText;
   } catch {
     return response.statusText;

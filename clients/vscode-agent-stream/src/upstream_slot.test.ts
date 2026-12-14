@@ -1,7 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { byAllowedService, namedScopePrefixes, scopePrefixes, serviceOf, upstreamNotListed, upstreamSignIn } from './remote_values';
+import {
+  byAllowedService,
+  namedScopePrefixes,
+  normaliseBootstrap,
+  referencedSlot,
+  scopePrefixes,
+  serviceOf,
+  upstreamNotListed,
+  upstreamSignIn,
+} from './remote_values';
 
 // A model's second sign-in (an upstream slot) is a token for another service, sent to the surface.
 // It is requested only for a service the person named in their own settings.
@@ -65,4 +74,36 @@ test('a refused second sign-in names the service to add and the full setting', (
   const unnamed = upstreamNotListed('x', ['User.Read'], ['api://']);
   assert.doesNotMatch(unnamed, /\[/);
   assert.match(unnamed, /no scope that names its service/);
+});
+
+const frontDoor = { provider: 'entra', tenant_id: 'tenant-1', client_id: 'client-1', scopes: ['api://agent-stream/access_as_user'] };
+
+test('the checked bootstrap keeps where the surface issues personal keys', () => {
+  // Claude Code's connect and key renewal read this path; without it every surface looks as if it issued none.
+  assert.equal(normaliseBootstrap({ auth: frontDoor, personal_key_path: '/v1/personal-key' })?.personal_key_path, '/v1/personal-key');
+  assert.equal(normaliseBootstrap({ auth: frontDoor, personal_key_path: ' /v1/personal-key ' })?.personal_key_path, '/v1/personal-key');
+  // Absent, empty or of the wrong type: the surface issues none.
+  for (const value of [undefined, null, 7, {}, ['/v1/personal-key'], '', '   ']) {
+    assert.equal(normaliseBootstrap({ auth: frontDoor, personal_key_path: value })?.personal_key_path, undefined, String(value));
+  }
+});
+
+test('every upstream slot a surface publishes is kept, up to one per model', () => {
+  const slot = (i: number) => ({ id: `oauth:profile-${i}`, provider: 'entra', tenant_id: 'tenant-1', client_id: 'client-1', scopes: ['https://graph.microsoft.com/User.Read'] });
+  // The surface publishes one slot per distinct upstream profile, so a large catalogue has more than 20.
+  const bootstrap = normaliseBootstrap({ auth: frontDoor, upstreams: Array.from({ length: 30 }, (_v, i) => slot(i)) });
+  assert.equal(bootstrap?.upstreams?.length, 30);
+  assert.equal(referencedSlot(bootstrap?.upstreams, 'oauth:profile-29', 'm365')?.id, 'oauth:profile-29');
+  // Still bounded: no more slots than the 500 models a catalogue is read for.
+  assert.equal(normaliseBootstrap({ auth: frontDoor, upstreams: Array.from({ length: 600 }, (_v, i) => slot(i)) })?.upstreams?.length, 500);
+});
+
+test('a model that names an upstream slot the bootstrap does not carry is not sent', () => {
+  const upstreams = [{ id: 'oauth:graph' }];
+  assert.equal(referencedSlot(upstreams, undefined, 'm365'), undefined);
+  assert.equal(referencedSlot(upstreams, '  ', 'm365'), undefined);
+  assert.deepEqual(referencedSlot(upstreams, ' oauth:graph ', 'm365'), { id: 'oauth:graph' });
+  // Without the slot's token the surface would send the sign-in token itself to the upstream.
+  assert.throws(() => referencedSlot(upstreams, 'oauth:other', 'm365'), /Model "m365".*"oauth:other".*not sent/);
+  assert.throws(() => referencedSlot(undefined, 'oauth:graph', 'm365'), /not sent/);
 });

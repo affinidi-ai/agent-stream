@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 
 import { readBodyStart, readBodyText } from './bounded_body';
-import { SurfaceTextError, remoteIdentifier, remoteScopes } from './remote_values';
+import { SurfaceTextError, normaliseBootstrap } from './remote_values';
 import { log, detailedLog } from './log';
 import { resolveEndpointUrl, secureFetch, validateEndpointBase } from './security';
 
@@ -117,52 +117,20 @@ const DISCOVERY_TIMEOUT_MS = 30000;
 /** Largest bootstrap or catalogue document read. Real ones are a few kilobytes. */
 const MAX_DOCUMENT_BYTES = 2 * 1024 * 1024;
 const MAX_TOKEN_LIMIT = 100_000_000;
-const MAX_UPSTREAM_SLOTS = 20;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 const textOf = (value: unknown, max = 500): string => (typeof value === 'string' ? value.slice(0, max) : '');
 
+/** A document's body stops arriving: the read gives up after as long as the request itself may take. */
+const DOCUMENT_READ_LIMITS = {
+  idleLimitMs: DISCOVERY_TIMEOUT_MS,
+  silence: `the IDE Surface sent nothing more for ${DISCOVERY_TIMEOUT_MS / 1000} seconds; the document was abandoned`,
+};
+
 /** A response body as JSON. Reading stops, and the document is refused, once it is larger than a real one can be. */
 async function readJsonDocument(response: Response): Promise<unknown> {
-  return JSON.parse(await readBodyText(response, MAX_DOCUMENT_BYTES, 'the document is larger than the connector accepts'));
-}
-
-/**
- * A bootstrap document with every field checked. A surface is the party being configured
- * against, not a trusted author: a field of the wrong type is dropped, sign-in identifiers must
- * look like identifiers, and scopes go through `remoteScopes`. Null when there is no usable
- * `auth` block.
- */
-export function normaliseBootstrap(payload: unknown): IdeBootstrap | null {
-  if (!isRecord(payload) || !isRecord(payload.auth)) {
-    return null;
-  }
-  const upstreams: IdeUpstreamAuth[] = [];
-  for (const slot of Array.isArray(payload.upstreams) ? payload.upstreams.slice(0, MAX_UPSTREAM_SLOTS) : []) {
-    const id = isRecord(slot) ? textOf(slot.id, 100).trim() : '';
-    if (!isRecord(slot) || !id) {
-      continue;
-    }
-    upstreams.push({
-      id,
-      provider: textOf(slot.provider, 50),
-      tenant_id: remoteIdentifier(slot.tenant_id) ?? '',
-      client_id: remoteIdentifier(slot.client_id) ?? '',
-      scopes: remoteScopes(slot.scopes),
-    });
-  }
-  return {
-    auth: {
-      provider: textOf(payload.auth.provider, 50),
-      tenant_id: remoteIdentifier(payload.auth.tenant_id) ?? '',
-      client_id: remoteIdentifier(payload.auth.client_id) ?? '',
-      scopes: remoteScopes(payload.auth.scopes),
-    },
-    upstreams,
-    models_path: textOf(payload.models_path),
-    chat_path: textOf(payload.chat_path),
-  };
+  return JSON.parse(await readBodyText(response, MAX_DOCUMENT_BYTES, 'the document is larger than the connector accepts', DOCUMENT_READ_LIMITS));
 }
 
 /** Read the IDE Surface Access Point base URL from user/machine settings only. */
@@ -435,7 +403,7 @@ export async function fetchCatalog(
   }
   if (!response.ok) {
     // Only the start of an error body is kept: it ends up in an error message and in the log.
-    const text = (await readBodyStart(response, 4096).catch(() => '')).slice(0, 500);
+    const text = (await readBodyStart(response, 4096, DOCUMENT_READ_LIMITS).catch(() => '')).slice(0, 500);
     throw new SurfaceTextError(`Discovery failed: ${response.status} ${response.statusText}`.trim(), text.trim());
   }
   const payload = await readJsonDocument(response);

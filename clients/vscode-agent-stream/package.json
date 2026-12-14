@@ -190,7 +190,7 @@
             "minimum": 30,
             "maximum": 3600,
             "scope": "machine",
-            "markdownDescription": "Longest silence, in seconds, that a streamed answer may have once it has started. After that the answer is abandoned with a message that names this setting. A model that reasons before its first word can be silent for minutes: raise this if such answers are cut off. Between 30 and 3600; **Stop** ends an answer at any time. Workspace settings are ignored for this setting.",
+            "markdownDescription": "Longest silence, in seconds, that an answer, streamed or not, may have once it has started. After that the answer is abandoned with a message that names this setting. A model that reasons before its first word can be silent for minutes: raise this if such answers are cut off. Between 30 and 3600; **Stop** ends an answer at any time. Workspace settings are ignored for this setting.",
             "order": 10
           }
         }

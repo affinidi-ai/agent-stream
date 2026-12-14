@@ -1000,9 +1000,11 @@ refreshed by VS Code's Microsoft account provider.
 - For a model with an `upstream_auth_id` it acquires that slot's token and
   sends it in `X-Agent-Stream-Upstream-Authorization`, once the developer has
   named the slot's service in that setting; see
-  [Upstream slots](#upstreams-upstream-slots).
-- A streamed answer that goes silent for longer than
-  `agentStream.streamIdleTimeoutSeconds` (default 300) is abandoned.
+  [Upstream slots](#upstreams-upstream-slots). A model whose `upstream_auth_id`
+  names no slot in the bootstrap is not sent.
+- An answer, streamed or not, that goes silent for longer than
+  `agentStream.streamIdleTimeoutSeconds` (default 300) is abandoned, and Stop
+  ends it at any time.
 - **Agent Stream: Refresh Models** re-fetches the menu; **Agent Stream: Show
   Logs** shows configuration, request URLs and statuses.
 - **Agent Stream: Connect Claude Code to this workspace** takes a

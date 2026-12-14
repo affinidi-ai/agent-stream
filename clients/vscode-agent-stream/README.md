@@ -277,8 +277,8 @@ Package a `.vsix` (optional, for distribution):
 npm run package
 ```
 
-The packaging tool is a locked development dependency held at one version; nothing is fetched
-at packaging time. CI builds the same file for every change to the extension (workflow `CI`,
+The packaging tool needs Node.js 22 or newer. It is a locked development dependency held at
+one version; nothing is fetched at packaging time. CI builds the same file for every change to the extension (workflow `CI`,
 job `Clients`, artifact `agent-stream-vscode`). Install that file in preference to one built on a
 laptop.
 
@@ -337,8 +337,8 @@ Add to your User/Machine `settings.json` (workspace settings are ignored for the
   the text of an error response from the surface. A token is never logged. Leave
   it off unless you are diagnosing a problem: the log is a file that gets shared.
 - `agentStream.streamIdleTimeoutSeconds` (default `300`, from `30` to `3600`) is
-  the longest silence a streamed answer may have once it has started; after it
-  the answer is abandoned with a message. A model that reasons before its first
+  the longest silence an answer, streamed or not, may have once it has started;
+  after it the answer is abandoned with a message. A model that reasons before its first
   word can be silent for minutes, and an answer passed through from a provider
   carries no keep-alive, so raise it if such answers are cut off. **Stop** ends
   an answer at any time. Before the answer starts, the request has its own
