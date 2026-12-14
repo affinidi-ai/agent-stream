@@ -12,6 +12,15 @@ changes:
         scope starts with a prefix in the new `agentStream.entra.allowedScopePrefixes` setting
         (default `api://`). Any other scope is left out and named in the log. Scopes set in
         `agentStream.entra.scopes` are not limited.
+    - timestamp: '2026-12-14T12:00:00.000Z'
+      title: Request an upstream slot token in VS Code only for a service the developer names
+      description: >-
+        A model's upstream sign-in slot gets its token only for a service named in full in
+        `agentStream.entra.allowedScopePrefixes`; the default `api://` covers the front-door
+        sign-in only. Action needed for the Microsoft 365 Copilot route: each developer sets
+        `["api://", "https://graph.microsoft.com/"]` in their User settings. Until the service is
+        named, a request to such a model stops with a message that gives the value to set, and is
+        not sent.
     - timestamp: '2026-12-13T23:00:00.000Z'
       title: Check every VS Code endpoint address as the address it stands for
       description: >-

@@ -80,14 +80,18 @@ dashboard). How the `model` you send is resolved depends on the surface's
     tenant/client/scopes) and forward it in the
     `X-Agent-Stream-Upstream-Authorization` header, while your front-door token
     still rides `Authorization`. This is surface-driven, within a limit you set:
-    a token is requested only for a service listed in
-    `agentStream.entra.allowedScopePrefixes`. The default is `api://`, an
-    application's own identifier. For a slot whose scopes belong to another
-    service, list that service once in your User settings, for example
-    `"agentStream.entra.allowedScopePrefixes": ["api://", "https://graph.microsoft.com/"]`
-    for Microsoft 365 Copilot. A scope whose service is not listed is not
-    requested, and the log names it. VS Code may prompt a second Microsoft
-    sign-in the first time you use such a model (once per distinct scope set).
+    a slot's token is requested only for a service you name in full in
+    `agentStream.entra.allowedScopePrefixes`. The default, `api://`, covers the
+    surface's own sign-in only, so a slot needs its service added once in your
+    User settings, keeping `api://`: for Microsoft 365 Copilot,
+    `"agentStream.entra.allowedScopePrefixes": ["api://", "https://graph.microsoft.com/"]`;
+    for an application in another tenant, `"api://<application id>/"`. **If you
+    used the Microsoft 365 Copilot route before this setting existed, add
+    `https://graph.microsoft.com/` now.** Until the service is named, a request
+    to such a model stops with a message that names the entry to add, and the
+    log names the scopes left out; the request is not sent without the slot's
+    token. VS Code may prompt a second Microsoft sign-in the first time you use
+    such a model (once per distinct scope set).
 
 ---
 
@@ -321,8 +325,13 @@ Add to your User/Machine `settings.json` (workspace settings are ignored for the
 - `agentStream.entra.allowedScopePrefixes` (default `["api://"]`) lists the
   services a surface may ask the Microsoft sign-in for. A scope the surface
   publishes is requested only if it starts with one of these prefixes; a prefix
-  is `api://`, `api://<application id>/` or `https://<host>/`. Scopes you set
-  yourself in `agentStream.entra.scopes` are not limited by it.
+  is `api://`, `api://<application id>/` or `https://<host>/`. The default
+  covers the surface's own sign-in. A model's second sign-in (an upstream slot)
+  is requested only for a service named in full, `https://<host>/` or
+  `api://<application id>/`, never through the bare `api://`; see the
+  dual-token note above. The list replaces the default, so keep `api://` (or
+  your own `api://<application id>/`) in it. Scopes you set yourself in
+  `agentStream.entra.scopes` are not limited by it.
 - `agentStream.diagnostics.detailedLog` (default `false`) adds to the log the
   account label, the issuer, audience, tenant and application of each token, and
   the text of an error response from the surface. A token is never logged. Leave
@@ -509,6 +518,12 @@ connected folder's `.claude/settings.local.json`.
   model picker). You'll now see a progress notification and a success/error toast
   (each with a **Show Logs** button). If `agentStream.entra.scopes` is empty the
   sign-in reports it instead of failing silently.
+- **"Model "…" needs a second Microsoft sign-in for another service"** — the
+  model has an upstream slot (for example Microsoft 365 Copilot, which needs a
+  Graph token) whose service you have not named. The message gives the whole
+  `agentStream.entra.allowedScopePrefixes` value to set in your User settings,
+  for example `["api://", "https://graph.microsoft.com/"]`. Add it only if you
+  want this surface to receive a token for that service.
 - **"Agent Stream sent nothing for … seconds; the response was abandoned"** —
   the answer started and then went silent for longer than
   `agentStream.streamIdleTimeoutSeconds` (default 300). Raise it for a model

@@ -62,6 +62,62 @@ export function byAllowedService(scopes: readonly string[], prefixes: readonly s
 }
 
 /**
+ * The services a person named in their own list, for a model's second sign-in (an upstream
+ * slot). That token is for another service and goes to the surface, so it is asked for only for
+ * a service named in full: `api://<application id>/` or `https://<host>/`. The default list, and
+ * a bare `api://`, cover the surface's own sign-in, not every application a surface might name.
+ * Nothing is named until the person sets the list.
+ */
+export function namedScopePrefixes(configured: unknown): string[] {
+  return Array.isArray(configured) ? scopePrefixes(configured).filter((p) => p !== 'api://') : [];
+}
+
+/** The service a scope belongs to, written as a prefix a person can name: `api://<application id>/` or `https://<host>/`. */
+export function serviceOf(scope: string): string | undefined {
+  const match = /^(api:\/\/[A-Za-z0-9._-]+\/|https:\/\/[A-Za-z0-9.-]+\.[A-Za-z]{2,}\/)/.exec(scope);
+  return match ? match[1].toLowerCase() : undefined;
+}
+
+/** A sign-in, as the editor's Microsoft sign-in takes it. */
+export interface SignInRequest {
+  tenantId?: string;
+  clientId?: string;
+  scopes: string[];
+}
+
+/**
+ * A model's second sign-in, from the upstream slot the surface published: the scopes whose
+ * service the person named, with the slot's tenant and application checked like every other
+ * value from the surface. No request when no scope is left. The rest are returned to be reported.
+ */
+export function upstreamSignIn(
+  slot: { tenant_id?: unknown; client_id?: unknown; scopes?: unknown },
+  named: readonly string[],
+): { request?: SignInRequest; refused: string[] } {
+  const { allowed, refused } = byAllowedService(remoteScopes(slot.scopes), named);
+  const request =
+    allowed.length > 0 ? { tenantId: remoteIdentifier(slot.tenant_id), clientId: remoteIdentifier(slot.client_id), scopes: allowed } : undefined;
+  return { request, refused };
+}
+
+/**
+ * What the person is told when a model needs a second sign-in for a service they have not
+ * named: the service, and the whole setting to put in their User settings, which keeps the
+ * entries they have now. The model's request is not sent without that token.
+ */
+export function upstreamNotListed(model: string, refused: readonly string[], current: readonly string[]): string {
+  const missing = Array.from(new Set(refused.map(serviceOf).filter((s): s is string => s !== undefined)));
+  const start = `Model "${model}" needs a second Microsoft sign-in for another service, which is requested only for a service you name in "agentStream.entra.allowedScopePrefixes".`;
+  if (missing.length === 0) {
+    return `${start} The surface published no scope that names its service, so no setting can allow it. Ask the surface's administrator to check the model's upstream sign-in.`;
+  }
+  const setting = Array.from(new Set([...current, ...missing]))
+    .map((p) => JSON.stringify(p))
+    .join(', ');
+  return `${start} To allow ${missing.join(' and ')}, set it in your User settings: "agentStream.entra.allowedScopePrefixes": [${setting}].`;
+}
+
+/**
  * An error that carries text the surface sent: the body of an error response, or an answer
  * that could not be read. The person sees the text in the chat. The log gets it only when the
  * detailed log is switched on, because that text is the one place a surface, or a service

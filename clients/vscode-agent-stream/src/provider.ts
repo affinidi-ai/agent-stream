@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 
-import { EntraConfig, acquireToken, remoteIdentifier, resolveEntraConfig, surfaceScopes } from './auth';
+import { EntraConfig, acquireToken, allowedScopePrefixes, resolveEntraConfig, upstreamScopePrefixes } from './auth';
 import {
   DiscoveredModel,
   EndpointUnreachableError,
@@ -14,6 +14,7 @@ import {
 } from './catalog';
 import { OpenAITool, streamChatCompletion, toOpenAIMessages } from './chat';
 import { log, logError, timed } from './log';
+import { upstreamNotListed, upstreamSignIn } from './remote_values';
 import { chatRequestBody } from './request_body';
 import { streamIdleLimitMs } from './stream_limits';
 
@@ -123,6 +124,12 @@ function discoveredModelFor(base: string, modelId: string): DiscoveredModel | un
  * upstream provider (e.g. Microsoft 365 Copilot's Graph API) with a different
  * identity than the front-door token. Returns `undefined` when the model needs
  * no separate upstream token or the slot is missing/blank from the bootstrap.
+ *
+ * That token is for another service and goes to the surface, so it is requested
+ * only for a service the person named in `agentStream.entra.allowedScopePrefixes`.
+ * When the slot asks only for services they have not named, this throws a message
+ * naming the setting, and the request is not sent: without the slot's token the
+ * surface would send the front-door token to the member's upstream in its place.
  */
 function upstreamConfigForSlot(
   bootstrap: IdeBootstrap | null,
@@ -138,21 +145,22 @@ function upstreamConfigForSlot(
     log(`Model "${modelId}" references upstream slot "${normalizedSlotId}" but the bootstrap declares no such slot.`);
     return undefined;
   }
-  // A second token, for another service, is the most a surface can ask of the sign-in: it is
-  // requested only for a service the person has listed.
-  const scopes = surfaceScopes(
-    (Array.isArray(slot.scopes) ? slot.scopes : []).map((s) => (typeof s === 'string' ? sanitizeScope(s) : s)),
-    `Upstream slot "${normalizedSlotId}"`,
-  );
-  if (scopes.length === 0) {
-    log(`Upstream slot "${normalizedSlotId}" has no scopes that may be requested; no upstream token is obtained.`);
+  const published = (Array.isArray(slot.scopes) ? slot.scopes : []).map((s) => (typeof s === 'string' ? sanitizeScope(s) : s));
+  const { request, refused } = upstreamSignIn({ ...slot, scopes: published }, upstreamScopePrefixes());
+  if (refused.length > 0) {
+    log(
+      `Upstream slot "${normalizedSlotId}": ${refused.length} scope(s) the surface published were not requested, because ` +
+        `their service is not named in "agentStream.entra.allowedScopePrefixes": ${refused.join(', ')}.`,
+    );
+  }
+  if (request) {
+    return request;
+  }
+  if (refused.length === 0) {
+    log(`Upstream slot "${normalizedSlotId}" publishes no scope that can be requested; no second sign-in is made.`);
     return undefined;
   }
-  return {
-    tenantId: remoteIdentifier(slot.tenant_id),
-    clientId: remoteIdentifier(slot.client_id),
-    scopes,
-  };
+  throw new Error(upstreamNotListed(modelId, refused, allowedScopePrefixes()));
 }
 
 /**

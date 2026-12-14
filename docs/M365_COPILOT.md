@@ -140,6 +140,19 @@ audiences, so the Copilot member carries an `upstream_oauth_identifier_id`:
   `X-Agent-Stream-Upstream-Authorization`;
 - the Copilot member forwards the Graph token, never the front-door token.
 
+The [VS Code extension](../clients/vscode-agent-stream/README.md) requests the
+Graph token only after each developer names Microsoft Graph in their own User
+settings, next to the default:
+
+```jsonc
+"agentStream.entra.allowedScopePrefixes": ["api://", "https://graph.microsoft.com/"]
+```
+
+Until then a Copilot request stops in the editor with a message that gives this
+value, and is not sent. Developers who used this route before the setting
+existed must add it once. See
+[IDE_SURFACES.md](IDE_SURFACES.md#upstreams-upstream-slots).
+
 A request an IDE Surface dispatched never offers either header to a member's
 provider as a caller provider key, so a client that sends the Graph token on
 every request does not leak it to another member. An `ide.policy` can require

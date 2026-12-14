@@ -880,6 +880,23 @@ per distinct member `upstream_oauth_identifier_id`, deduplicated when members
 share a profile, and `IdeModelEntry::from_member` stamps the same id on each
 referencing member's entry. Omitted when no member names an upstream profile.
 
+A slot asks the developer's sign-in for a token to another service, which the
+client then sends to the IDE Surface, so the [VS Code extension](#vs-code-extension)
+requests it only for a service the developer names in full in
+`agentStream.entra.allowedScopePrefixes`, in their own User settings. The
+default, `["api://"]`, covers the front-door sign-in only. For the example
+slot above each developer sets:
+
+```jsonc
+"agentStream.entra.allowedScopePrefixes": ["api://", "https://graph.microsoft.com/"]
+```
+
+A slot for an application in another tenant needs `"api://<application id>/"`
+in the same list. Until the service is named, a request to that model stops in
+the editor with a message that gives the value to set, and is not sent; without
+the slot's token the member would be sent the front-door token. Tell developers
+before you add a slot, and when a slot's service changes.
+
 ### `models_path`, `chat_path`
 
 Paths relative to the Access Point for discovery (`GET`) and dispatch
@@ -977,8 +994,13 @@ refreshed by VS Code's Microsoft account provider.
   extension reads the bootstrap, signs in, lists `/v1/models` in the picker and
   dispatches to the same Access Point. `agentStream.entra.*`,
   `agentStream.modelsPath` and `agentStream.chatPath` override the bootstrap.
+- It requests a sign-in scope the bootstrap publishes only if the scope's
+  service is in the developer's `agentStream.entra.allowedScopePrefixes`
+  (default `["api://"]`).
 - For a model with an `upstream_auth_id` it acquires that slot's token and
-  sends it in `X-Agent-Stream-Upstream-Authorization`.
+  sends it in `X-Agent-Stream-Upstream-Authorization`, once the developer has
+  named the slot's service in that setting; see
+  [Upstream slots](#upstreams-upstream-slots).
 - A streamed answer that goes silent for longer than
   `agentStream.streamIdleTimeoutSeconds` (default 300) is abandoned.
 - **Agent Stream: Refresh Models** re-fetches the menu; **Agent Stream: Show
