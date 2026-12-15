@@ -4,12 +4,15 @@ import assert from 'node:assert/strict';
 import {
   byAllowedService,
   dispatchEntry,
+  entryFromSignedInList,
+  listBeforeDispatch,
   namedScopePrefixes,
   normaliseBootstrap,
   referencedSlot,
   requiredUpstreamSignIn,
   scopePrefixes,
   serviceOf,
+  slotReference,
   upstreamNotListed,
   upstreamSignIn,
 } from './remote_values';
@@ -137,4 +140,35 @@ test('a published model is sent as published even when a fallback entry shares i
   // A model the surface did not publish uses the person's entry of that id, if there is one.
   assert.deepEqual(dispatchEntry('gpt-4o', undefined, fallbacks), { fallback: { id: 'gpt-4o' } });
   assert.deepEqual(dispatchEntry('other', undefined, fallbacks), { fallback: undefined });
+});
+
+test('a model whose upstream slot reference cannot be read is not sent', () => {
+  const upstreams = [{ id: 'oauth:graph' }];
+  // Present but not usable text: reading it as "no slot" would send the model without the second sign-in it asks for.
+  for (const value of [7, 0, false, {}, { id: 'oauth:graph' }, ['oauth:graph'], '', '   ', `oauth:${'x'.repeat(100)}`]) {
+    assert.throws(() => referencedSlot(upstreams, slotReference(value), 'm365'), /Model "m365".*not sent/, JSON.stringify(value));
+  }
+  // Absent, or null as a serializer writes "none": the model names no slot.
+  assert.equal(referencedSlot(upstreams, slotReference(undefined), 'm365'), undefined);
+  assert.equal(referencedSlot(upstreams, slotReference(null), 'm365'), undefined);
+  assert.deepEqual(referencedSlot(upstreams, slotReference(' oauth:graph '), 'm365'), { id: 'oauth:graph' });
+});
+
+test('a fallback entry is used only once a signed-in model list leaves its id out', () => {
+  const published = { id: 'm365', upstreamAuthId: 'oauth:graph' };
+  const fallbacks = [{ id: 'm365', endpoint: 'https://surface.example/' }, { id: 'gpt-4o' }];
+  // A list taken before sign-in fails and the editor offers the fallback list: list again with the sign-in first.
+  assert.equal(listBeforeDispatch(dispatchEntry('m365', undefined, fallbacks), false), true);
+  // After a signed-in list that leaves the id out, the fallback entry is the person's own route.
+  assert.equal(listBeforeDispatch(dispatchEntry('m365', undefined, fallbacks), true), false);
+  // A published model needs no second list; an unknown id without a fallback recovers through the list, as before.
+  assert.equal(listBeforeDispatch(dispatchEntry('m365', published, fallbacks), false), false);
+  assert.equal(listBeforeDispatch(dispatchEntry('other', undefined, fallbacks), true), true);
+
+  // The signed-in list decides: a published model keeps its slot even with a fallback entry of the same id.
+  assert.deepEqual(entryFromSignedInList('m365', [published], fallbacks), { published });
+  // A model it does not publish uses the person's entry, and an unknown id without one goes to the surface's first model.
+  assert.deepEqual(entryFromSignedInList('gpt-4o', [published], fallbacks), { fallback: { id: 'gpt-4o' } });
+  assert.deepEqual(entryFromSignedInList('other', [published], fallbacks), { published });
+  assert.deepEqual(entryFromSignedInList('other', [], fallbacks), { fallback: undefined });
 });

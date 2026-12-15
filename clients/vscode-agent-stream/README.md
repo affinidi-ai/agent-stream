@@ -334,7 +334,8 @@ Add to your User/Machine `settings.json` (workspace settings are ignored for the
   `agentStream.entra.scopes` are not limited by it.
 - `agentStream.diagnostics.detailedLog` (default `false`) adds to the log the
   account label, the issuer, audience, tenant and application of each token, and
-  the text of an error response from the surface. A token is never logged. Leave
+  the text of an error response from the surface, or of a bootstrap or model list
+  that is not JSON. A token is never logged. Leave
   it off unless you are diagnosing a problem: the log is a file that gets shared.
 - `agentStream.streamIdleTimeoutSeconds` (default `300`, from `30` to `3600`) is
   the longest silence an answer, streamed or not, may have once it has started;

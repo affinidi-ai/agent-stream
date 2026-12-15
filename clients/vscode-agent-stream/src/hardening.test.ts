@@ -8,10 +8,12 @@ import {
   byAllowedService,
   checkedToolCalls,
   errorForLog,
+  messageForLog,
   normaliseBootstrap,
   remoteIdentifier,
   remoteScopes,
   scopePrefixes,
+  surfaceJson,
   toolArguments,
   withheld,
 } from './remote_values';
@@ -184,6 +186,32 @@ test('text from the surface reaches the log only when the detailed log is on', (
   assert.ok(errorForLog(new Error('connect ECONNREFUSED'), false).includes('connect ECONNREFUSED'));
   assert.equal(errorForLog('plain', false), 'plain');
   assert.equal(errorForLog(undefined, false), '');
+});
+
+test('a discovery document that is not JSON reaches the log only when the detailed log is on', () => {
+  // The parser's message quotes the start of the text, and a proxy's answer can start with a credential.
+  for (const text of ['opaqueCredential0123456789 and more', '{"note": opaqueCredential0123456789}', 'x'.repeat(5000)]) {
+    let caught: unknown;
+    assert.throws(() => {
+      try {
+        surfaceJson(text, 'The IDE Surface sent a document that is not JSON');
+      } catch (error) {
+        caught = error;
+        throw error;
+      }
+    });
+    for (const quiet of [errorForLog(caught, false), messageForLog(caught, false)]) {
+      assert.ok(quiet.startsWith('The IDE Surface sent a document that is not JSON ('), quiet);
+      assert.ok(!quiet.includes('opaqueCre') && !quiet.includes('xxxxxx'), quiet);
+    }
+    // The person sees the parser's message, and so does the detailed log.
+    assert.match((caught as Error).message, /^The IDE Surface sent a document that is not JSON: /);
+    assert.equal(messageForLog(caught, true), (caught as Error).message);
+  }
+  assert.deepEqual(surfaceJson('{"data":[]}', 'unused'), { data: [] });
+  // Other errors are logged by their message.
+  assert.equal(messageForLog(new Error('the document is larger than the connector accepts'), false), 'the document is larger than the connector accepts');
+  assert.equal(messageForLog('plain', false), 'plain');
 });
 
 test('a response body is counted as it arrives; reading stops at the limit', async () => {

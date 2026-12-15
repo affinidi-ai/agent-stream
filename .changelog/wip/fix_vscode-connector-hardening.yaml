@@ -8,7 +8,7 @@ changes:
     - timestamp: '2026-12-13T23:00:00.000Z'
       title: Ask Microsoft sign-in only for services on an allowed list in VS Code
       description: >-
-        Affects the VS Code extension in 1.0.3 and earlier, fixed in the next release. The VS Code
+        Affects the VS Code extension 0.5.0 and earlier, shipped with Agent Stream 1.0.3 and earlier; fixed in extension 0.6.0, shipped with the next Agent Stream release. The VS Code
         extension requests a token for a scope that a surface publishes only when the
         scope starts with a prefix in the new `agentStream.entra.allowedScopePrefixes` setting
         (default `api://`). Any other scope is left out and named in the log. Scopes set in
@@ -17,24 +17,27 @@ changes:
     - timestamp: '2026-12-14T12:00:00.000Z'
       title: Request an upstream slot token in VS Code only for a service the developer names
       description: >-
-        Affects the VS Code extension in 1.0.3 and earlier, fixed in the next release. A model's
+        Affects the VS Code extension 0.5.0 and earlier, shipped with Agent Stream 1.0.3 and earlier; fixed in extension 0.6.0, shipped with the next Agent Stream release. A model's
         upstream sign-in slot gets its token only for a service named in full in
         `agentStream.entra.allowedScopePrefixes`; the default `api://` covers the front-door
         sign-in only. Until the service is named, a request to such a model stops with a message
         that gives the value to set, and is not sent. A model that names a slot the bootstrap does
-        not describe, or a slot published with no scope, is not sent either; before, it went
-        without the slot's token. A model the surface published is sent as published, with its
-        upstream sign-in, even when an `agentStream.models` fallback entry has the same id.
+        not describe, names its slot in a form that cannot be read (not text), or names a slot
+        published with no scope, is not sent either; before, it went without the slot's token. A
+        model the surface published is sent as published, with its upstream sign-in, even when an
+        `agentStream.models` fallback entry has the same id. When the model list was taken before
+        sign-in, a fallback entry is used only after the signed-in list leaves its id out, or when
+        discovery is still unavailable.
     - timestamp: '2026-12-13T23:00:00.000Z'
       title: Check every VS Code endpoint address as the address it stands for
       description: >-
-        Affects the VS Code extension in 1.0.3 and earlier, fixed in the next release. The endpoint
+        Affects the VS Code extension 0.5.0 and earlier, shipped with Agent Stream 1.0.3 and earlier; fixed in extension 0.6.0, shipped with the next Agent Stream release. The endpoint
         check treats an IPv6 form of an IPv4 address as that IPv4 address, refuses
         more reserved ranges, and runs on every request even when a caller passes no options.
     - timestamp: '2026-12-13T23:00:00.000Z'
       title: Bound and type-check what the VS Code extension reads from a surface
       description: >-
-        Affects the VS Code extension in 1.0.3 and earlier, fixed in the next release. Stop and the
+        Affects the VS Code extension 0.5.0 and earlier, shipped with Agent Stream 1.0.3 and earlier; fixed in extension 0.6.0, shipped with the next Agent Stream release. Stop and the
         time limit end a response that has started: an answer, streamed or not, silent for longer
         than the new `agentStream.streamIdleTimeoutSeconds` setting (default 300, from 30
         to 3600) is abandoned. Response bodies, lines and documents beyond a size limit are
@@ -45,13 +48,13 @@ changes:
     - timestamp: '2026-12-13T23:00:00.000Z'
       title: Keep the model, messages and stream fixed in VS Code model requests
       description: >-
-        Affects the VS Code extension in 1.0.3 and earlier, fixed in the next release. Options
+        Affects the VS Code extension 0.5.0 and earlier, shipped with Agent Stream 1.0.3 and earlier; fixed in extension 0.6.0, shipped with the next Agent Stream release. Options
         supplied by the caller of the language model can no longer replace the model,
         the messages or the stream.
     - timestamp: '2026-12-13T23:00:00.000Z'
       title: Bound the VS Code extension log redaction and cover more credential forms
       description: >-
-        Affects the VS Code extension in 1.0.3 and earlier, fixed in the next release. Log messages
+        Affects the VS Code extension 0.5.0 and earlier, shipped with Agent Stream 1.0.3 and earlier; fixed in extension 0.6.0, shipped with the next Agent Stream release. Log messages
         are cut before redaction and every pattern is bounded, so a long or
         unusual message cannot slow the extension. Redaction now also covers tokens after
         `%20` or `+`, quoted JSON inside JSON, and more credential names. After `Bearer` or
@@ -60,14 +63,15 @@ changes:
     - timestamp: '2026-12-13T23:00:00.000Z'
       title: Log token details and the account label only with the detailed log on
       description: >-
-        Affects the VS Code extension in 1.0.3 and earlier, fixed in the next release. The new
+        Affects the VS Code extension 0.5.0 and earlier, shipped with Agent Stream 1.0.3 and earlier; fixed in extension 0.6.0, shipped with the next Agent Stream release. The new
         `agentStream.diagnostics.detailedLog` setting (default off) controls whether the
         account label, token metadata and error text from a surface, including a personal-key
-        refusal, are written to the log.
+        refusal and the parser's message for a bootstrap or model list that is not JSON, are
+        written to the log.
     - timestamp: '2026-12-13T23:00:00.000Z'
       title: Pin the VS Code packaging tool and build the package in CI
       description: >-
-        Affects the VS Code extension in 1.0.3 and earlier, fixed in the next release.
+        Affects the VS Code extension 0.5.0 and earlier, shipped with Agent Stream 1.0.3 and earlier; fixed in extension 0.6.0, shipped with the next Agent Stream release.
         `@vscode/vsce` is a locked development dependency, and the CI `Clients` job packages the
         extension and keeps the file as the `agent-stream-vscode` artifact.
   breaking:

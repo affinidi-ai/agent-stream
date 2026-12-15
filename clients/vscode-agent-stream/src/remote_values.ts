@@ -186,6 +186,31 @@ export function dispatchEntry<P, F extends { id: string }>(
 }
 
 /**
+ * Whether a request must list the surface's models with the person's sign-in before it is sent.
+ * A model the surface published is known. Otherwise the list may come from before sign-in: that
+ * list fails, the editor then offers the fallback list, and a fallback entry can share the id of
+ * a model the surface publishes with a second sign-in. So a fallback entry is used only after a
+ * signed-in list leaves its id out. An id with no fallback entry is listed again, as before.
+ */
+export function listBeforeDispatch(entry: { published?: unknown; fallback?: unknown }, listedSignedIn: boolean): boolean {
+  return entry.published === undefined && (entry.fallback === undefined || !listedSignedIn);
+}
+
+/**
+ * The entry a request goes out with, from the list the surface gave with the person's sign-in:
+ * the published model of that id, else the person's fallback entry of that id, else the surface's
+ * first model, for a fallback id the editor offered before sign-in.
+ */
+export function entryFromSignedInList<P extends { id: string }, F extends { id: string }>(
+  model: string,
+  listed: readonly P[],
+  fallbacks: readonly F[],
+): { published?: P; fallback?: F } {
+  const entry = dispatchEntry(model, listed.find((candidate) => candidate.id === model), fallbacks);
+  return entry.published !== undefined || entry.fallback !== undefined || listed.length === 0 ? entry : { published: listed[0] };
+}
+
+/**
  * The input of a tool call, from the arguments text a model returned: a JSON object, or no
  * arguments at all, which is an empty input. Anything else (text that is not JSON, a list, a bare
  * value, or arguments that are not text, null included) gives no input, and the call must not
@@ -230,13 +255,43 @@ export function checkedToolCalls(
   return checked;
 }
 
+/** Longest upstream slot reference read. A longer one is not cut short, which could make it name another slot. */
+const MAX_SLOT_REFERENCE_LENGTH = 100;
+
+/** A model's upstream slot reference that is present but cannot be read. It never matches a slot. */
+export const UNREADABLE_SLOT: unique symbol = Symbol('unreadable upstream slot reference');
+
+/**
+ * The upstream slot a published model names, from its `upstream_auth_id`. Absent, or null as a
+ * serializer may write "none", names no slot. Text names the slot. Anything else (a number, an
+ * object, empty text, text too long to be a slot id) cannot be read, and the model is not sent:
+ * reading it as "no slot" would send the model without the second sign-in it asks for.
+ */
+export function slotReference(value: unknown): string | typeof UNREADABLE_SLOT | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  const id = typeof value === 'string' ? value.trim() : '';
+  return id.length > 0 && id.length <= MAX_SLOT_REFERENCE_LENGTH ? id : UNREADABLE_SLOT;
+}
+
 /**
  * The upstream slot a model names, from the slots the surface's bootstrap carries. Undefined
- * when the model names none. A model that names a slot the bootstrap does not carry is not
- * sent: without that slot's token the surface would forward the sign-in token itself in its
- * place, which is what naming a slot is meant to prevent.
+ * when the model names none. A model that names a slot the bootstrap does not carry, or whose
+ * reference cannot be read, is not sent: without that slot's token the surface would forward
+ * the sign-in token itself in its place, which is what naming a slot is meant to prevent.
  */
-export function referencedSlot<T extends { id: string }>(slots: readonly T[] | undefined, slotId: string | undefined, model: string): T | undefined {
+export function referencedSlot<T extends { id: string }>(
+  slots: readonly T[] | undefined,
+  slotId: string | typeof UNREADABLE_SLOT | undefined,
+  model: string,
+): T | undefined {
+  if (slotId === UNREADABLE_SLOT) {
+    throw new Error(
+      `Model "${model}" names its second sign-in in a form the connector cannot read, so the request was not sent. ` +
+        "Refresh the model list. If it happens again, ask the surface's administrator to check the model's upstream sign-in.",
+    );
+  }
   const id = slotId?.trim();
   if (!id) {
     return undefined;
@@ -301,4 +356,25 @@ export function errorForLog(error: unknown, detailed: boolean): string {
     return error.stack ?? error.message;
   }
   return error !== undefined ? String(error) : '';
+}
+
+/** The message of an error, without its stack, as the log may hold it. */
+export function messageForLog(error: unknown, detailed: boolean): string {
+  if (error instanceof SurfaceTextError && !detailed) {
+    return errorForLog(error, false);
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * A document from the surface, read as JSON. When the text is not JSON, the parser's message
+ * quotes part of it, and the text can hold a credential (a proxy's answer, say), so that message
+ * is carried as text from the surface: the person sees it, the log only with the detailed log on.
+ */
+export function surfaceJson(text: string, summary: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    throw new SurfaceTextError(summary, error instanceof Error ? error.message : '');
+  }
 }

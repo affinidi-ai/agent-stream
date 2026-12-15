@@ -2,7 +2,7 @@
   "name": "agent-stream-vscode",
   "displayName": "Agent Stream Connector",
   "description": "Use an Affinidi Agent Stream IDE Surface as a Copilot Chat model provider (Ask, Edit, Agent, and Plan modes), authenticated per-user with your corporate Microsoft Entra ID (Azure AD) sign-in. Usage, budgets, quotas, and OPA group policies are enforced centrally by Agent Stream.",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "publisher": "affinidi",
   "private": true,
   "license": "Apache-2.0",

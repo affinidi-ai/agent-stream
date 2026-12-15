@@ -14,7 +14,15 @@ import {
 } from './catalog';
 import { OpenAITool, streamChatCompletion, toOpenAIMessages } from './chat';
 import { log, logError, timed } from './log';
-import { dispatchEntry, referencedSlot, requiredUpstreamSignIn, upstreamSignIn } from './remote_values';
+import {
+  UNREADABLE_SLOT,
+  dispatchEntry,
+  entryFromSignedInList,
+  listBeforeDispatch,
+  referencedSlot,
+  requiredUpstreamSignIn,
+  upstreamSignIn,
+} from './remote_values';
 import { chatRequestBody } from './request_body';
 import { streamIdleLimitMs } from './stream_limits';
 
@@ -39,8 +47,10 @@ const DEFAULT_MAX_OUTPUT_TOKENS = 8192;
  * `provideLanguageModelChatInformation`, keyed by client-facing model id. Used
  * by `provideLanguageModelChatResponse` to dispatch a dynamically-discovered
  * model (one with no matching static `agentStream.models` entry).
+ * `signedIn` is true only for a list the surface gave with the person's sign-in:
+ * only such a list can say that the surface does not publish a model.
  */
-let discoveredSnapshot: { base: string; modelsById: ReadonlyMap<string, DiscoveredModel> } | null = null;
+let discoveredSnapshot: { base: string; signedIn: boolean; modelsById: ReadonlyMap<string, DiscoveredModel> } | null = null;
 
 /**
  * The IDE Surface bootstrap document from the last discovery, cached so a chat
@@ -104,11 +114,16 @@ function sanitizeScope(raw: string): string {
 }
 
 /** Replace the discovery cache atomically and scope it to the Access Point that produced it. */
-function updateDiscoveredSnapshot(base: string, discovered: DiscoveredModel[]): void {
+function updateDiscoveredSnapshot(base: string, discovered: DiscoveredModel[], signedIn: boolean): void {
   discoveredSnapshot = {
     base,
+    signedIn,
     modelsById: new Map(discovered.map((model) => [model.id, model])),
   };
+}
+
+function listedSignedIn(base: string): boolean {
+  return discoveredSnapshot?.base === base && discoveredSnapshot.signedIn;
 }
 
 function discoveredModelFor(base: string, modelId: string): DiscoveredModel | undefined {
@@ -136,7 +151,7 @@ function discoveredModelFor(base: string, modelId: string): DiscoveredModel | un
 function upstreamConfigForSlot(
   bootstrap: IdeBootstrap | null,
   modelId: string,
-  slotId: string | undefined,
+  slotId: string | typeof UNREADABLE_SLOT | undefined,
 ): EntraConfig | undefined {
   const slot = referencedSlot(bootstrap?.upstreams, slotId, modelId);
   if (!slot) {
@@ -327,7 +342,7 @@ export function createProvider(
           fetchCatalog(base, session?.accessToken, bootstrap?.models_path),
         );
         if (discovered.length > 0) {
-          updateDiscoveredSnapshot(base, discovered);
+          updateDiscoveredSnapshot(base, discovered, Boolean(session?.accessToken));
           return discovered.map((model) => ({
             id: model.id,
             name: model.name,
@@ -339,10 +354,10 @@ export function createProvider(
             detail: model.detail ? `${detail ?? ''}${detail ? ' · ' : ''}${model.detail}` : detail,
           }));
         }
-        updateDiscoveredSnapshot(base, []);
+        updateDiscoveredSnapshot(base, [], Boolean(session?.accessToken));
         log('Discovery returned an empty catalogue; falling back to static models.');
       } catch (error) {
-        updateDiscoveredSnapshot(base, []);
+        updateDiscoveredSnapshot(base, [], false);
         logError('Discovery failed; falling back to static models', error);
         if (error instanceof EndpointUnreachableError) {
           detail = `⚠ Could not connect to Agent Stream instance at ${error.url}`;
@@ -362,13 +377,10 @@ export function createProvider(
       // universal, per-model-string routing path), with its upstream sign-in.
       // A static entry is used only for a model the surface did not publish.
       const requestAccessPoint = accessPoint();
-      const entry = dispatchEntry(model.id, discoveredModelFor(requestAccessPoint, model.id), configuredModels());
-      const staticConfig = entry.fallback;
-      let dynamicModel = entry.published;
-      let resolvedModelId = model.id;
-      const config: ModelConfig = staticConfig ?? { id: model.id };
+      const fallbacks = configuredModels();
+      let entry = dispatchEntry(model.id, discoveredModelFor(requestAccessPoint, model.id), fallbacks);
 
-      const missing = missingConfig(config);
+      const missing = missingConfig(entry.fallback ?? { id: model.id });
       if (missing.length > 0) {
         const message =
           `Agent Stream is not configured: set ${missing.join(' and ')}. ` +
@@ -388,34 +400,41 @@ export function createProvider(
       }
 
       // If the first model-list pass ran before sign-in, discovery fails with
-      // 403 and VS Code may invoke the fallback static model (`gpt-4o`). Once
-      // the interactive request has a token, recover by re-running catalogue
-      // discovery and dispatching to the catalogue default instead of sending
-      // the stale fallback id to the IDE Surface.
-      if (!staticConfig && !dynamicModel && bootstrap) {
+      // 403 and VS Code offers the static models instead (`agentStream.models`,
+      // or `gpt-4o`). Once the interactive request has a token, list the models
+      // again before using one: a published model is then sent as published,
+      // with its upstream sign-in, even when a static entry has its id; a static
+      // id the surface does not publish uses its own entry or, without one, the
+      // catalogue default instead of sending the stale fallback id.
+      if (bootstrap && listBeforeDispatch(entry, listedSignedIn(requestAccessPoint))) {
         try {
           const discovered = await timed('Authenticated model discovery', () =>
             fetchCatalog(requestAccessPoint, session.accessToken, bootstrap.models_path),
           );
-          updateDiscoveredSnapshot(requestAccessPoint, discovered);
-          dynamicModel = discoveredModelFor(requestAccessPoint, model.id) ?? discovered[0];
-          if (dynamicModel) {
-            resolvedModelId = dynamicModel.id;
-            if (resolvedModelId !== model.id) {
-              log(
-                `Selected fallback model '${model.id}' is not in the IDE catalogue; ` +
-                  `dispatching to '${resolvedModelId}' from authenticated discovery.`,
-              );
-            }
+          updateDiscoveredSnapshot(requestAccessPoint, discovered, true);
+          entry = entryFromSignedInList(model.id, discovered, fallbacks);
+          if (entry.published && entry.published.id !== model.id) {
+            log(
+              `Selected fallback model '${model.id}' is not in the IDE catalogue; ` +
+                `dispatching to '${entry.published.id}' from authenticated discovery.`,
+            );
           }
         } catch (error) {
           logError('Authenticated discovery failed', error);
-          throw new Error(
-            'Agent Stream model discovery failed after sign-in; refresh models and try again. ' +
-              (error instanceof Error ? error.message : String(error)),
-          );
+          if (!entry.fallback) {
+            throw new Error(
+              'Agent Stream model discovery failed after sign-in; refresh models and try again. ' +
+                (error instanceof Error ? error.message : String(error)),
+            );
+          }
+          // The static list is for when discovery is unavailable, which it is now.
+          log(`Discovery is unavailable; sending '${model.id}' with its "agentStream.models" entry.`);
         }
       }
+      const staticConfig = entry.fallback;
+      const dynamicModel = entry.published;
+      const resolvedModelId = dynamicModel?.id ?? model.id;
+      const config: ModelConfig = staticConfig ?? { id: model.id };
       if (!staticConfig && !dynamicModel && bootstrap) {
         throw new Error('The IDE Surface did not publish any models for this signed-in caller.');
       }

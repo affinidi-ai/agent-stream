@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 
 import { readBodyStart, readBodyText } from './bounded_body';
-import { SurfaceTextError, normaliseBootstrap } from './remote_values';
+import { SurfaceTextError, UNREADABLE_SLOT, messageForLog, normaliseBootstrap, slotReference, surfaceJson } from './remote_values';
 import { log, detailedLog } from './log';
 import { resolveEndpointUrl, secureFetch, validateEndpointBase } from './security';
 
@@ -106,9 +106,10 @@ export interface DiscoveredModel {
   /**
    * Upstream sign-in slot id whose token must be forwarded for this model, from
    * the catalogue entry's `agent_stream.upstream_auth_id`. Undefined ⇒ forward
-   * only the front-door token.
+   * only the front-door token. `UNREADABLE_SLOT` ⇒ the entry names a slot in a
+   * form that cannot be read, and the model is not sent (see `slotReference`).
    */
-  upstreamAuthId?: string;
+  upstreamAuthId?: string | typeof UNREADABLE_SLOT;
 }
 
 const DEFAULT_MAX_INPUT_TOKENS = 128000;
@@ -130,7 +131,10 @@ const DOCUMENT_READ_LIMITS = {
 
 /** A response body as JSON. Reading stops, and the document is refused, once it is larger than a real one can be. */
 async function readJsonDocument(response: Response): Promise<unknown> {
-  return JSON.parse(await readBodyText(response, MAX_DOCUMENT_BYTES, 'the document is larger than the connector accepts', DOCUMENT_READ_LIMITS));
+  return surfaceJson(
+    await readBodyText(response, MAX_DOCUMENT_BYTES, 'the document is larger than the connector accepts', DOCUMENT_READ_LIMITS),
+    'the IDE Surface sent a document that is not JSON',
+  );
 }
 
 /** Read the IDE Surface Access Point base URL from user/machine settings only. */
@@ -261,10 +265,7 @@ export async function fetchBootstrap(base: string): Promise<IdeBootstrap | null>
     );
     return payload;
   } catch (error) {
-    log(
-      `Bootstrap parse failed (${error instanceof Error ? error.message : String(error)}); ` +
-        'using manual settings.',
-    );
+    log(`Bootstrap parse failed (${messageForLog(error, detailedLog())}); using manual settings.`);
     return null;
   }
 }
@@ -292,7 +293,7 @@ export function mapEntry(entry: IdeModelEntry): DiscoveredModel {
     // agentic Copilot modes keep working; narrow only when hints are present.
     toolCalling: caps.length === 0 ? true : hasCapability(caps, /tool|function/i),
     imageInput: hasCapability(caps, /vision|image/i),
-    upstreamAuthId: textOf(ext.upstream_auth_id, 100).trim() || undefined,
+    upstreamAuthId: slotReference(ext.upstream_auth_id),
   };
 }
 

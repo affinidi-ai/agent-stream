@@ -1002,7 +1002,9 @@ refreshed by VS Code's Microsoft account provider.
   sends it in `X-Agent-Stream-Upstream-Authorization`, once the developer has
   named the slot's service in that setting; see
   [Upstream slots](#upstreams-upstream-slots). A model whose `upstream_auth_id`
-  names no slot in the bootstrap is not sent.
+  names no slot in the bootstrap, or is not text, is not sent. Before sign-in the
+  picker may show the `agentStream.models` fallback list; a request then lists the
+  models with the sign-in first, so a published model keeps its slot.
 - An answer, streamed or not, that goes silent for longer than
   `agentStream.streamIdleTimeoutSeconds` (default 300) is abandoned, and Stop
   ends it at any time.
