@@ -1,12 +1,15 @@
-// Values a surface publishes about itself (in its bootstrap document), checked before use.
+// Values a surface publishes about itself (in its bootstrap document and model list) and the
+// tool calls in its answers, checked before use.
 //
 // The surface is the party being configured against, not a trusted author. Nothing it publishes
 // is taken to have the right type, and nothing it publishes may steer the sign-in beyond naming
 // its own scopes. This module has no dependency on the editor, so its tests run anywhere.
 
 import type { IdeBootstrap, IdeUpstreamAuth } from './catalog';
+import { resolveToolCallId } from './tool_call_id';
 
-const MAX_REMOTE_SCOPES = 20;
+/** Most scopes a published list may hold. A longer list is refused whole, never cut short. */
+const MAX_REMOTE_SCOPES = 100;
 const MAX_SCOPE_LENGTH = 300;
 /** Most upstream slots read: one per model at most, and a catalogue is read for 500 models. */
 const MAX_UPSTREAM_SLOTS = 500;
@@ -19,17 +22,19 @@ const textOf = (value: unknown, max = 500): string => (typeof value === 'string'
  * Scopes a surface published, made safe to pass to the sign-in: text only, trimmed, bounded,
  * and never one of the sign-in's own modifiers. `VSCODE_TENANT:` and `VSCODE_CLIENT_ID:` choose
  * the tenant and the application; a surface must not be able to add them through its scope list,
- * least of all beside values the person pinned in their own settings.
+ * least of all beside values the person pinned in their own settings. A list with more than
+ * `MAX_REMOTE_SCOPES` usable scopes gives none: a sign-in with part of the list would leave out
+ * scopes the surface needs, with nothing to say which.
  */
 export function remoteScopes(value: unknown): string[] {
   if (!Array.isArray(value)) {
     return [];
   }
-  return value
+  const scopes = value
     .filter((s): s is string => typeof s === 'string')
     .map((s) => s.trim())
-    .filter((s) => s.length > 0 && s.length <= MAX_SCOPE_LENGTH && !/^VSCODE_[A-Z_]+:/i.test(s) && !/\s/.test(s))
-    .slice(0, MAX_REMOTE_SCOPES);
+    .filter((s) => s.length > 0 && s.length <= MAX_SCOPE_LENGTH && !/^VSCODE_[A-Z_]+:/i.test(s) && !/\s/.test(s));
+  return scopes.length <= MAX_REMOTE_SCOPES ? scopes : [];
 }
 
 /** An identifier a surface published (tenant or client id): text without spaces or a colon, or nothing. */
@@ -145,6 +150,84 @@ export function upstreamSignIn(
   const request =
     allowed.length > 0 ? { tenantId: remoteIdentifier(slot.tenant_id), clientId: remoteIdentifier(slot.client_id), scopes: allowed } : undefined;
   return { request, refused };
+}
+
+/**
+ * The second sign-in a model that names an upstream slot cannot go without. A slot with no scope
+ * for a service the person named, including a slot the surface publishes with no scope at all, is
+ * not signed in to, and the model's request is not sent: without the slot's token the surface
+ * would forward the sign-in token itself in its place. The message says what to set, or that no
+ * setting can help.
+ */
+export function requiredUpstreamSignIn(
+  request: SignInRequest | undefined,
+  refused: readonly string[],
+  model: string,
+  current: readonly string[],
+): SignInRequest {
+  if (!request) {
+    throw new Error(upstreamNotListed(model, refused, current));
+  }
+  return request;
+}
+
+/**
+ * The entry a request for a model goes out with. A model in the list the surface published is
+ * sent as published, with its second sign-in. The person's fallback list (`agentStream.models`)
+ * is for a model the surface did not publish: the editor shows that list only when discovery
+ * gives no models, so a fallback entry that shares a published model's id never takes its place.
+ */
+export function dispatchEntry<P, F extends { id: string }>(
+  model: string,
+  published: P | undefined,
+  fallbacks: readonly F[],
+): { published?: P; fallback?: F } {
+  return published !== undefined ? { published } : { fallback: fallbacks.find((entry) => entry.id === model) };
+}
+
+/**
+ * The input of a tool call, from the arguments text a model returned: a JSON object, or no
+ * arguments at all, which is an empty input. Anything else (text that is not JSON, a list, a bare
+ * value, or arguments that are not text, null included) gives no input, and the call must not
+ * reach the editor: an empty input in its place would run the tool on its defaults instead of
+ * what was asked.
+ */
+export function toolArguments(raw: unknown): Record<string, unknown> | undefined {
+  if (raw === undefined || (typeof raw === 'string' && raw.trim() === '')) {
+    return {};
+  }
+  if (typeof raw !== 'string') {
+    return undefined;
+  }
+  try {
+    const value: unknown = JSON.parse(raw);
+    return isRecord(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * An answer's tool calls, ready for the editor. A call without a name is skipped. A call whose
+ * arguments are not a JSON object refuses them all, before any is handed over: the editor would
+ * otherwise run that tool with an empty input, and the other calls without it. The tool's name is
+ * text from the surface, so it is carried apart from the message, for the log to hold back.
+ */
+export function checkedToolCalls(
+  calls: readonly { id: unknown; name: string; args: unknown }[],
+): { callId: string; name: string; input: Record<string, unknown> }[] {
+  const checked: { callId: string; name: string; input: Record<string, unknown> }[] = [];
+  for (const call of calls) {
+    if (!call.name) {
+      continue;
+    }
+    const input = toolArguments(call.args);
+    if (!input) {
+      throw new SurfaceTextError('The model asked for a tool with arguments that are not a JSON object, so no tool was called', call.name.slice(0, 100));
+    }
+    checked.push({ callId: resolveToolCallId(call.id), name: call.name, input });
+  }
+  return checked;
 }
 
 /**

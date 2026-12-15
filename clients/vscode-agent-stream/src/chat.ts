@@ -2,10 +2,9 @@ import * as vscode from 'vscode';
 
 import { detailedLog, log } from './log';
 import { BodyReadLimits, readBodyStart, readBodyText } from './bounded_body';
-import { SurfaceTextError, withheld } from './remote_values';
+import { SurfaceTextError, checkedToolCalls, withheld } from './remote_values';
 import { assertSameEndpointTarget, secureFetch, validateEndpointBase } from './security';
 import { MAX_STREAM_LINE_CHARS, readWithIdleLimit, splitStreamLines, streamIdleLimitMs } from './stream_limits';
-import { resolveToolCallId } from './tool_call_id';
 import { serializeToolResult } from './tool_result_security';
 
 /** An OpenAI tool/function call on an assistant message. */
@@ -291,18 +290,14 @@ async function handleBufferedResponse(
     callbacks.onText(message.content);
   }
 
+  const calls: { id: unknown; name: string; args: unknown }[] = [];
   for (const call of Array.isArray(message.tool_calls) ? message.tool_calls : []) {
     const fn = isRecord(call) && isRecord(call.function) ? call.function : undefined;
-    const name = textOf(fn?.name);
-    if (!isRecord(call) || !name) {
-      continue;
+    if (isRecord(call)) {
+      calls.push({ id: call.id, name: textOf(fn?.name), args: fn?.arguments });
     }
-    callbacks.onToolCall({
-      callId: resolveToolCallId(call.id),
-      name,
-      input: parseArguments(textOf(fn?.arguments)),
-    });
   }
+  emitToolCalls(calls, callbacks);
 }
 
 function consumeChunk(
@@ -358,28 +353,15 @@ function flushToolCalls(
   toolAcc: Map<number, ToolCallAccumulator>,
   callbacks: StreamCallbacks,
 ): void {
-  for (const acc of toolAcc.values()) {
-    if (!acc.name) {
-      continue;
-    }
-    callbacks.onToolCall({
-      callId: resolveToolCallId(acc.id),
-      name: acc.name,
-      input: parseArguments(acc.args),
-    });
-  }
+  const calls = Array.from(toolAcc.values());
   toolAcc.clear();
+  emitToolCalls(calls, callbacks);
 }
 
-function parseArguments(raw: string): object {
-  if (!raw.trim()) {
-    return {};
-  }
-  try {
-    const value: unknown = JSON.parse(raw);
-    return isRecord(value) ? value : {}; // named arguments only: a list or a bare value is not an input
-  } catch {
-    return {};
+/** Hand an answer's tool calls to the editor, all or none (see `checkedToolCalls`). */
+function emitToolCalls(calls: readonly { id: unknown; name: string; args: unknown }[], callbacks: StreamCallbacks): void {
+  for (const call of checkedToolCalls(calls)) {
+    callbacks.onToolCall(call);
   }
 }
 

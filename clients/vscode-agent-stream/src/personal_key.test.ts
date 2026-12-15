@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import { parseIssuedKey } from './claude_code_settings';
 import { PersonalKeyError, assertHttpsOrLoopback, checkPersonalKey, issuePersonalKey, readBodyText } from './personal_key';
+import { errorForLog } from './remote_values';
 
 const securityOptions = { lookup: async () => [{ address: '203.0.113.10' }] };
 const endpoint = new URL('https://agent-stream.example.com/ide');
@@ -256,4 +257,35 @@ test('assertHttpsOrLoopback allows HTTPS and loopback HTTP only', () => {
   assert.throws(() => assertHttpsOrLoopback(new URL('http://gw.example.com')), /HTTPS/);
   assert.throws(() => assertHttpsOrLoopback(new URL('http://10.0.0.5')), /HTTPS/);
   assert.throws(() => assertHttpsOrLoopback(new URL('ftp://localhost')), /HTTPS/);
+});
+
+test('a personal-key refusal shows the surface message and logs it only when the detailed log is on', async () => {
+  const text = 'Refused for credential q9ZtW4vXk2LmP7sR';
+  const key = parseIssuedKey(body);
+  const refusals = [
+    () => issuePersonalKey(endpoint, '/v1/personal-key', 'entra-token', securityOptions),
+    () => checkPersonalKey(endpoint, '/v1/personal-key', key, securityOptions),
+  ];
+  for (const call of refusals) {
+    await withFetch(json(403, { error: { message: text } }), async () => {
+      await assert.rejects(call(), (error: unknown) => {
+        assert.ok(error instanceof PersonalKeyError);
+        // The person still sees the surface's own message.
+        assert.equal(error.message, text);
+        const quiet = errorForLog(error, false);
+        assert.ok(!quiet.includes('q9ZtW4vXk2LmP7sR'), quiet);
+        assert.match(quiet, /HTTP 403.*character\(s\) from the surface not logged/);
+        assert.ok(errorForLog(error, true).includes(text));
+        return true;
+      });
+    });
+  }
+  // Without a message from the surface, the summary is both what is shown and what is logged.
+  await withFetch(new Response('upstream down', { status: 503 }), async () => {
+    await assert.rejects(issuePersonalKey(endpoint, '/v1/personal-key', 'entra-token', securityOptions), (error: unknown) => {
+      assert.ok(error instanceof PersonalKeyError);
+      assert.equal(errorForLog(error, false), 'Agent Stream refused to issue a personal key (HTTP 503).');
+      return true;
+    });
+  });
 });

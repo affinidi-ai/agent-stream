@@ -1,4 +1,5 @@
 import { PersonalKey, PersonalKeyStatus, displayable, parseIssuedKey, parseKeyStatus } from './claude_code_settings';
+import { SurfaceTextError } from './remote_values';
 import { EndpointSecurityOptions, resolveEndpointUrl, secureFetch } from './security';
 
 const ISSUE_TIMEOUT_MS = 30000;
@@ -6,11 +7,16 @@ const CHECK_TIMEOUT_MS = 10000;
 const MAX_BODY_BYTES = 1024 * 1024;
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 
-/** A refusal from Agent Stream's personal-key endpoint, carrying its own message. */
-export class PersonalKeyError extends Error {
+/**
+ * A refusal from Agent Stream's personal-key endpoint. The person sees the surface's own message
+ * when it sent one, else `summary`. Like any text from the surface, that message reaches the log
+ * only when the detailed log is switched on.
+ */
+export class PersonalKeyError extends SurfaceTextError {
   readonly status: number;
-  constructor(status: number, message: string) {
-    super(message);
+  constructor(status: number, summary: string, surfaceText = '') {
+    super(summary, surfaceText);
+    this.message = surfaceText || summary;
     this.name = 'PersonalKeyError';
     this.status = status;
   }
@@ -76,10 +82,10 @@ async function errorMessage(response: Response, deadline: number): Promise<strin
 }
 
 async function refusal(response: Response, deadline: number): Promise<PersonalKeyError> {
-  const message = await errorMessage(response, deadline);
   return new PersonalKeyError(
     response.status,
-    message || `Agent Stream refused to issue a personal key (HTTP ${response.status}).`,
+    `Agent Stream refused to issue a personal key (HTTP ${response.status}).`,
+    await errorMessage(response, deadline),
   );
 }
 
@@ -155,8 +161,7 @@ export async function checkPersonalKey(
     return undefined;
   }
   if (response.status === 403) {
-    const message = await errorMessage(response, deadline);
-    throw new PersonalKeyError(403, message || 'Agent Stream refused the personal key (HTTP 403).');
+    throw new PersonalKeyError(403, 'Agent Stream refused the personal key (HTTP 403).', await errorMessage(response, deadline));
   }
   if (response.status !== 200) {
     await response.body?.cancel().catch(() => undefined);

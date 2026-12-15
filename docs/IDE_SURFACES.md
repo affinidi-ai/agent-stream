@@ -958,7 +958,8 @@ Three places reference a profile by id, so an edit reaches every referrer:
 When the profile referenced by `client_auth` does not resolve, its inline values
 are published instead. An upstream slot whose profile does not resolve is still
 published under its `oauth:{profile_id}` id, with provider `entra` and no tenant,
-client id or scopes.
+client id or scopes. The VS Code extension does not send a request for a model
+whose slot has no scope: the message asks the developer to have the slot checked.
 
 Routes ([`src/oauth_identifiers/router.rs`](../src/oauth_identifiers/router.rs)),
 under `/api/v1`:

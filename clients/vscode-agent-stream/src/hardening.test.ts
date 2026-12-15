@@ -3,12 +3,22 @@ import assert from 'node:assert/strict';
 
 import { readBodyStart, readBodyText } from './bounded_body';
 import { sanitizeLogMessage } from './log_sanitizer';
-import { SurfaceTextError, byAllowedService, errorForLog, remoteIdentifier, remoteScopes, scopePrefixes, withheld } from './remote_values';
+import {
+  SurfaceTextError,
+  byAllowedService,
+  checkedToolCalls,
+  errorForLog,
+  normaliseBootstrap,
+  remoteIdentifier,
+  remoteScopes,
+  scopePrefixes,
+  toolArguments,
+  withheld,
+} from './remote_values';
 import { validateEndpointBase } from './security';
 import { resolveToolCallId } from './tool_call_id';
 import { chatRequestBody } from './request_body';
 
-// Regression tests for the findings of the 30 November 2026 security fuzzing and reviews.
 const noDns = { lookup: async () => { throw new Error('no name lookup in this test'); } };
 const refused = /Unsafe Agent Stream endpoint/;
 
@@ -46,7 +56,6 @@ test('scopes a surface publishes are text only, bounded, and never a sign-in mod
   for (const value of [undefined, null, 'api://app/x', 7, {}, { length: 1, 0: 'api://app/x' }]) {
     assert.deepEqual(remoteScopes(value), []);
   }
-  assert.equal(remoteScopes(Array.from({ length: 50 }, (_v, i) => `api://app/s${i}`)).length, 20);
   assert.equal(remoteIdentifier(' 11111111-2222-3333-4444-555555555555 '), '11111111-2222-3333-4444-555555555555');
   assert.equal(remoteIdentifier('contoso.onmicrosoft.com'), 'contoso.onmicrosoft.com');
   for (const value of [5, null, undefined, {}, '', 'a b', 'tenant VSCODE_CLIENT_ID:x', 'a:b', 'x'.repeat(201)]) {
@@ -110,6 +119,49 @@ test('a prefix in the setting must name a whole host or application; anything lo
     assert.deepEqual(scopePrefixes(odd), ['api://']);
   }
   assert.deepEqual(scopePrefixes([]), []); // an empty list means: no token for anything a surface publishes
+});
+
+test('a published scope list is used whole or not at all', () => {
+  // A scope after the twentieth is still requested: a sign-in with part of the list leaves out scopes the surface needs.
+  const thirty = Array.from({ length: 30 }, (_v, i) => `api://app/s${i}`);
+  assert.deepEqual(remoteScopes(thirty), thirty);
+  const auth = { provider: 'entra', tenant_id: 'tenant-1', client_id: 'client-1', scopes: [...thirty, 'api://app/personal_key.issue'] };
+  assert.deepEqual(normaliseBootstrap({ auth })?.auth.scopes.at(-1), 'api://app/personal_key.issue');
+  const hundred = Array.from({ length: 100 }, (_v, i) => `api://app/s${i}`);
+  assert.deepEqual(remoteScopes(hundred), hundred);
+  // A longer list gives no scope, rather than its first part.
+  assert.deepEqual(remoteScopes([...hundred, 'api://app/personal_key.issue']), []);
+  // Values that are dropped do not count toward the bound.
+  assert.deepEqual(remoteScopes([...hundred, 'VSCODE_TENANT:x', 7, '']), hundred);
+});
+
+test('tool arguments that are not a JSON object give no input, never an empty one', () => {
+  assert.deepEqual(toolArguments('{"path":"src/a.ts","line":3}'), { path: 'src/a.ts', line: 3 });
+  // No arguments at all is a call with an empty input.
+  for (const none of [undefined, '', '  ']) {
+    assert.deepEqual(toolArguments(none), {}, String(none));
+  }
+  for (const bad of ['{"path":', 'not json', '[1,2]', '"text"', '7', 'null', 'true', null, 7, { path: 'x' }, ['x']]) {
+    assert.equal(toolArguments(bad), undefined, JSON.stringify(bad));
+  }
+});
+
+test('an answer with a malformed tool call hands no tool call to the editor', () => {
+  const good = { id: 'call_1', name: 'read_file', args: '{"path":"a.ts"}' };
+  assert.deepEqual(checkedToolCalls([good, { id: 'call_2', name: 'list', args: '' }, { id: 'x', name: '', args: 'junk' }]), [
+    { callId: 'call_1', name: 'read_file', input: { path: 'a.ts' } },
+    { callId: 'call_2', name: 'list', input: {} },
+  ]);
+  for (const args of ['{"path":', '[]', 7]) {
+    assert.throws(
+      () => checkedToolCalls([good, { id: 'call_2', name: 'run_in_terminal', args }]),
+      (error: unknown) =>
+        error instanceof SurfaceTextError &&
+        error.surfaceText === 'run_in_terminal' &&
+        /not a JSON object, so no tool was called/.test(error.message),
+      JSON.stringify(args),
+    );
+  }
 });
 
 test('text from the surface reaches the log only when the detailed log is on', () => {

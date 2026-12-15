@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 
 import {
   byAllowedService,
+  dispatchEntry,
   namedScopePrefixes,
   normaliseBootstrap,
   referencedSlot,
+  requiredUpstreamSignIn,
   scopePrefixes,
   serviceOf,
   upstreamNotListed,
@@ -106,4 +108,33 @@ test('a model that names an upstream slot the bootstrap does not carry is not se
   // Without the slot's token the surface would send the sign-in token itself to the upstream.
   assert.throws(() => referencedSlot(upstreams, 'oauth:other', 'm365'), /Model "m365".*"oauth:other".*not sent/);
   assert.throws(() => referencedSlot(undefined, 'oauth:graph', 'm365'), /not sent/);
+});
+
+test('a model whose slot gives no scope to request is not sent', () => {
+  const named = namedScopePrefixes(['api://', 'https://graph.microsoft.com/']);
+  const current = ['api://', 'https://graph.microsoft.com/'];
+  // The surface publishes a slot with no scopes for a member whose upstream sign-in no longer resolves.
+  for (const slot of [{ id: 'oauth:gone', scopes: [] }, { id: 'oauth:gone' }, { id: 'oauth:gone', scopes: ['VSCODE_TENANT:x', ''] }]) {
+    const { request, refused } = upstreamSignIn(slot, named);
+    assert.throws(() => requiredUpstreamSignIn(request, refused, 'm365', current), /Model "m365".*no setting can allow it/, JSON.stringify(slot));
+  }
+  // A slot for a service the person has not named stops with the setting to add.
+  const unnamed = upstreamSignIn(graph, namedScopePrefixes(undefined));
+  assert.throws(() => requiredUpstreamSignIn(unnamed.request, unnamed.refused, 'm365', ['api://']), /"https:\/\/graph\.microsoft\.com\/"\]/);
+  // A slot with a scope for a named service signs in.
+  const allowed = upstreamSignIn(graph, named);
+  assert.deepEqual(requiredUpstreamSignIn(allowed.request, allowed.refused, 'm365', current).scopes, [
+    'https://graph.microsoft.com/Sites.Read.All',
+    'https://graph.microsoft.com/Mail.Read',
+  ]);
+});
+
+test('a published model is sent as published even when a fallback entry shares its id', () => {
+  const published = { id: 'm365', upstreamAuthId: 'oauth:graph' };
+  const fallbacks = [{ id: 'gpt-4o' }, { id: 'm365', endpoint: 'https://surface.example/' }];
+  // The fallback list is shown only when discovery gives no models, so it never replaces a published model or its second sign-in.
+  assert.deepEqual(dispatchEntry('m365', published, fallbacks), { published });
+  // A model the surface did not publish uses the person's entry of that id, if there is one.
+  assert.deepEqual(dispatchEntry('gpt-4o', undefined, fallbacks), { fallback: { id: 'gpt-4o' } });
+  assert.deepEqual(dispatchEntry('other', undefined, fallbacks), { fallback: undefined });
 });

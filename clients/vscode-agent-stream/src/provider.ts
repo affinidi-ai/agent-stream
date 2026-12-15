@@ -14,7 +14,7 @@ import {
 } from './catalog';
 import { OpenAITool, streamChatCompletion, toOpenAIMessages } from './chat';
 import { log, logError, timed } from './log';
-import { referencedSlot, upstreamNotListed, upstreamSignIn } from './remote_values';
+import { dispatchEntry, referencedSlot, requiredUpstreamSignIn, upstreamSignIn } from './remote_values';
 import { chatRequestBody } from './request_body';
 import { streamIdleLimitMs } from './stream_limits';
 
@@ -128,9 +128,10 @@ function discoveredModelFor(base: string, modelId: string): DiscoveredModel | un
  *
  * That token is for another service and goes to the surface, so it is requested
  * only for a service the person named in `agentStream.entra.allowedScopePrefixes`.
- * When the slot asks only for services they have not named, this throws a message
- * naming the setting, and the request is not sent: without the slot's token the
- * surface would send the front-door token to the member's upstream in its place.
+ * When the slot asks only for services they have not named, or publishes no scope
+ * at all, this throws a message saying what to set or that no setting can help,
+ * and the request is not sent: without the slot's token the surface would send
+ * the front-door token to the member's upstream in its place.
  */
 function upstreamConfigForSlot(
   bootstrap: IdeBootstrap | null,
@@ -150,14 +151,7 @@ function upstreamConfigForSlot(
         `their service is not named in "agentStream.entra.allowedScopePrefixes": ${refused.join(', ')}.`,
     );
   }
-  if (request) {
-    return request;
-  }
-  if (refused.length === 0) {
-    log(`Upstream slot "${normalizedSlotId}" publishes no scope that can be requested; no second sign-in is made.`);
-    return undefined;
-  }
-  throw new Error(upstreamNotListed(modelId, refused, allowedScopePrefixes()));
+  return requiredUpstreamSignIn(request, refused, modelId, allowedScopePrefixes());
 }
 
 /**
@@ -363,12 +357,14 @@ export function createProvider(
     },
 
     async provideLanguageModelChatResponse(model, messages, options, progress, token) {
-      const staticConfig = configuredModels().find((m) => m.id === model.id);
-      // A model with no static entry was discovered dynamically from the IDE
-      // Surface Access Point: dispatch to the Access Point's chat URL with the
-      // model id in the body (the universal, per-model-string routing path).
+      // A model in the list the IDE Surface Access Point published is dispatched
+      // to the Access Point's chat URL with the model id in the body (the
+      // universal, per-model-string routing path), with its upstream sign-in.
+      // A static entry is used only for a model the surface did not publish.
       const requestAccessPoint = accessPoint();
-      let dynamicModel = staticConfig ? undefined : discoveredModelFor(requestAccessPoint, model.id);
+      const entry = dispatchEntry(model.id, discoveredModelFor(requestAccessPoint, model.id), configuredModels());
+      const staticConfig = entry.fallback;
+      let dynamicModel = entry.published;
       let resolvedModelId = model.id;
       const config: ModelConfig = staticConfig ?? { id: model.id };
 

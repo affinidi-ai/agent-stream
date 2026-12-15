@@ -12,7 +12,8 @@ changes:
         extension requests a token for a scope that a surface publishes only when the
         scope starts with a prefix in the new `agentStream.entra.allowedScopePrefixes` setting
         (default `api://`). Any other scope is left out and named in the log. Scopes set in
-        `agentStream.entra.scopes` are not limited.
+        `agentStream.entra.scopes` are not limited. A published list of up to 100 scopes is
+        used whole; a longer one is refused whole rather than cut short.
     - timestamp: '2026-12-14T12:00:00.000Z'
       title: Request an upstream slot token in VS Code only for a service the developer names
       description: >-
@@ -21,7 +22,9 @@ changes:
         `agentStream.entra.allowedScopePrefixes`; the default `api://` covers the front-door
         sign-in only. Until the service is named, a request to such a model stops with a message
         that gives the value to set, and is not sent. A model that names a slot the bootstrap does
-        not describe is not sent either; before, it went without the slot's token.
+        not describe, or a slot published with no scope, is not sent either; before, it went
+        without the slot's token. A model the surface published is sent as published, with its
+        upstream sign-in, even when an `agentStream.models` fallback entry has the same id.
     - timestamp: '2026-12-13T23:00:00.000Z'
       title: Check every VS Code endpoint address as the address it stands for
       description: >-
@@ -37,7 +40,8 @@ changes:
         to 3600) is abandoned. Response bodies, lines and documents beyond a size limit are
         refused. A malformed event, answer or catalogue is
         skipped or refused instead of throwing, and values are checked before they reach the
-        editor.
+        editor. An answer with a tool call whose arguments are not a JSON object is refused and
+        hands no tool call to the editor; before, the tool was called with an empty input.
     - timestamp: '2026-12-13T23:00:00.000Z'
       title: Keep the model, messages and stream fixed in VS Code model requests
       description: >-
@@ -58,7 +62,8 @@ changes:
       description: >-
         Affects the VS Code extension in 1.0.3 and earlier, fixed in the next release. The new
         `agentStream.diagnostics.detailedLog` setting (default off) controls whether the
-        account label, token metadata and error text from a surface are written to the log.
+        account label, token metadata and error text from a surface, including a personal-key
+        refusal, are written to the log.
     - timestamp: '2026-12-13T23:00:00.000Z'
       title: Pin the VS Code packaging tool and build the package in CI
       description: >-
