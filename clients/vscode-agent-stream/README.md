@@ -588,6 +588,12 @@ connected folder's `.claude/settings.local.json`.
   function calling; a non-tool model still works for plain Ask chat.
 - Tool results include only text-valued parts and are sent in an explicit
   untrusted-data envelope so embedded content cannot redefine its provenance.
+  Content longer than 262,144 UTF-16 code units (256 KiB of ASCII) is cut, and
+  the envelope then carries `truncated` and `original_length`. Characters a reader cannot see (DEL and C1 controls, line
+  and paragraph separators, bidi controls, zero-width characters, Unicode tag
+  characters, the variation selectors supplement) are written as `\uXXXX`
+  escapes. Residual risk: the envelope is a label. A model can still act on
+  instructions inside tool output, so approve tool calls with that in mind.
 - Image input is advertised as off.
 - Streaming path only (matches Agent Stream's SSE passthrough).
 - No programmatic sign-out for the built-in Microsoft provider — use the
