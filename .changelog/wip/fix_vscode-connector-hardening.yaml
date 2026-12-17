@@ -26,10 +26,13 @@ changes:
         `agent_stream` block that is not an object), or names a slot published with no scope, is
         not sent either; before, it went without the slot's token. A
         model the surface published is sent as published, with its upstream sign-in, even when an
-        `agentStream.models` fallback entry has the same id. When the model list was taken before
+        `agentStream.models` fallback entry has the same id, or sends that model under another id
+        through its `model` setting. When the model list was taken before
         sign-in, a fallback entry is used only after the signed-in list leaves its id out, or when
-        discovery is still unavailable. A catalogue of more than 500 models is cut at 500, and a
-        model missing from a cut list is not sent, as it may be published past the cut.
+        discovery is still unavailable. A catalogue of more than 500 models is cut at 500. A
+        catalogue with an entry the connector cannot read, such as an id over 200 characters, is
+        not read in full either. A model missing from a list that was not read in full is not
+        sent, as it may be published with a second sign-in.
     - timestamp: '2026-12-13T23:00:00.000Z'
       title: Check every VS Code endpoint address as the address it stands for
       description: >-

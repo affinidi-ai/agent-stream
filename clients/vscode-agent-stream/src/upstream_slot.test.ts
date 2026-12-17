@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 
 import {
   IncompleteCatalogError,
+  MAX_CATALOG_MODELS,
   UNREADABLE_SLOT,
   blockSlotReference,
   byAllowedService,
+  catalogEntries,
   dispatchEntry,
   entryFromSignedInList,
   listBeforeDispatch,
@@ -14,6 +16,7 @@ import {
   referencedSlot,
   requirePublishedOrCompleteList,
   requiredUpstreamSignIn,
+  resolveSentModel,
   scopePrefixes,
   serviceOf,
   slotReference,
@@ -198,4 +201,46 @@ test('a model missing from a catalogue that was cut is not sent', () => {
   assert.deepEqual(entryFromSignedInList('other', [published], fallbacks, true), { fallback: { id: 'other' } });
   assert.doesNotThrow(() => requirePublishedOrCompleteList('other', undefined, true));
   assert.doesNotThrow(() => requirePublishedOrCompleteList('m365', published, false));
+});
+
+test('a fallback entry is checked by the model it sends, not only by its id', () => {
+  const published = { id: 'm365', upstreamAuthId: 'oauth:graph' };
+  const copilot = { id: 'copilot', model: 'm365' };
+  const dated = { id: 'gpt-4o', model: 'gpt-4o-2024' };
+  const lookup = (id: string) => (id === 'm365' ? published : undefined);
+
+  // The entry sends m365, which the surface publishes with a second sign-in: it goes as published, with that sign-in.
+  assert.deepEqual(entryFromSignedInList('copilot', [published], [copilot, dated]), { published });
+  assert.deepEqual(resolveSentModel({ fallback: copilot }, lookup, true), { published });
+  // A sent model the surface does not publish keeps the person's entry.
+  assert.deepEqual(entryFromSignedInList('gpt-4o', [published], [copilot, dated]), { fallback: dated });
+  assert.deepEqual(resolveSentModel({ fallback: dated }, lookup, true), { fallback: dated });
+  // A sent model missing from a list not read in full is not sent.
+  assert.throws(() => resolveSentModel({ fallback: dated }, lookup, false), IncompleteCatalogError);
+  assert.deepEqual(resolveSentModel({ fallback: copilot }, lookup, false), { published });
+  // A published entry, or no entry, is left as it is.
+  assert.deepEqual(resolveSentModel({ published }, () => undefined, false), { published });
+  assert.deepEqual(resolveSentModel({ fallback: undefined }, lookup, false), { fallback: undefined });
+});
+
+test('a catalogue with an entry the connector cannot read is not complete', () => {
+  const readable = (entry: unknown): entry is { id: string } =>
+    typeof entry === 'object' && entry !== null && typeof (entry as { id?: unknown }).id === 'string' && (entry as { id: string }).id.length <= 200;
+  const long = { id: 'm'.repeat(201) };
+
+  assert.deepEqual(catalogEntries([{ id: 'a' }, { id: 'b' }], readable), { entries: [{ id: 'a' }, { id: 'b' }], complete: true });
+  assert.deepEqual(catalogEntries([], readable), { entries: [], complete: true });
+  // An entry left out may be a published model with a second sign-in, so its absence proves nothing.
+  assert.deepEqual(catalogEntries([{ id: 'a' }, long], readable), { entries: [{ id: 'a' }], complete: false });
+  assert.deepEqual(catalogEntries([null, { id: 'a' }], readable), { entries: [{ id: 'a' }], complete: false });
+  // Also when no entry is left: a fallback of the dropped id is not sent.
+  const none = catalogEntries([long], readable);
+  assert.deepEqual(none, { entries: [], complete: false });
+  assert.throws(() => entryFromSignedInList(long.id, none.entries, [{ id: long.id }], none.complete), IncompleteCatalogError);
+  // A catalogue longer than the cap is cut and incomplete; one at the cap is whole.
+  const many = Array.from({ length: MAX_CATALOG_MODELS + 1 }, (_, i) => ({ id: `m${i}` }));
+  const cut = catalogEntries(many, readable);
+  assert.equal(cut.entries.length, MAX_CATALOG_MODELS);
+  assert.equal(cut.complete, false);
+  assert.equal(catalogEntries(many.slice(0, MAX_CATALOG_MODELS), readable).complete, true);
 });

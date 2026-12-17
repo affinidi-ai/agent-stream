@@ -2,10 +2,10 @@ import * as vscode from 'vscode';
 
 import { readBodyStart, readBodyText } from './bounded_body';
 import {
-  MAX_CATALOG_MODELS,
   SurfaceTextError,
   UNREADABLE_SLOT,
   blockSlotReference,
+  catalogEntries,
   messageForLog,
   normaliseBootstrap,
   surfaceJson,
@@ -366,7 +366,7 @@ export class SurfaceNotFoundError extends Error {
   }
 }
 
-/** A catalogue as read: `complete` is false when it was cut at `MAX_CATALOG_MODELS`. */
+/** A catalogue as read: `complete` is false when it was cut or an entry could not be read. */
 export type Catalog = DiscoveredModel[] & { readonly complete: boolean };
 
 export async function fetchCatalog(
@@ -420,14 +420,14 @@ export async function fetchCatalog(
   }
   const payload = await readJsonDocument(response);
   const data: unknown[] = isRecord(payload) && Array.isArray(payload.data) ? payload.data : [];
-  const entries = data.filter(
+  const { entries, complete } = catalogEntries(
+    data,
     (e): e is IdeModelEntry => isRecord(e) && typeof e.id === 'string' && e.id.length > 0 && e.id.length <= 200,
   );
-  const complete = entries.length <= MAX_CATALOG_MODELS;
-  const models = entries.slice(0, MAX_CATALOG_MODELS).map(mapEntry);
+  const models = entries.map(mapEntry);
   log(
     `Discovery ← ${models.length} model(s) from IDE Surface` +
-      (complete ? '.' : `; the catalogue lists ${entries.length}, so it was cut at ${MAX_CATALOG_MODELS}.`),
+      (complete ? '.' : `; the catalogue lists ${data.length} entries, so it was not read in full.`),
   );
   return Object.assign(models, { complete });
 }

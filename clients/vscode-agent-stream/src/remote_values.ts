@@ -199,9 +199,10 @@ export function listBeforeDispatch(entry: { published?: unknown; fallback?: unkn
 /**
  * The entry a request goes out with, from the list the surface gave with the person's sign-in:
  * the published model of that id, else the person's fallback entry of that id, else the surface's
- * first model, for a fallback id the editor offered before sign-in.
+ * first model, for a fallback id the editor offered before sign-in. A fallback entry is checked
+ * by the model it sends (see `resolveSentModel`).
  */
-export function entryFromSignedInList<P extends { id: string }, F extends { id: string }>(
+export function entryFromSignedInList<P extends { id: string }, F extends { id: string; model?: string }>(
   model: string,
   listed: readonly P[],
   fallbacks: readonly F[],
@@ -209,8 +210,33 @@ export function entryFromSignedInList<P extends { id: string }, F extends { id: 
 ): { published?: P; fallback?: F } {
   const found = listed.find((candidate) => candidate.id === model);
   requirePublishedOrCompleteList(model, found, complete);
-  const entry = dispatchEntry(model, found, fallbacks);
+  const entry = resolveSentModel(
+    dispatchEntry(model, found, fallbacks),
+    (id) => listed.find((candidate) => candidate.id === id),
+    complete,
+  );
   return entry.published !== undefined || entry.fallback !== undefined || listed.length === 0 ? entry : { published: listed[0] };
+}
+
+/**
+ * The entry a fallback is sent as. A fallback entry sends its `model` value, or its id, and that
+ * value can name a model the surface publishes with a second sign-in. That model is sent as
+ * published, with its sign-in, as for a fallback entry that shares a published model's id:
+ * otherwise the surface would forward the sign-in token itself in place of the slot's. A value
+ * missing from a list that was not read in full is not sent, as it may be published past the cut.
+ */
+export function resolveSentModel<P, F extends { id: string; model?: string }>(
+  entry: { published?: P; fallback?: F },
+  lookup: (id: string) => P | undefined,
+  complete: boolean,
+): { published?: P; fallback?: F } {
+  if (entry.published !== undefined || entry.fallback === undefined) {
+    return entry;
+  }
+  const sent = entry.fallback.model ?? entry.fallback.id;
+  const published = lookup(sent);
+  requirePublishedOrCompleteList(sent, published, complete);
+  return published !== undefined ? { published } : entry;
 }
 
 /**
@@ -268,21 +294,39 @@ export const UNREADABLE_SLOT: unique symbol = Symbol('unreadable upstream slot r
 export const MAX_CATALOG_MODELS = 500;
 
 /**
- * A model is missing from a catalogue that was cut at `MAX_CATALOG_MODELS`. It may still be
- * published past the cut, with a second sign-in, so the connector cannot tell how to send it and
- * does not send it.
+ * The entries of a catalogue the connector can read, at most `MAX_CATALOG_MODELS`. The list is
+ * complete only when no entry was left out: an entry dropped because it cannot be read, an id
+ * that is too long for example, may be a published model with a second sign-in, so its absence
+ * from the list proves nothing. That holds when no entry is left at all.
+ */
+export function catalogEntries<E>(
+  data: readonly unknown[],
+  readable: (entry: unknown) => entry is E,
+): { entries: E[]; complete: boolean } {
+  const entries = data.filter(readable);
+  return {
+    entries: entries.slice(0, MAX_CATALOG_MODELS),
+    complete: entries.length === data.length && entries.length <= MAX_CATALOG_MODELS,
+  };
+}
+
+/**
+ * A model is missing from a catalogue that was not read in full: it was cut at
+ * `MAX_CATALOG_MODELS`, or an entry could not be read. The model may still be published, with a
+ * second sign-in, so the connector cannot tell how to send it and does not send it.
  */
 export class IncompleteCatalogError extends Error {
   constructor(model: string) {
     super(
-      `The IDE Surface publishes more than ${MAX_CATALOG_MODELS} models, more than the connector reads, so it cannot ` +
-        `tell how to send '${model}'. The request was not sent. Ask the surface's administrator to publish fewer models.`,
+      `The connector could not read the IDE Surface's whole model list (more than ${MAX_CATALOG_MODELS} models, or an ` +
+        `entry it cannot read), so it cannot tell how to send '${model}'. The request was not sent. Ask the surface's ` +
+        'administrator to check the published models.',
     );
     this.name = 'IncompleteCatalogError';
   }
 }
 
-/** Throws `IncompleteCatalogError` when `model` is not in a list that was cut, as it may be published past the cut. */
+/** Throws `IncompleteCatalogError` when `model` is not in a list that was not read in full, as it may be published. */
 export function requirePublishedOrCompleteList(model: string, published: unknown, complete: boolean): void {
   if (published === undefined && !complete) {
     throw new IncompleteCatalogError(model);

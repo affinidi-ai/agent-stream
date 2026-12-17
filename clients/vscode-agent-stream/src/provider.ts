@@ -23,6 +23,7 @@ import {
   referencedSlot,
   requirePublishedOrCompleteList,
   requiredUpstreamSignIn,
+  resolveSentModel,
   upstreamSignIn,
 } from './remote_values';
 import { chatRequestBody } from './request_body';
@@ -392,13 +393,12 @@ export function createProvider(
       const requestAccessPoint = accessPoint();
       const fallbacks = configuredModels();
       let entry = dispatchEntry(model.id, discoveredModelFor(requestAccessPoint, model.id), fallbacks);
-      // A model missing from a catalogue that was cut may be published past the cut, with a
-      // second sign-in, so its static entry is not used in its place.
-      requirePublishedOrCompleteList(
-        model.id,
-        entry.published,
-        discoveredSnapshot?.base === requestAccessPoint ? discoveredSnapshot.complete : true,
-      );
+      // A model missing from a catalogue that was not read in full may be published, with a
+      // second sign-in, so its static entry is not used in its place. A static entry is also
+      // checked by the model it sends, which can differ from its id.
+      const listComplete = discoveredSnapshot?.base === requestAccessPoint ? discoveredSnapshot.complete : true;
+      requirePublishedOrCompleteList(model.id, entry.published, listComplete);
+      entry = resolveSentModel(entry, (id) => discoveredModelFor(requestAccessPoint, id), listComplete);
 
       const missing = missingConfig(entry.fallback ?? { id: model.id });
       if (missing.length > 0) {
