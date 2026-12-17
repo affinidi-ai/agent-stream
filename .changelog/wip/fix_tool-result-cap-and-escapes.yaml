@@ -1,0 +1,20 @@
+branch: fix/tool-result-cap-and-escapes
+changes:
+  added: []
+  changed: []
+  fixed: []
+  removed: []
+  security:
+    - timestamp: '2026-12-17T01:00:00.000Z'
+      title: Cap tool results and escape hidden characters sent to the model
+      description: >-
+        The VS Code extension wraps every tool result in an untrusted-data envelope before it
+        goes back to the model. The envelope had no size limit, and characters a reader
+        cannot see went into it raw: control and format characters, line and paragraph
+        separators, and Unicode default-ignorable code points such as bidi controls,
+        zero-width characters, tag characters and variation selectors. Tag characters and variation selectors can carry a whole hidden message.
+        Content longer than 262,144 UTF-16 code units is now cut, with `truncated` and
+        `original_length` in the envelope, and those characters are written as `\uXXXX`
+        escapes, so the content still parses back unchanged. Affects VS Code extension 0.5.0
+        and earlier. Fixed in the first extension release that includes this change.
+  breaking: []
