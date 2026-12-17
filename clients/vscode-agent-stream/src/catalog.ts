@@ -1,6 +1,16 @@
 import * as vscode from 'vscode';
 
-import { log } from './log';
+import { readBodyStart, readBodyText } from './bounded_body';
+import {
+  SurfaceTextError,
+  UNREADABLE_SLOT,
+  blockSlotReference,
+  catalogEntries,
+  messageForLog,
+  normaliseBootstrap,
+  surfaceJson,
+} from './remote_values';
+import { log, detailedLog } from './log';
 import { resolveEndpointUrl, secureFetch, validateEndpointBase } from './security';
 
 /**
@@ -104,14 +114,36 @@ export interface DiscoveredModel {
   /**
    * Upstream sign-in slot id whose token must be forwarded for this model, from
    * the catalogue entry's `agent_stream.upstream_auth_id`. Undefined ⇒ forward
-   * only the front-door token.
+   * only the front-door token. `UNREADABLE_SLOT` ⇒ the entry names a slot in a
+   * form that cannot be read, and the model is not sent (see `slotReference`).
    */
-  upstreamAuthId?: string;
+  upstreamAuthId?: string | typeof UNREADABLE_SLOT;
 }
 
 const DEFAULT_MAX_INPUT_TOKENS = 128000;
 const DEFAULT_MAX_OUTPUT_TOKENS = 8192;
 const DISCOVERY_TIMEOUT_MS = 30000;
+/** Largest bootstrap or catalogue document read. Real ones are a few kilobytes. */
+const MAX_DOCUMENT_BYTES = 2 * 1024 * 1024;
+const MAX_TOKEN_LIMIT = 100_000_000;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+const textOf = (value: unknown, max = 500): string => (typeof value === 'string' ? value.slice(0, max) : '');
+
+/** A document's body stops arriving: the read gives up after as long as the request itself may take. */
+const DOCUMENT_READ_LIMITS = {
+  idleLimitMs: DISCOVERY_TIMEOUT_MS,
+  silence: `the IDE Surface sent nothing more for ${DISCOVERY_TIMEOUT_MS / 1000} seconds; the document was abandoned`,
+};
+
+/** A response body as JSON. Reading stops, and the document is refused, once it is larger than a real one can be. */
+async function readJsonDocument(response: Response): Promise<unknown> {
+  return surfaceJson(
+    await readBodyText(response, MAX_DOCUMENT_BYTES, 'the document is larger than the connector accepts', DOCUMENT_READ_LIMITS),
+    'the IDE Surface sent a document that is not JSON',
+  );
+}
 
 /** Read the IDE Surface Access Point base URL from user/machine settings only. */
 export function accessPoint(): string {
@@ -230,21 +262,18 @@ export async function fetchBootstrap(base: string): Promise<IdeBootstrap | null>
     return null;
   }
   try {
-    const payload = (await response.json()) as IdeBootstrap;
-    if (!payload || typeof payload !== 'object' || !payload.auth) {
+    const payload = normaliseBootstrap(await readJsonDocument(response));
+    if (!payload) {
       log('Bootstrap ← malformed document (using manual settings).');
       return null;
     }
     log(
       `Bootstrap ← provider=${payload.auth.provider}, ` +
-        `scopes=${payload.auth.scopes?.length ?? 0}.`,
+        `scopes=${payload.auth.scopes.length}.`,
     );
     return payload;
   } catch (error) {
-    log(
-      `Bootstrap parse failed (${error instanceof Error ? error.message : String(error)}); ` +
-        'using manual settings.',
-    );
+    log(`Bootstrap parse failed (${messageForLog(error, detailedLog())}); using manual settings.`);
     return null;
   }
 }
@@ -255,19 +284,24 @@ function hasCapability(caps: string[] | undefined, pattern: RegExp): boolean {
 
 /** Map a published catalogue entry to the provider's normalized model shape. */
 export function mapEntry(entry: IdeModelEntry): DiscoveredModel {
-  const ext = entry.agent_stream;
-  const caps = ext.capabilities ?? [];
+  // An entry is read field by field: anything missing or of the wrong type takes its default,
+  // so one odd entry can neither fail the whole list nor hand the editor a value it cannot use.
+  const raw: unknown = (entry as { agent_stream?: unknown }).agent_stream;
+  const ext: Record<string, unknown> = isRecord(raw) ? raw : {};
+  const caps = Array.isArray(ext.capabilities) ? ext.capabilities.filter((c): c is string => typeof c === 'string') : [];
+  const limit = (value: unknown, fallback: number): number =>
+    typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= MAX_TOKEN_LIMIT ? value : fallback;
   return {
     id: entry.id,
-    name: ext.display_name?.trim() || entry.id,
-    detail: ext.description ?? ext.group,
-    maxInputTokens: ext.max_input_tokens ?? DEFAULT_MAX_INPUT_TOKENS,
-    maxOutputTokens: ext.max_output_tokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
+    name: textOf(ext.display_name, 200).trim() || entry.id,
+    detail: textOf(ext.description) || textOf(ext.group) || undefined,
+    maxInputTokens: limit(ext.max_input_tokens, DEFAULT_MAX_INPUT_TOKENS),
+    maxOutputTokens: limit(ext.max_output_tokens, DEFAULT_MAX_OUTPUT_TOKENS),
     // Absent capability hints mean "unknown" — default tool calling on so
     // agentic Copilot modes keep working; narrow only when hints are present.
     toolCalling: caps.length === 0 ? true : hasCapability(caps, /tool|function/i),
     imageInput: hasCapability(caps, /vision|image/i),
-    upstreamAuthId: ext.upstream_auth_id?.trim() || undefined,
+    upstreamAuthId: blockSlotReference(raw),
   };
 }
 
@@ -332,18 +366,25 @@ export class SurfaceNotFoundError extends Error {
   }
 }
 
+/** A catalogue as read: `complete` is false when it was cut or an entry could not be read. */
+export type Catalog = DiscoveredModel[] & { readonly complete: boolean };
+
 export async function fetchCatalog(
   base: string,
   accessToken?: string,
   bootstrapPath?: string,
-): Promise<DiscoveredModel[]> {
+): Promise<Catalog> {
   if (!base) {
     throw new Error('Set "agentStream.endpoint" to your IDE Surface Access Point URL.');
   }
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (accessToken) {
     headers.Authorization = `Bearer ${accessToken}`;
-    logAccessToken('Discovery', accessToken);
+    // Off unless the person switches it on: the issuer, audience and tenant of their token are
+    // details about them, and the log is a file that gets shared.
+    if (detailedLog()) {
+      logAccessToken('Discovery', accessToken);
+    }
   }
   let url: string;
   let response: Response;
@@ -373,12 +414,20 @@ export async function fetchCatalog(
     );
   }
   if (!response.ok) {
-    const text = await response.text().catch(() => '');
-    throw new Error(`Discovery failed: ${response.status} ${response.statusText} ${text}`.trim());
+    // Only the start of an error body is kept: it ends up in an error message and in the log.
+    const text = (await readBodyStart(response, 4096, DOCUMENT_READ_LIMITS).catch(() => '')).slice(0, 500);
+    throw new SurfaceTextError(`Discovery failed: ${response.status} ${response.statusText}`.trim(), text.trim());
   }
-  const payload = (await response.json()) as IdeModelsResponse;
-  const data = Array.isArray(payload?.data) ? payload.data : [];
-  const models = data.filter((e) => e && typeof e.id === 'string' && e.id.length > 0).map(mapEntry);
-  log(`Discovery ← ${models.length} model(s) from IDE Surface.`);
-  return models;
+  const payload = await readJsonDocument(response);
+  const data: unknown[] = isRecord(payload) && Array.isArray(payload.data) ? payload.data : [];
+  const { entries, complete } = catalogEntries(
+    data,
+    (e): e is IdeModelEntry => isRecord(e) && typeof e.id === 'string' && e.id.length > 0 && e.id.length <= 200,
+  );
+  const models = entries.map(mapEntry);
+  log(
+    `Discovery ← ${models.length} model(s) from IDE Surface` +
+      (complete ? '.' : `; the catalogue lists ${data.length} entries, so it was not read in full.`),
+  );
+  return Object.assign(models, { complete });
 }

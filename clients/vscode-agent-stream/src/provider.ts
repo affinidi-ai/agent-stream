@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 
-import { EntraConfig, acquireToken, resolveEntraConfig } from './auth';
+import { EntraConfig, acquireToken, allowedScopePrefixes, resolveEntraConfig, upstreamScopePrefixes } from './auth';
 import {
   DiscoveredModel,
   EndpointUnreachableError,
@@ -14,6 +14,20 @@ import {
 } from './catalog';
 import { OpenAITool, streamChatCompletion, toOpenAIMessages } from './chat';
 import { log, logError, timed } from './log';
+import {
+  IncompleteCatalogError,
+  UNREADABLE_SLOT,
+  dispatchEntry,
+  entryFromSignedInList,
+  listBeforeDispatch,
+  referencedSlot,
+  requirePublishedOrCompleteList,
+  requiredUpstreamSignIn,
+  resolveSentModel,
+  upstreamSignIn,
+} from './remote_values';
+import { chatRequestBody } from './request_body';
+import { streamIdleLimitMs } from './stream_limits';
 
 interface ModelConfig {
   id: string;
@@ -36,8 +50,16 @@ const DEFAULT_MAX_OUTPUT_TOKENS = 8192;
  * `provideLanguageModelChatInformation`, keyed by client-facing model id. Used
  * by `provideLanguageModelChatResponse` to dispatch a dynamically-discovered
  * model (one with no matching static `agentStream.models` entry).
+ * `signedIn` is true only for a list the surface gave with the person's sign-in:
+ * only such a list can say that the surface does not publish a model.
  */
-let discoveredSnapshot: { base: string; modelsById: ReadonlyMap<string, DiscoveredModel> } | null = null;
+let discoveredSnapshot: {
+  base: string;
+  signedIn: boolean;
+  /** False when the catalogue was cut at `MAX_CATALOG_MODELS`: a model missing from it may still be published. */
+  complete: boolean;
+  modelsById: ReadonlyMap<string, DiscoveredModel>;
+} | null = null;
 
 /**
  * The IDE Surface bootstrap document from the last discovery, cached so a chat
@@ -101,11 +123,21 @@ function sanitizeScope(raw: string): string {
 }
 
 /** Replace the discovery cache atomically and scope it to the Access Point that produced it. */
-function updateDiscoveredSnapshot(base: string, discovered: DiscoveredModel[]): void {
+function updateDiscoveredSnapshot(
+  base: string,
+  discovered: DiscoveredModel[] & { readonly complete?: boolean },
+  signedIn: boolean,
+): void {
   discoveredSnapshot = {
     base,
+    signedIn,
+    complete: discovered.complete !== false,
     modelsById: new Map(discovered.map((model) => [model.id, model])),
   };
+}
+
+function listedSignedIn(base: string): boolean {
+  return discoveredSnapshot?.base === base && discoveredSnapshot.signedIn;
 }
 
 function discoveredModelFor(base: string, modelId: string): DiscoveredModel | undefined {
@@ -120,32 +152,35 @@ function discoveredModelFor(base: string, modelId: string): DiscoveredModel | un
  * tenant/client/scopes) to the surface so it can authenticate to the member's
  * upstream provider (e.g. Microsoft 365 Copilot's Graph API) with a different
  * identity than the front-door token. Returns `undefined` when the model needs
- * no separate upstream token or the slot is missing/blank from the bootstrap.
+ * no separate upstream token. A slot the bootstrap does not carry stops the
+ * request (see `referencedSlot`).
+ *
+ * That token is for another service and goes to the surface, so it is requested
+ * only for a service the person named in `agentStream.entra.allowedScopePrefixes`.
+ * When the slot asks only for services they have not named, or publishes no scope
+ * at all, this throws a message saying what to set or that no setting can help,
+ * and the request is not sent: without the slot's token the surface would send
+ * the front-door token to the member's upstream in its place.
  */
 function upstreamConfigForSlot(
   bootstrap: IdeBootstrap | null,
   modelId: string,
-  slotId: string | undefined,
+  slotId: string | typeof UNREADABLE_SLOT | undefined,
 ): EntraConfig | undefined {
-  const normalizedSlotId = slotId?.trim();
-  if (!normalizedSlotId) {
-    return undefined;
-  }
-  const slot = (bootstrap?.upstreams ?? []).find((s) => s.id === normalizedSlotId);
+  const slot = referencedSlot(bootstrap?.upstreams, slotId, modelId);
   if (!slot) {
-    log(`Model "${modelId}" references upstream slot "${normalizedSlotId}" but the bootstrap declares no such slot.`);
     return undefined;
   }
-  const scopes = (slot.scopes ?? []).map(sanitizeScope).filter((s) => s.length > 0);
-  if (scopes.length === 0) {
-    log(`Upstream slot "${normalizedSlotId}" publishes no scopes; skipping upstream token.`);
-    return undefined;
+  const normalizedSlotId = slot.id;
+  const published = (Array.isArray(slot.scopes) ? slot.scopes : []).map((s) => (typeof s === 'string' ? sanitizeScope(s) : s));
+  const { request, refused } = upstreamSignIn({ ...slot, scopes: published }, upstreamScopePrefixes());
+  if (refused.length > 0) {
+    log(
+      `Upstream slot "${normalizedSlotId}": ${refused.length} scope(s) the surface published were not requested, because ` +
+        `their service is not named in "agentStream.entra.allowedScopePrefixes": ${refused.join(', ')}.`,
+    );
   }
-  return {
-    tenantId: slot.tenant_id?.trim() || undefined,
-    clientId: slot.client_id?.trim() || undefined,
-    scopes,
-  };
+  return requiredUpstreamSignIn(request, refused, modelId, allowedScopePrefixes());
 }
 
 /**
@@ -238,27 +273,6 @@ function toToolChoice(mode: vscode.LanguageModelChatToolMode | undefined): 'auto
   return mode === vscode.LanguageModelChatToolMode.Required ? 'required' : 'auto';
 }
 
-/**
- * Drop VS Code's internal bookkeeping fields from `modelOptions` before they
- * reach the request body. VS Code injects underscore-prefixed keys (e.g.
- * `_capturingTokenCorrelationId`) that are not chat-completion parameters;
- * strict providers such as Anthropic reject the whole call with "Extra inputs
- * are not permitted" when they leak through. Real sampling parameters
- * (`temperature`, `max_tokens`, `top_p`, …) are never underscore-prefixed, so
- * they pass through untouched.
- */
-function sanitizeModelOptions(
-  modelOptions: Record<string, unknown> | undefined,
-): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(modelOptions ?? {})) {
-    if (!key.startsWith('_')) {
-      out[key] = value;
-    }
-  }
-  return out;
-}
-
 /** Build the picker entry for a statically-configured fallback model. */
 function staticInfo(
   model: ModelConfig,
@@ -342,7 +356,7 @@ export function createProvider(
           fetchCatalog(base, session?.accessToken, bootstrap?.models_path),
         );
         if (discovered.length > 0) {
-          updateDiscoveredSnapshot(base, discovered);
+          updateDiscoveredSnapshot(base, discovered, Boolean(session?.accessToken));
           return discovered.map((model) => ({
             id: model.id,
             name: model.name,
@@ -354,10 +368,10 @@ export function createProvider(
             detail: model.detail ? `${detail ?? ''}${detail ? ' · ' : ''}${model.detail}` : detail,
           }));
         }
-        updateDiscoveredSnapshot(base, []);
+        updateDiscoveredSnapshot(base, [], Boolean(session?.accessToken));
         log('Discovery returned an empty catalogue; falling back to static models.');
       } catch (error) {
-        updateDiscoveredSnapshot(base, []);
+        updateDiscoveredSnapshot(base, [], false);
         logError('Discovery failed; falling back to static models', error);
         if (error instanceof EndpointUnreachableError) {
           detail = `⚠ Could not connect to Agent Stream instance at ${error.url}`;
@@ -372,16 +386,21 @@ export function createProvider(
     },
 
     async provideLanguageModelChatResponse(model, messages, options, progress, token) {
-      const staticConfig = configuredModels().find((m) => m.id === model.id);
-      // A model with no static entry was discovered dynamically from the IDE
-      // Surface Access Point: dispatch to the Access Point's chat URL with the
-      // model id in the body (the universal, per-model-string routing path).
+      // A model in the list the IDE Surface Access Point published is dispatched
+      // to the Access Point's chat URL with the model id in the body (the
+      // universal, per-model-string routing path), with its upstream sign-in.
+      // A static entry is used only for a model the surface did not publish.
       const requestAccessPoint = accessPoint();
-      let dynamicModel = staticConfig ? undefined : discoveredModelFor(requestAccessPoint, model.id);
-      let resolvedModelId = model.id;
-      const config: ModelConfig = staticConfig ?? { id: model.id };
+      const fallbacks = configuredModels();
+      let entry = dispatchEntry(model.id, discoveredModelFor(requestAccessPoint, model.id), fallbacks);
+      // A model missing from a catalogue that was not read in full may be published, with a
+      // second sign-in, so its static entry is not used in its place. A static entry is also
+      // checked by the model it sends, which can differ from its id.
+      const listComplete = discoveredSnapshot?.base === requestAccessPoint ? discoveredSnapshot.complete : true;
+      requirePublishedOrCompleteList(model.id, entry.published, listComplete);
+      entry = resolveSentModel(entry, (id) => discoveredModelFor(requestAccessPoint, id), listComplete);
 
-      const missing = missingConfig(config);
+      const missing = missingConfig(entry.fallback ?? { id: model.id });
       if (missing.length > 0) {
         const message =
           `Agent Stream is not configured: set ${missing.join(' and ')}. ` +
@@ -401,34 +420,45 @@ export function createProvider(
       }
 
       // If the first model-list pass ran before sign-in, discovery fails with
-      // 403 and VS Code may invoke the fallback static model (`gpt-4o`). Once
-      // the interactive request has a token, recover by re-running catalogue
-      // discovery and dispatching to the catalogue default instead of sending
-      // the stale fallback id to the IDE Surface.
-      if (!staticConfig && !dynamicModel && bootstrap) {
+      // 403 and VS Code offers the static models instead (`agentStream.models`,
+      // or `gpt-4o`). Once the interactive request has a token, list the models
+      // again before using one: a published model is then sent as published,
+      // with its upstream sign-in, even when a static entry has its id; a static
+      // id the surface does not publish uses its own entry or, without one, the
+      // catalogue default instead of sending the stale fallback id.
+      if (bootstrap && listBeforeDispatch(entry, listedSignedIn(requestAccessPoint))) {
         try {
           const discovered = await timed('Authenticated model discovery', () =>
             fetchCatalog(requestAccessPoint, session.accessToken, bootstrap.models_path),
           );
-          updateDiscoveredSnapshot(requestAccessPoint, discovered);
-          dynamicModel = discoveredModelFor(requestAccessPoint, model.id) ?? discovered[0];
-          if (dynamicModel) {
-            resolvedModelId = dynamicModel.id;
-            if (resolvedModelId !== model.id) {
-              log(
-                `Selected fallback model '${model.id}' is not in the IDE catalogue; ` +
-                  `dispatching to '${resolvedModelId}' from authenticated discovery.`,
-              );
-            }
+          updateDiscoveredSnapshot(requestAccessPoint, discovered, true);
+          entry = entryFromSignedInList(model.id, discovered, fallbacks, discovered.complete);
+          if (entry.published && entry.published.id !== model.id) {
+            log(
+              `Selected fallback model '${model.id}' is not in the IDE catalogue; ` +
+                `dispatching to '${entry.published.id}' from authenticated discovery.`,
+            );
           }
         } catch (error) {
+          if (error instanceof IncompleteCatalogError) {
+            logError('Authenticated discovery', error);
+            throw error;
+          }
           logError('Authenticated discovery failed', error);
-          throw new Error(
-            'Agent Stream model discovery failed after sign-in; refresh models and try again. ' +
-              (error instanceof Error ? error.message : String(error)),
-          );
+          if (!entry.fallback) {
+            throw new Error(
+              'Agent Stream model discovery failed after sign-in; refresh models and try again. ' +
+                (error instanceof Error ? error.message : String(error)),
+            );
+          }
+          // The static list is for when discovery is unavailable, which it is now.
+          log(`Discovery is unavailable; sending '${model.id}' with its "agentStream.models" entry.`);
         }
       }
+      const staticConfig = entry.fallback;
+      const dynamicModel = entry.published;
+      const resolvedModelId = dynamicModel?.id ?? model.id;
+      const config: ModelConfig = staticConfig ?? { id: model.id };
       if (!staticConfig && !dynamicModel && bootstrap) {
         throw new Error('The IDE Surface did not publish any models for this signed-in caller.');
       }
@@ -457,12 +487,12 @@ export function createProvider(
       }
 
       const tools = toOpenAITools(options.tools);
-      const body: Record<string, unknown> = {
-        model: dynamic ? resolvedModelId : (config.model ?? config.id),
-        messages: toOpenAIMessages(messages),
-        stream: true,
-        ...sanitizeModelOptions(options.modelOptions),
-      };
+      // The caller's options cannot replace the model, the messages or the stream (see request_body).
+      const body = chatRequestBody(
+        options.modelOptions,
+        dynamic ? resolvedModelId : (config.model ?? config.id),
+        toOpenAIMessages(messages),
+      );
       if (tools.length > 0) {
         body.tools = tools;
         body.tool_choice = toToolChoice(options.toolMode);
@@ -485,6 +515,9 @@ export function createProvider(
           url,
           expectedBaseUrl,
           allowLocalDevelopment: allowLocalEndpoints(),
+          idleLimitMs: streamIdleLimitMs(
+            vscode.workspace.getConfiguration('agentStream').inspect<number>('streamIdleTimeoutSeconds')?.globalValue,
+          ),
           accessToken: session.accessToken,
           upstreamAccessToken,
           body,

@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 
-import { log } from './log';
+import { log, detailedLog } from './log';
+import { byAllowedService, namedScopePrefixes, remoteIdentifier, remoteScopes, scopePrefixes } from './remote_values';
 
 /**
  * Microsoft Entra ID (Azure AD) token acquisition via VS Code's built-in
@@ -22,10 +23,49 @@ export function readEntraConfig(): EntraConfig {
   const cfg = vscode.workspace.getConfiguration('agentStream');
   const tenantId = cfg.inspect<string>('entra.tenantId')?.globalValue?.trim() || undefined;
   const clientId = cfg.inspect<string>('entra.clientId')?.globalValue?.trim() || undefined;
-  const scopes = (cfg.inspect<string[]>('entra.scopes')?.globalValue ?? [])
+  const configured = cfg.inspect<string[]>('entra.scopes')?.globalValue;
+  const scopes = (Array.isArray(configured) ? configured : [])
+    .filter((s): s is string => typeof s === 'string')
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
   return { tenantId, clientId, scopes };
+}
+
+export { remoteIdentifier, remoteScopes } from './remote_values';
+
+/**
+ * The services a surface may ask the sign-in for: `agentStream.entra.allowedScopePrefixes`,
+ * from the person's own machine-level settings, or the default (an application's own
+ * identifier, `api://`). Scopes the person set themselves are not limited by this.
+ */
+export function allowedScopePrefixes(): string[] {
+  const cfg = vscode.workspace.getConfiguration('agentStream');
+  return scopePrefixes(cfg.inspect<string[]>('entra.allowedScopePrefixes')?.globalValue);
+}
+
+/**
+ * The services a model's second sign-in (an upstream slot) may be requested for: those the
+ * person named in full in their own `agentStream.entra.allowedScopePrefixes`. Not the default,
+ * and not a bare `api://`, which cover the surface's own sign-in only.
+ */
+export function upstreamScopePrefixes(): string[] {
+  const cfg = vscode.workspace.getConfiguration('agentStream');
+  return namedScopePrefixes(cfg.inspect<string[]>('entra.allowedScopePrefixes')?.globalValue);
+}
+
+/**
+ * Scopes a surface published, less any whose service is not on the allowed list. What was
+ * left out is logged by name, so a person can see why a sign-in or a model did not work.
+ */
+export function surfaceScopes(published: unknown, what: string): string[] {
+  const { allowed, refused } = byAllowedService(remoteScopes(published), allowedScopePrefixes());
+  if (refused.length > 0) {
+    log(
+      `${what}: ${refused.length} scope(s) the surface published were not requested, because their service is not in ` +
+        `"agentStream.entra.allowedScopePrefixes": ${refused.join(', ')}.`,
+    );
+  }
+  return allowed;
 }
 
 /** Central sign-in identifiers pulled from an IDE Surface bootstrap document. */
@@ -46,13 +86,12 @@ export interface BootstrapAuth {
  */
 export function resolveEntraConfig(bootstrap?: BootstrapAuth): EntraConfig {
   const manual = readEntraConfig();
-  const bootstrapScopes = (bootstrap?.scopes ?? [])
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0);
+  // What the surface published is checked here as well as where it is fetched: nothing from it
+  // is trusted to have the right type, and none of it is passed on as a sign-in modifier.
   return {
-    tenantId: manual.tenantId ?? (bootstrap?.tenantId?.trim() || undefined),
-    clientId: manual.clientId ?? (bootstrap?.clientId?.trim() || undefined),
-    scopes: manual.scopes.length > 0 ? manual.scopes : bootstrapScopes,
+    tenantId: manual.tenantId ?? remoteIdentifier(bootstrap?.tenantId),
+    clientId: manual.clientId ?? remoteIdentifier(bootstrap?.clientId),
+    scopes: manual.scopes.length > 0 ? manual.scopes : surfaceScopes(bootstrap?.scopes, 'Sign-in'),
   };
 }
 
@@ -114,7 +153,7 @@ export async function acquireToken(
   );
   log(
     session
-      ? `Entra token acquired for ${session.account.label}.`
+      ? `Entra token acquired${detailedLog() ? ` for ${session.account.label}` : ''}.`
       : 'No cached Entra session available (not signed in).',
   );
   return session;

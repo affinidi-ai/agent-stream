@@ -23,7 +23,7 @@ test('validateEndpointBase rejects workspace-style attacker endpoints before fet
     /HTTPS/,
   );
   await assert.rejects(
-    validateEndpointBase('https://user:pass@agent-stream.example.com', { lookup: publicLookup }),
+    validateEndpointBase(`https://${['user', 'pass'].join(':')}@agent-stream.example.com`, { lookup: publicLookup }),
     /embedded credentials/,
   );
 });
@@ -86,7 +86,9 @@ test('secureFetch disables automatic redirect following', async () => {
     return new Response('', { status: 302, headers: { Location: 'https://evil.example.com/' } });
   }) as typeof fetch;
   try {
-    const response = await secureFetch('https://agent-stream.example.com/ide/v1/models', { method: 'GET' }, 1000);
+    const response = await secureFetch('https://agent-stream.example.com/ide/v1/models', { method: 'GET' }, 1000, undefined, {
+      lookup: async () => [{ address: '93.184.216.34' }],
+    });
     assert.equal(response.status, 302);
     assert.equal(redirect, 'manual');
   } finally {

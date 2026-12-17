@@ -880,6 +880,23 @@ per distinct member `upstream_oauth_identifier_id`, deduplicated when members
 share a profile, and `IdeModelEntry::from_member` stamps the same id on each
 referencing member's entry. Omitted when no member names an upstream profile.
 
+A slot asks the developer's sign-in for a token to another service, which the
+client then sends to the IDE Surface, so the [VS Code extension](#vs-code-extension)
+requests it only for a service the developer names in full in
+`agentStream.entra.allowedScopePrefixes`, in their own User settings. The
+default, `["api://"]`, covers the front-door sign-in only. For the example
+slot above each developer sets:
+
+```jsonc
+"agentStream.entra.allowedScopePrefixes": ["api://", "https://graph.microsoft.com/"]
+```
+
+A slot for an application in another tenant needs `"api://<application id>/"`
+in the same list. Until the service is named, a request to that model stops in
+the editor with a message that gives the value to set, and is not sent; without
+the slot's token the member would be sent the front-door token. Tell developers
+before you add a slot, and when a slot's service changes.
+
 ### `models_path`, `chat_path`
 
 Paths relative to the Access Point for discovery (`GET`) and dispatch
@@ -941,7 +958,8 @@ Three places reference a profile by id, so an edit reaches every referrer:
 When the profile referenced by `client_auth` does not resolve, its inline values
 are published instead. An upstream slot whose profile does not resolve is still
 published under its `oauth:{profile_id}` id, with provider `entra` and no tenant,
-client id or scopes.
+client id or scopes. The VS Code extension does not send a request for a model
+whose slot has no scope: the message asks the developer to have the slot checked.
 
 Routes ([`src/oauth_identifiers/router.rs`](../src/oauth_identifiers/router.rs)),
 under `/api/v1`:
@@ -977,8 +995,19 @@ refreshed by VS Code's Microsoft account provider.
   extension reads the bootstrap, signs in, lists `/v1/models` in the picker and
   dispatches to the same Access Point. `agentStream.entra.*`,
   `agentStream.modelsPath` and `agentStream.chatPath` override the bootstrap.
+- It requests a sign-in scope the bootstrap publishes only if the scope's
+  service is in the developer's `agentStream.entra.allowedScopePrefixes`
+  (default `["api://"]`).
 - For a model with an `upstream_auth_id` it acquires that slot's token and
-  sends it in `X-Agent-Stream-Upstream-Authorization`.
+  sends it in `X-Agent-Stream-Upstream-Authorization`, once the developer has
+  named the slot's service in that setting; see
+  [Upstream slots](#upstreams-upstream-slots). A model whose `upstream_auth_id`
+  names no slot in the bootstrap, or is not text, is not sent. Before sign-in the
+  picker may show the `agentStream.models` fallback list; a request then lists the
+  models with the sign-in first, so a published model keeps its slot.
+- An answer, streamed or not, that goes silent for longer than
+  `agentStream.streamIdleTimeoutSeconds` (default 300) is abandoned, and Stop
+  ends it at any time.
 - **Agent Stream: Refresh Models** re-fetches the menu; **Agent Stream: Show
   Logs** shows configuration, request URLs and statuses.
 - **Agent Stream: Connect Claude Code to this workspace** takes a

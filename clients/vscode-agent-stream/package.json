@@ -2,7 +2,7 @@
   "name": "agent-stream-vscode",
   "displayName": "Agent Stream Connector",
   "description": "Use an Affinidi Agent Stream IDE Surface as a Copilot Chat model provider (Ask, Edit, Agent, and Plan modes), authenticated per-user with your corporate Microsoft Entra ID (Azure AD) sign-in. Usage, budgets, quotas, and OPA group policies are enforced centrally by Agent Stream.",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "publisher": "affinidi",
   "private": true,
   "license": "Apache-2.0",
@@ -164,6 +164,34 @@
             },
             "markdownDescription": "**Optional override** — leave blank unless overriding. The OAuth scopes (e.g. `[\"api://<api-app-id>/access_as_user\"]`) are auto-filled from the surface bootstrap; set this only to override per-user. The token's `aud` must match the audience configured on the Agent Stream JWT verification strategy. Workspace settings are ignored for this trust-boundary setting.",
             "order": 7
+          },
+          "agentStream.entra.allowedScopePrefixes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [
+              "api://"
+            ],
+            "scope": "machine",
+            "markdownDescription": "Services the surface may ask the Microsoft sign-in for. A token is requested only for a scope that starts with one of these prefixes; any other scope is left out and named in the log. A prefix must be `api://`, `api://<application id>/` or `https://<host>/`. The default, `api://`, covers the surface's own sign-in, an application's own identifier, which is what an Agent Stream surface uses. To hold a surface to one application, replace `api://` with `api://<application id>/`. A model that needs a second token for another service (an upstream slot) gets it only for a service you name here in full, `https://<host>/` or `api://<application id>/`; the bare `api://` does not count for it. For the Microsoft 365 Copilot route, set `[\"api://\", \"https://graph.microsoft.com/\"]`. Until the service is named, such a model stops with a message that says what to add. A scope with no service in front of it, such as `User.Read`, is never requested for a surface. Scopes you set yourself in `agentStream.entra.scopes` are not limited by this. Workspace settings are ignored for this trust-boundary setting.",
+            "order": 8
+          },
+          "agentStream.diagnostics.detailedLog": {
+            "type": "boolean",
+            "default": false,
+            "scope": "machine",
+            "markdownDescription": "Write more to the Agent Stream log: the account label; the issuer, audience, tenant and application of each token; and the text of an error response from the surface. Off by default, because the log is a file that gets shared and an error response can carry a credential. A token itself is never logged, and what is logged still passes through redaction. Switch it on to diagnose a sign-in or a failing request, then off again. Workspace settings are ignored for this setting.",
+            "order": 9
+          },
+          "agentStream.streamIdleTimeoutSeconds": {
+            "type": "integer",
+            "default": 300,
+            "minimum": 30,
+            "maximum": 3600,
+            "scope": "machine",
+            "markdownDescription": "Longest silence, in seconds, that an answer, streamed or not, may have once it has started. After that the answer is abandoned with a message that names this setting. A model that reasons before its first word can be silent for minutes: raise this if such answers are cut off. Between 30 and 3600; **Stop** ends an answer at any time. Workspace settings are ignored for this setting.",
+            "order": 10
           }
         }
       }
@@ -175,11 +203,12 @@
     "watch": "tsc -watch -p ./",
     "lint": "tsc -p ./ --noEmit",
     "test": "npm run compile && node --test out/*.test.js",
-    "package": "npm run compile && npx --yes @vscode/vsce package --allow-missing-repository --no-dependencies -o agent-stream-vscode.vsix"
+    "package": "npm run compile && vsce package --allow-missing-repository --no-dependencies --baseContentUrl https://github.com/affinidi-ai/agent-stream/blob/main/clients/vscode-agent-stream --baseImagesUrl https://github.com/affinidi-ai/agent-stream/raw/main/clients/vscode-agent-stream -o agent-stream-vscode.vsix"
   },
   "devDependencies": {
     "@types/node": "^20.14.0",
     "@types/vscode": "^1.104.0",
+    "@vscode/vsce": "4.1.1",
     "typescript": "^5.5.0"
   }
 }

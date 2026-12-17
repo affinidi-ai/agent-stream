@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 
 import { acquireToken } from './auth';
 import { registerClaudeCode } from './claude_code';
-import { initLog, log, logError, showLog } from './log';
+import { initLog, log, logError, detailedLog, showLog } from './log';
 import { createProvider, resolveSignInConfig } from './provider';
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -26,7 +26,8 @@ export function activate(context: vscode.ExtensionContext): void {
         event.affectsConfiguration('agentStream.endpoint') ||
         event.affectsConfiguration('agentStream.modelsPath') ||
         event.affectsConfiguration('agentStream.chatPath') ||
-        event.affectsConfiguration('agentStream.allowLocalEndpoints')
+        event.affectsConfiguration('agentStream.allowLocalEndpoints') ||
+        event.affectsConfiguration('agentStream.entra')
       ) {
         log('Configuration changed; refreshing model list.');
         didChangeModels.fire();
@@ -53,7 +54,7 @@ export function activate(context: vscode.ExtensionContext): void {
         );
         if (session) {
           didChangeModels.fire();
-          log(`Signed in as ${session.account.label}.`);
+          log(detailedLog() ? `Signed in as ${session.account.label}.` : 'Signed in.');
           void vscode.window.showInformationMessage(
             `Agent Stream: signed in as ${session.account.label}.`,
           );

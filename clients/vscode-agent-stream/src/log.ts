@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 
 import { sanitizeLogMessage } from './log_sanitizer';
+import { errorForLog } from './remote_values';
 
 /**
  * Shared "Agent Stream" output channel so failures (mis-placed config, empty
@@ -17,6 +18,17 @@ export function initLog(context: vscode.ExtensionContext): vscode.OutputChannel 
     context.subscriptions.push(channel);
   }
   return channel;
+}
+
+/**
+ * Whether the log may hold details that say something about the person or come from the
+ * surface: the account label, the issuer, audience and tenant of a token, and the text of a
+ * response from the surface. Off by default; read from the person's own machine-level
+ * settings only. A token itself is never logged, whatever this says, and what is logged
+ * still passes through redaction.
+ */
+export function detailedLog(): boolean {
+  return vscode.workspace.getConfiguration('agentStream').inspect<boolean>('diagnostics.detailedLog')?.globalValue === true;
 }
 
 /** Append a timestamped, single-line-safe message to the output channel. */
@@ -42,12 +54,7 @@ export async function timed<T>(label: string, fn: () => Promise<T>): Promise<T> 
 
 /** Append an error line, including the stack/message when available. */
 export function logError(message: string, error?: unknown): void {
-  const detail =
-    error instanceof Error
-      ? (error.stack ?? error.message)
-      : error !== undefined
-        ? String(error)
-        : '';
+  const detail = errorForLog(error, detailedLog());
   log(detail ? `ERROR: ${message} — ${detail}` : `ERROR: ${message}`);
 }
 

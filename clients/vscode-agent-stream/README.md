@@ -79,9 +79,19 @@ dashboard). How the `model` you send is resolved depends on the surface's
     the extension acquire that slot's token separately (its own
     tenant/client/scopes) and forward it in the
     `X-Agent-Stream-Upstream-Authorization` header, while your front-door token
-    still rides `Authorization`. This is fully surface-driven: you only ever set
-    `agentStream.endpoint`. VS Code may prompt a second Microsoft sign-in the
-    first time you use such a model (once per distinct scope set).
+    still rides `Authorization`. This is surface-driven, within a limit you set:
+    a slot's token is requested only for a service you name in full in
+    `agentStream.entra.allowedScopePrefixes`. The default, `api://`, covers the
+    surface's own sign-in only, so a slot needs its service added once in your
+    User settings, keeping `api://`: for Microsoft 365 Copilot,
+    `"agentStream.entra.allowedScopePrefixes": ["api://", "https://graph.microsoft.com/"]`;
+    for an application in another tenant, `"api://<application id>/"`. **If you
+    used the Microsoft 365 Copilot route before this setting existed, add
+    `https://graph.microsoft.com/` now.** Until the service is named, a request
+    to such a model stops with a message that names the entry to add, and the
+    log names the scopes left out; the request is not sent without the slot's
+    token. VS Code may prompt a second Microsoft sign-in the first time you use
+    such a model (once per distinct scope set).
 
 ---
 
@@ -264,8 +274,13 @@ npm run compile
 Package a `.vsix` (optional, for distribution):
 
 ```bash
-npx @vscode/vsce package
+npm run package
 ```
+
+The packaging tool needs Node.js 22 or newer. It is a locked development dependency held at
+one version; nothing is fetched at packaging time. CI builds the same file for every change to the extension (workflow `CI`,
+job `Clients`, artifact `agent-stream-vscode`). Install that file in preference to one built on a
+laptop.
 
 Install the `.vsix` via **Extensions view → … → Install from VSIX**, or press
 `F5` in this folder to launch an Extension Development Host.
@@ -307,6 +322,28 @@ Add to your User/Machine `settings.json` (workspace settings are ignored for the
 - `agentStream.models[].model` is sent as the OpenAI `model` field (defaults to
   `id`) and must be a model the surface/provider accepts (unless the surface pins
   it with override policy `GatewayWins`).
+- `agentStream.entra.allowedScopePrefixes` (default `["api://"]`) lists the
+  services a surface may ask the Microsoft sign-in for. A scope the surface
+  publishes is requested only if it starts with one of these prefixes; a prefix
+  is `api://`, `api://<application id>/` or `https://<host>/`. The default
+  covers the surface's own sign-in. A model's second sign-in (an upstream slot)
+  is requested only for a service named in full, `https://<host>/` or
+  `api://<application id>/`, never through the bare `api://`; see the
+  dual-token note above. The list replaces the default, so keep `api://` (or
+  your own `api://<application id>/`) in it. Scopes you set yourself in
+  `agentStream.entra.scopes` are not limited by it.
+- `agentStream.diagnostics.detailedLog` (default `false`) adds to the log the
+  account label, the issuer, audience, tenant and application of each token, and
+  the text of an error response from the surface, or of a bootstrap or model list
+  that is not JSON. A token is never logged. Leave
+  it off unless you are diagnosing a problem: the log is a file that gets shared.
+- `agentStream.streamIdleTimeoutSeconds` (default `300`, from `30` to `3600`) is
+  the longest silence an answer, streamed or not, may have once it has started;
+  after it the answer is abandoned with a message. A model that reasons before its first
+  word can be silent for minutes, and an answer passed through from a provider
+  carries no keep-alive, so raise it if such answers are cut off. **Stop** ends
+  an answer at any time. Before the answer starts, the request has its own
+  300-second limit.
 
 #### Dynamic discovery from an IDE Surface (recommended — only the endpoint is needed)
 
@@ -482,6 +519,16 @@ connected folder's `.claude/settings.local.json`.
   model picker). You'll now see a progress notification and a success/error toast
   (each with a **Show Logs** button). If `agentStream.entra.scopes` is empty the
   sign-in reports it instead of failing silently.
+- **"Model "…" needs a second Microsoft sign-in for another service"** — the
+  model has an upstream slot (for example Microsoft 365 Copilot, which needs a
+  Graph token) whose service you have not named. The message gives the whole
+  `agentStream.entra.allowedScopePrefixes` value to set in your User settings,
+  for example `["api://", "https://graph.microsoft.com/"]`. Add it only if you
+  want this surface to receive a token for that service.
+- **"Agent Stream sent nothing for … seconds; the response was abandoned"** —
+  the answer started and then went silent for longer than
+  `agentStream.streamIdleTimeoutSeconds` (default 300). Raise it for a model
+  that reasons for a long time before it answers.
 - **"Could not connect to Agent Stream instance at `<url>`"** — the extension
   couldn't reach `agentStream.endpoint`: either the fetch failed at the network
   layer (DNS failure, connection refused, TLS handshake failure, timeout) or the
@@ -525,8 +572,10 @@ connected folder's `.claude/settings.local.json`.
   manifest, **VS Code's Microsoft account provider caches the previously-issued
   v1 token**, so nothing changes until you sign out: click your account (bottom
   left) → the Microsoft account → **Sign Out**, then **Developer: Reload Window**
-  and retry. Confirm on the next attempt by inspecting the token in the extension
-  output — the log line `Discovery: JWT payload = …` shows the token's `iss`.
+  and retry. Confirm on the next attempt by switching on
+  `agentStream.diagnostics.detailedLog` in your User settings: the log line
+  `Discovery: JWT metadata = …` then shows the token's `iss`. Switch it off
+  again afterwards.
 - **403 `policy_denied`** — OPA rejected the request; the user's token lacks the
   required group/role claim. Verify the App Role assignment or the optional
   `groups` claim is being emitted.
