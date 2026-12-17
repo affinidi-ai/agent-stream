@@ -10,9 +10,9 @@ changes:
       description: >-
         The VS Code extension wraps every tool result in an untrusted-data envelope before it
         goes back to the model. The envelope had no size limit, and characters a reader
-        cannot see went into it raw: DEL and C1 controls, line and paragraph separators, bidi
-        controls, zero-width characters, Unicode tag characters and the variation selectors
-        supplement. Tag characters and variation selectors can carry a whole hidden message.
+        cannot see went into it raw: control and format characters, line and paragraph
+        separators, and Unicode default-ignorable code points such as bidi controls,
+        zero-width characters, tag characters and variation selectors. Tag characters and variation selectors can carry a whole hidden message.
         Content longer than 262,144 UTF-16 code units is now cut, with `truncated` and
         `original_length` in the envelope, and those characters are written as `\uXXXX`
         escapes, so the content still parses back unchanged. Affects VS Code extension 0.5.0

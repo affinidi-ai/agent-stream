@@ -6,12 +6,13 @@ export const MAX_TOOL_RESULT_CONTENT_LENGTH = 256 * 1024;
 
 /**
  * Characters a reader cannot see, or that change how surrounding text reads, but that JSON
- * leaves raw: DEL and C1 controls, line and paragraph separators, bidi controls, zero-width
- * characters, Unicode tag characters and the variation selectors supplement. Tag characters
- * and variation selectors can carry a whole hidden message.
+ * leaves raw. Chosen by Unicode property, not by hand, so a missed range cannot slip through:
+ * control characters (DEL, C1), format characters (bidi controls, zero-width characters, tag
+ * characters, U+180E), line and paragraph separators, and every default-ignorable code point
+ * (U+034F, Hangul fillers, variation selectors). Tag characters and variation selectors can
+ * carry a whole hidden message. Visible blanks such as spaces stay raw.
  */
-const HIDDEN_CHARACTERS =
-  /[\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
+const HIDDEN_CHARACTERS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
 
 function escapeHidden(json: string): string {
   return json.replace(HIDDEN_CHARACTERS, (character) =>

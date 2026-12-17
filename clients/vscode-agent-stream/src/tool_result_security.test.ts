@@ -91,6 +91,15 @@ test('serializeToolResult writes hidden characters as escapes that round-trip', 
     '\ufeff', // zero-width no-break space
     '\u{e0041}', // tag latin capital A
     '\u{e0100}', // variation selector 17
+    '\u180e', // Mongolian vowel separator
+    '\u034f', // combining grapheme joiner
+    '\u00ad', // soft hyphen
+    '\u115f', // Hangul choseong filler
+    '\u3164', // Hangul filler
+    '\uffa0', // halfwidth Hangul filler
+    '\ufe0f', // variation selector 16
+    '\ufff9', // interlinear annotation anchor
+    '\u{1d173}', // musical symbol begin beam
   ];
   const text = `visible${hidden.join('')}end`;
   const serialized = serializeToolResult([{ value: text }]);
@@ -108,4 +117,11 @@ test('serializeToolResult keeps ordinary text, emoji and non-Latin scripts raw',
   assert.equal(serialized.includes('\u65e5\u672c\u8a9e'), true);
   assert.equal(serialized.includes('\u{1f600}'), true);
   assert.equal((JSON.parse(serialized) as ToolResultEnvelope).content, text);
+});
+
+test('serializeToolResult leaves visible spaces raw', () => {
+  const text = 'a b\u00a0c\u3000d';
+  const serialized = serializeToolResult([{ value: text }]);
+
+  assert.equal(serialized.includes(text), true);
 });
