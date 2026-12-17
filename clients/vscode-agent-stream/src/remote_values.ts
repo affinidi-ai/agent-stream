@@ -205,8 +205,11 @@ export function entryFromSignedInList<P extends { id: string }, F extends { id: 
   model: string,
   listed: readonly P[],
   fallbacks: readonly F[],
+  complete = true,
 ): { published?: P; fallback?: F } {
-  const entry = dispatchEntry(model, listed.find((candidate) => candidate.id === model), fallbacks);
+  const found = listed.find((candidate) => candidate.id === model);
+  requirePublishedOrCompleteList(model, found, complete);
+  const entry = dispatchEntry(model, found, fallbacks);
   return entry.published !== undefined || entry.fallback !== undefined || listed.length === 0 ? entry : { published: listed[0] };
 }
 
@@ -260,6 +263,43 @@ const MAX_SLOT_REFERENCE_LENGTH = 100;
 
 /** A model's upstream slot reference that is present but cannot be read. It never matches a slot. */
 export const UNREADABLE_SLOT: unique symbol = Symbol('unreadable upstream slot reference');
+
+/** Most models read from one catalogue. A longer catalogue is cut, and the list is then incomplete. */
+export const MAX_CATALOG_MODELS = 500;
+
+/**
+ * A model is missing from a catalogue that was cut at `MAX_CATALOG_MODELS`. It may still be
+ * published past the cut, with a second sign-in, so the connector cannot tell how to send it and
+ * does not send it.
+ */
+export class IncompleteCatalogError extends Error {
+  constructor(model: string) {
+    super(
+      `The IDE Surface publishes more than ${MAX_CATALOG_MODELS} models, more than the connector reads, so it cannot ` +
+        `tell how to send '${model}'. The request was not sent. Ask the surface's administrator to publish fewer models.`,
+    );
+    this.name = 'IncompleteCatalogError';
+  }
+}
+
+/** Throws `IncompleteCatalogError` when `model` is not in a list that was cut, as it may be published past the cut. */
+export function requirePublishedOrCompleteList(model: string, published: unknown, complete: boolean): void {
+  if (published === undefined && !complete) {
+    throw new IncompleteCatalogError(model);
+  }
+}
+
+/**
+ * The upstream slot a catalogue entry names, from its `agent_stream` block. No block names no
+ * slot. A block that is present but not an object cannot be read, so neither can its slot, and
+ * the model is not sent: reading it as "no slot" would drop the second sign-in it may ask for.
+ */
+export function blockSlotReference(block: unknown): string | typeof UNREADABLE_SLOT | undefined {
+  if (block === undefined || block === null) {
+    return undefined;
+  }
+  return isRecord(block) ? slotReference(block.upstream_auth_id) : UNREADABLE_SLOT;
+}
 
 /**
  * The upstream slot a published model names, from its `upstream_auth_id`. Absent, or null as a

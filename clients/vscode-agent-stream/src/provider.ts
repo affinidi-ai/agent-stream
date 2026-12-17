@@ -15,11 +15,13 @@ import {
 import { OpenAITool, streamChatCompletion, toOpenAIMessages } from './chat';
 import { log, logError, timed } from './log';
 import {
+  IncompleteCatalogError,
   UNREADABLE_SLOT,
   dispatchEntry,
   entryFromSignedInList,
   listBeforeDispatch,
   referencedSlot,
+  requirePublishedOrCompleteList,
   requiredUpstreamSignIn,
   upstreamSignIn,
 } from './remote_values';
@@ -50,7 +52,13 @@ const DEFAULT_MAX_OUTPUT_TOKENS = 8192;
  * `signedIn` is true only for a list the surface gave with the person's sign-in:
  * only such a list can say that the surface does not publish a model.
  */
-let discoveredSnapshot: { base: string; signedIn: boolean; modelsById: ReadonlyMap<string, DiscoveredModel> } | null = null;
+let discoveredSnapshot: {
+  base: string;
+  signedIn: boolean;
+  /** False when the catalogue was cut at `MAX_CATALOG_MODELS`: a model missing from it may still be published. */
+  complete: boolean;
+  modelsById: ReadonlyMap<string, DiscoveredModel>;
+} | null = null;
 
 /**
  * The IDE Surface bootstrap document from the last discovery, cached so a chat
@@ -114,10 +122,15 @@ function sanitizeScope(raw: string): string {
 }
 
 /** Replace the discovery cache atomically and scope it to the Access Point that produced it. */
-function updateDiscoveredSnapshot(base: string, discovered: DiscoveredModel[], signedIn: boolean): void {
+function updateDiscoveredSnapshot(
+  base: string,
+  discovered: DiscoveredModel[] & { readonly complete?: boolean },
+  signedIn: boolean,
+): void {
   discoveredSnapshot = {
     base,
     signedIn,
+    complete: discovered.complete !== false,
     modelsById: new Map(discovered.map((model) => [model.id, model])),
   };
 }
@@ -379,6 +392,13 @@ export function createProvider(
       const requestAccessPoint = accessPoint();
       const fallbacks = configuredModels();
       let entry = dispatchEntry(model.id, discoveredModelFor(requestAccessPoint, model.id), fallbacks);
+      // A model missing from a catalogue that was cut may be published past the cut, with a
+      // second sign-in, so its static entry is not used in its place.
+      requirePublishedOrCompleteList(
+        model.id,
+        entry.published,
+        discoveredSnapshot?.base === requestAccessPoint ? discoveredSnapshot.complete : true,
+      );
 
       const missing = missingConfig(entry.fallback ?? { id: model.id });
       if (missing.length > 0) {
@@ -412,7 +432,7 @@ export function createProvider(
             fetchCatalog(requestAccessPoint, session.accessToken, bootstrap.models_path),
           );
           updateDiscoveredSnapshot(requestAccessPoint, discovered, true);
-          entry = entryFromSignedInList(model.id, discovered, fallbacks);
+          entry = entryFromSignedInList(model.id, discovered, fallbacks, discovered.complete);
           if (entry.published && entry.published.id !== model.id) {
             log(
               `Selected fallback model '${model.id}' is not in the IDE catalogue; ` +
@@ -420,6 +440,10 @@ export function createProvider(
             );
           }
         } catch (error) {
+          if (error instanceof IncompleteCatalogError) {
+            logError('Authenticated discovery', error);
+            throw error;
+          }
           logError('Authenticated discovery failed', error);
           if (!entry.fallback) {
             throw new Error(

@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  IncompleteCatalogError,
+  UNREADABLE_SLOT,
+  blockSlotReference,
   byAllowedService,
   dispatchEntry,
   entryFromSignedInList,
@@ -9,6 +12,7 @@ import {
   namedScopePrefixes,
   normaliseBootstrap,
   referencedSlot,
+  requirePublishedOrCompleteList,
   requiredUpstreamSignIn,
   scopePrefixes,
   serviceOf,
@@ -171,4 +175,27 @@ test('a fallback entry is used only once a signed-in model list leaves its id ou
   assert.deepEqual(entryFromSignedInList('gpt-4o', [published], fallbacks), { fallback: { id: 'gpt-4o' } });
   assert.deepEqual(entryFromSignedInList('other', [published], fallbacks), { published });
   assert.deepEqual(entryFromSignedInList('other', [], fallbacks), { fallback: undefined });
+});
+
+test('blockSlotReference reads the slot only from an agent_stream object', () => {
+  assert.equal(blockSlotReference(undefined), undefined);
+  assert.equal(blockSlotReference(null), undefined);
+  assert.equal(blockSlotReference({}), undefined);
+  assert.equal(blockSlotReference({ upstream_auth_id: 'm365' }), 'm365');
+  assert.equal(blockSlotReference({ upstream_auth_id: 42 }), UNREADABLE_SLOT);
+  for (const malformed of ['{"upstream_auth_id":"m365"}', ['m365'], 7, true]) {
+    assert.equal(blockSlotReference(malformed), UNREADABLE_SLOT, JSON.stringify(malformed));
+  }
+});
+
+test('a model missing from a catalogue that was cut is not sent', () => {
+  const published = { id: 'm365' };
+  const fallbacks = [{ id: 'other' }];
+
+  assert.throws(() => entryFromSignedInList('other', [published], fallbacks, false), IncompleteCatalogError);
+  assert.throws(() => requirePublishedOrCompleteList('other', undefined, false), IncompleteCatalogError);
+  assert.deepEqual(entryFromSignedInList('m365', [published], fallbacks, false), { published });
+  assert.deepEqual(entryFromSignedInList('other', [published], fallbacks, true), { fallback: { id: 'other' } });
+  assert.doesNotThrow(() => requirePublishedOrCompleteList('other', undefined, true));
+  assert.doesNotThrow(() => requirePublishedOrCompleteList('m365', published, false));
 });

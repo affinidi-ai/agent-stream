@@ -1,7 +1,15 @@
 import * as vscode from 'vscode';
 
 import { readBodyStart, readBodyText } from './bounded_body';
-import { SurfaceTextError, UNREADABLE_SLOT, messageForLog, normaliseBootstrap, slotReference, surfaceJson } from './remote_values';
+import {
+  MAX_CATALOG_MODELS,
+  SurfaceTextError,
+  UNREADABLE_SLOT,
+  blockSlotReference,
+  messageForLog,
+  normaliseBootstrap,
+  surfaceJson,
+} from './remote_values';
 import { log, detailedLog } from './log';
 import { resolveEndpointUrl, secureFetch, validateEndpointBase } from './security';
 
@@ -293,7 +301,7 @@ export function mapEntry(entry: IdeModelEntry): DiscoveredModel {
     // agentic Copilot modes keep working; narrow only when hints are present.
     toolCalling: caps.length === 0 ? true : hasCapability(caps, /tool|function/i),
     imageInput: hasCapability(caps, /vision|image/i),
-    upstreamAuthId: slotReference(ext.upstream_auth_id),
+    upstreamAuthId: blockSlotReference(raw),
   };
 }
 
@@ -358,11 +366,14 @@ export class SurfaceNotFoundError extends Error {
   }
 }
 
+/** A catalogue as read: `complete` is false when it was cut at `MAX_CATALOG_MODELS`. */
+export type Catalog = DiscoveredModel[] & { readonly complete: boolean };
+
 export async function fetchCatalog(
   base: string,
   accessToken?: string,
   bootstrapPath?: string,
-): Promise<DiscoveredModel[]> {
+): Promise<Catalog> {
   if (!base) {
     throw new Error('Set "agentStream.endpoint" to your IDE Surface Access Point URL.');
   }
@@ -409,10 +420,14 @@ export async function fetchCatalog(
   }
   const payload = await readJsonDocument(response);
   const data: unknown[] = isRecord(payload) && Array.isArray(payload.data) ? payload.data : [];
-  const models = data
-    .filter((e): e is IdeModelEntry => isRecord(e) && typeof e.id === 'string' && e.id.length > 0 && e.id.length <= 200)
-    .slice(0, 500)
-    .map(mapEntry);
-  log(`Discovery ← ${models.length} model(s) from IDE Surface.`);
-  return models;
+  const entries = data.filter(
+    (e): e is IdeModelEntry => isRecord(e) && typeof e.id === 'string' && e.id.length > 0 && e.id.length <= 200,
+  );
+  const complete = entries.length <= MAX_CATALOG_MODELS;
+  const models = entries.slice(0, MAX_CATALOG_MODELS).map(mapEntry);
+  log(
+    `Discovery ← ${models.length} model(s) from IDE Surface` +
+      (complete ? '.' : `; the catalogue lists ${entries.length}, so it was cut at ${MAX_CATALOG_MODELS}.`),
+  );
+  return Object.assign(models, { complete });
 }
