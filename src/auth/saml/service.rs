@@ -684,6 +684,14 @@ fn check_signature_covers_the_response(xml: &str) -> Result<()> {
         let (mut id, mut uri, mut algorithm) = (None, None, None);
         for attribute in element.attributes() {
             let attribute = attribute.context("Failed to read a SAML response attribute")?;
+            // A namespace declaration such as `xmlns:id` names a prefix, not an ID.
+            if attribute
+                .key
+                .as_namespace_binding()
+                .is_some()
+            {
+                continue;
+            }
             let key = attribute.key.local_name();
             let value = attribute
                 .decoded_and_normalized_value(quick_xml::XmlVersion::Implicit1_0, reader.decoder())
@@ -1791,6 +1799,164 @@ mod tests {
                 error
                     .to_string()
                     .contains("not signed"),
+                "{error}"
+            );
+        }
+
+        #[test]
+        fn a_namespace_prefix_named_id_is_not_an_id() {
+            let xml = format!(
+                r#"<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" xmlns:id="urn:example:ids" ID="_response"><saml:Issuer>idp</saml:Issuer><saml:Assertion xmlns:id="urn:example:ids" ID="_assertion" xmlns:ID="urn:example:ids"><saml:Issuer>idp</saml:Issuer>{}<saml:Subject/></saml:Assertion></samlp:Response>"#,
+                enveloped("#_assertion")
+            );
+            check_signature_covers_the_response(&xml).unwrap();
+        }
+    }
+
+    /// Whole responses, signed here with a throwaway key, taken through `validate_response`.
+    mod signed_responses {
+        use super::*;
+        use base64::Engine;
+        use openssl::asn1::Asn1Time;
+        use openssl::bn::BigNum;
+        use openssl::hash::MessageDigest;
+        use openssl::rsa::Rsa;
+        use openssl::x509::X509NameBuilder;
+
+        const ACS: &str = "https://sp.example.test/saml/acs";
+        const SP: &str = "https://sp.example.test";
+        const IDP: &str = "https://idp.example.test";
+        const REQUEST_ID: &str = "_request-1";
+
+        struct TestIdp {
+            key_der: Vec<u8>,
+            cert: X509,
+        }
+
+        fn test_idp() -> TestIdp {
+            let key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
+            let mut name = X509NameBuilder::new().unwrap();
+            name.append_entry_by_text("CN", "test idp")
+                .unwrap();
+            let name = name.build();
+            let serial = BigNum::from_u32(1)
+                .unwrap()
+                .to_asn1_integer()
+                .unwrap();
+            let mut cert = X509::builder().unwrap();
+            cert.set_version(2).unwrap();
+            cert.set_serial_number(&serial)
+                .unwrap();
+            cert.set_subject_name(&name)
+                .unwrap();
+            cert.set_issuer_name(&name)
+                .unwrap();
+            cert.set_pubkey(&key).unwrap();
+            cert.set_not_before(&Asn1Time::days_from_now(0).unwrap())
+                .unwrap();
+            cert.set_not_after(&Asn1Time::days_from_now(1).unwrap())
+                .unwrap();
+            cert.sign(&key, MessageDigest::sha256())
+                .unwrap();
+            TestIdp {
+                key_der: key
+                    .private_key_to_der()
+                    .unwrap(),
+                cert: cert.build(),
+            }
+        }
+
+        /// A service that trusts the test identity provider and has `REQUEST_ID` outstanding.
+        fn service(idp: &TestIdp) -> SamlService {
+            let config: SamlConfig = serde_json::from_value(serde_json::json!({
+                "idp_entity_id": IDP,
+                "idp_sso_url": "https://idp.example.test/sso",
+                "sp_entity_id": SP,
+                "sp_acs_url": ACS,
+                "idp_cert_path": "unused",
+                "sign_requests": false,
+            }))
+            .unwrap();
+            let service = SamlService {
+                config,
+                idp_cert_thumbprints: vec![cert_sha256_thumbprint(&idp.cert).unwrap()],
+                idp_cert_ders: vec![CertificateDer::from(idp.cert.to_der().unwrap())],
+                sp_key: None,
+                sp_cert: None,
+                pending_requests: DashMap::new(),
+            };
+            service
+                .pending_requests
+                .insert(REQUEST_ID.to_string(), Utc::now() + Duration::minutes(5));
+            service
+        }
+
+        /// An empty signature over the element with this `ID`, for `sign` to fill in.
+        fn signature_template(id: &str) -> String {
+            format!(
+                r##"<ds:Signature xmlns:ds="http://www.w3.org/2000/09/xmldsig#"><ds:SignedInfo><ds:CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/><ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/><ds:Reference URI="#{id}"><ds:Transforms><ds:Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/><ds:Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/></ds:Transforms><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><ds:DigestValue></ds:DigestValue></ds:Reference></ds:SignedInfo><ds:SignatureValue></ds:SignatureValue></ds:Signature>"##
+            )
+        }
+
+        fn assertion(name_id: &str) -> String {
+            format!(
+                r#"<saml:Assertion ID="_assertion" Version="2.0" IssueInstant="2026-01-01T00:00:00Z"><saml:Issuer>{IDP}</saml:Issuer>{}<saml:Subject><saml:NameID>{name_id}</saml:NameID><saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer"><saml:SubjectConfirmationData InResponseTo="{REQUEST_ID}" Recipient="{ACS}" NotOnOrAfter="2099-01-01T00:00:00Z"/></saml:SubjectConfirmation></saml:Subject><saml:Conditions NotBefore="2020-01-01T00:00:00Z" NotOnOrAfter="2099-01-01T00:00:00Z"><saml:AudienceRestriction><saml:Audience>{SP}</saml:Audience></saml:AudienceRestriction></saml:Conditions></saml:Assertion>"#,
+                signature_template("_assertion")
+            )
+        }
+
+        fn response(
+            extensions: &str,
+            assertion: &str,
+        ) -> String {
+            format!(
+                r#"<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_response" Version="2.0" IssueInstant="2026-01-01T00:00:00Z" Destination="{ACS}" InResponseTo="{REQUEST_ID}"><saml:Issuer>{IDP}</saml:Issuer>{extensions}<samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status>{assertion}</samlp:Response>"#
+            )
+        }
+
+        /// Sign the first signature template in `xml` with the identity provider's key, add its
+        /// certificate to that signature and encode the response as the ACS receives it.
+        fn sign(
+            idp: &TestIdp,
+            xml: &str,
+        ) -> String {
+            let signed = Crypto::sign_xml(xml, &idp.key_der).unwrap();
+            let cert = base64::engine::general_purpose::STANDARD.encode(idp.cert.to_der().unwrap());
+            let key_info = format!(
+                "</ds:SignatureValue><ds:KeyInfo><ds:X509Data><ds:X509Certificate>{cert}</ds:X509Certificate></ds:X509Data></ds:KeyInfo>"
+            );
+            base64::engine::general_purpose::STANDARD.encode(signed.replacen("</ds:SignatureValue>", &key_info, 1))
+        }
+
+        #[test]
+        fn a_response_whose_assertion_the_identity_provider_signed_signs_in() {
+            let idp = test_idp();
+            let saml_response = sign(&idp, &response("", &assertion("user@idp.example.test")));
+            let assertion = service(&idp)
+                .validate_response(&saml_response, Some(REQUEST_ID))
+                .unwrap();
+            let name_id = assertion
+                .subject
+                .and_then(|subject| subject.name_id)
+                .map(|name_id| name_id.value);
+            assert_eq!(name_id.as_deref(), Some("user@idp.example.test"));
+        }
+
+        #[test]
+        fn a_signed_element_ahead_of_an_unsigned_assertion_does_not_sign_in() {
+            let idp = test_idp();
+            let signed_element = format!(
+                r#"<samlp:Extensions><x:Signed xmlns:x="urn:example:other" ID="_other">{}</x:Signed></samlp:Extensions>"#,
+                signature_template("_other")
+            );
+            let saml_response = sign(&idp, &response(&signed_element, &assertion("admin@idp.example.test")));
+            let error = service(&idp)
+                .validate_response(&saml_response, Some(REQUEST_ID))
+                .unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("first signature is not on the Response or its Assertion"),
                 "{error}"
             );
         }

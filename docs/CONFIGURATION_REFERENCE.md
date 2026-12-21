@@ -362,7 +362,8 @@ read.
 
 Encrypted assertions and SAML single logout are not supported. `"require_encrypted_assertions": true`
 refuses startup; set it to `false` or remove it, and configure the identity provider to send
-unencrypted signed assertions. A SAML response that carries an encrypted assertion is refused at
+unencrypted signed assertions. Where the signature must sit is in
+[`DASHBOARD_SIGN_IN.md`](DASHBOARD_SIGN_IN.md#saml-sign-in). A SAML response that carries an encrypted assertion is refused at
 sign-in, and the log says "encrypted SAML assertions are not supported". A non-null
 `"idp_slo_url"` refuses startup; remove it. Signing out
 ends the dashboard session only; see the accepted risk in
