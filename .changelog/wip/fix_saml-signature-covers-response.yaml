@@ -3,7 +3,7 @@ changes:
   breaking: []
   security:
     - timestamp: '2026-12-21T16:00:00.000Z'
-      title: ⭐ Accept a SAML response only when its signature covers the assertion used for sign-in
+      title: ⭐ Accept a SAML response only when its signature covers the assertion
       description: >-
         SAML sign-in checked that the first signature in a response verified with the identity
         provider's key, but not that it covered the assertion used for sign-in. The service now
