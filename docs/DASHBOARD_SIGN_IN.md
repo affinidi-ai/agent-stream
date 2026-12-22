@@ -86,6 +86,13 @@ SAML mode uses SP-initiated sign-in against the identity provider configured in
   names, so a response cannot be completed in a different browser, and clears it after a
   successful sign-in.
 - A response that does not validate answers `401`.
+- The signature the ACS checks is the first in the response. It must sit directly in the
+  `Response` or in its one `Assertion`, and have one `Reference` naming that element's `ID`,
+  with only enveloped-signature and canonicalization transforms. A response carrying another
+  `Response`, an `Assertion` below the top level, or the same `ID` twice is refused. An
+  identity provider that signs the response, the assertion or both meets this. A refused
+  response is logged with the reason, for example "SAML response's first signature is not on
+  the Response or its Assertion".
 - The first SAML sign-in provisions the user. SAML users are approved at once; the very
   first user on the appliance is the primary `administrator`, and anyone else takes the role
   `role_mapping` maps their role value to. A person with no mapped value takes `default_role`

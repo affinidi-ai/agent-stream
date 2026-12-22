@@ -1,0 +1,18 @@
+branch: fix/saml-signature-covers-response
+changes:
+  breaking: []
+  security:
+    - timestamp: '2026-12-21T16:00:00.000Z'
+      title: ⭐ Accept a SAML response only when its signature covers the assertion
+      description: >-
+        Affects 1.0.3 and earlier, fixed in the next release. SAML sign-in checked that the first
+        signature in a response verified with the identity
+        provider's key, but not that it covered the assertion used for sign-in. The service now
+        accepts only a first signature that sits on the Response or its Assertion and references
+        that element through enveloped-signature and canonicalization transforms, and refuses
+        nested Responses, an Assertion below the top level and an ID given twice. Responses from
+        identity providers that sign the Response, the Assertion or both are unaffected.
+  added: []
+  changed: []
+  fixed: []
+  removed: []
