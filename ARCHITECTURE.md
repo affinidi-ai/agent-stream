@@ -319,9 +319,13 @@ Loading stored records is the one deliberate exception to failing closed. A reco
 cannot be read, decrypted or parsed at startup or promotion is skipped, logged at `ERROR` and
 counted in `agent_stream_storage_load_errors_total`, favouring availability as Agent Gateway
 does. A Surface or appliance-wide set that references a skipped policy definition still
-denies, but a skipped appliance-wide assignments document leaves no appliance-wide policy
-enforced, so alert on that counter. A gateway this instance already enforces keeps its
-enforcement when its record cannot be read on promotion, so Fabric traffic to it is denied
+denies, so alert on that counter. The appliance-wide assignments document is outside the
+exception: stored but unreadable, it is not read as "nothing assigned", and an instance
+with no assignments from an earlier read denies every request on every Surface type until
+the assignments are saved again
+([appliance-wide enforcement](docs/POLICY.md#appliance-wide-enforcement)). A gateway this
+instance already enforces keeps its enforcement when its record cannot be read on
+promotion, so Fabric traffic to it is denied
 ([what promotion does](docs/CONFIGURATION_RELOAD.md#what-promotion-does)). A store that
 cannot be read at all holds readiness back, as does an access token record that cannot be
 read or a dashboard settings file that cannot be parsed, since the settings carry the metrics

@@ -2055,7 +2055,8 @@ pub async fn run_axum_proxy(
         }
 
         // Appliance-wide (global) policy assignments: compile the global policy
-        // sets so they are enforced on every surface of a type from boot.
+        // sets so they are enforced on every surface of a type from boot. A
+        // stored document that cannot be read denies instead of enforcing nothing.
         let global_policy_store = match crate::policies::FileSystemGlobalPolicyStore::new(
             bootstrap_config
                 .storage_paths
@@ -2070,15 +2071,16 @@ pub async fn run_axum_proxy(
                 None
             }
         };
-        if let Some(ref store) = global_policy_store {
-            let assignments = store.get().await;
-            if let Err(e) = crate::pipes::PIPE_POLICY_MANAGER
-                .refresh_global(&assignments)
-                .await
-            {
-                warn!("Failed to compile appliance-wide policy sets: {}", e);
-            }
-        }
+        crate::pipes::PIPE_POLICY_MANAGER
+            .load_global_at_startup(
+                global_policy_store.as_deref(),
+                std::path::Path::new(
+                    &bootstrap_config
+                        .storage_paths
+                        .global_policies,
+                ),
+            )
+            .await;
 
         // Create PipeRouteManager for dynamic route registration
         let pipe_route_manager: Option<Arc<crate::pipes::PipeRouteManager>> = pipe_store.as_ref().map(|_| {

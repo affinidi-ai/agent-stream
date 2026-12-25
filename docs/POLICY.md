@@ -41,15 +41,17 @@ Every layer combines **deny-overrides** and fails closed: any deny, evaluation e
 missing engine, or missing, disabled, or uncompilable referenced definition denies. A
 deny at an earlier layer is final; a later allow cannot override it.
 
-Loading the stored policy records is the exception. A policy definition or the
-appliance-wide assignments document that cannot be read, decrypted or parsed at startup or
-promotion is skipped, logged at `ERROR` and counted in
+Loading a stored policy definition is the exception. One that cannot be read, decrypted or
+parsed at startup or promotion is skipped, logged at `ERROR` and counted in
 `agent_stream_storage_load_errors_total`, favouring availability. A layer that references a
-skipped definition still denies, but a skipped assignments document leaves no appliance-wide
-set enforced; alert on that counter
+skipped definition still denies; alert on that counter
 ([CONFIGURATION_RELOAD.md](CONFIGURATION_RELOAD.md#what-promotion-does)). A gateway this
 instance already enforces keeps its enforcement when its record cannot be read on promotion,
 so Fabric traffic to it is denied rather than skipping policy.
+
+The appliance-wide assignments document is not part of that exception. One that is stored
+but cannot be read is never treated as "nothing assigned": see
+[Appliance-wide enforcement](#appliance-wide-enforcement).
 
 The layers each path runs, in order:
 
@@ -502,6 +504,27 @@ The set fails closed. If an enforced (not monitor-only) assignment names a defin
 is missing, disabled, empty, or does not compile, every request of that type (for `ide`,
 every dispatch) is denied and recorded as `missing_engine`. Deleting a definition does not remove it from the
 assignments, so delete or replace the assignment first.
+
+The assignments document fails closed as well. An appliance that never saved assignments has
+no document, enforces no appliance-wide set, and allows. A document that is stored but
+cannot be read, decrypted or parsed is different, because what it assigns is unknown:
+
+- **At startup**, or when the store cannot be opened while the document is on disk, no set
+  can be compiled. Every request on every type (`llm`, `ide` and `appliance`) is denied and
+  recorded as `missing_engine`, until an operator saves the assignments again with
+  `PUT /v1/policy-assignments` on that instance or a later re-read succeeds. A store that
+  could not be opened stays unavailable until the storage is fixed and the instance
+  restarted.
+- **On a later re-read**, as on a promotion, an instance keeps enforcing the assignments it
+  read before, and recompiles them when a definition changes. If it had read none, it denies
+  as at startup, because a document saved since may assign a policy.
+
+While the document cannot be read, `GET /v1/policy-assignments` and the impact report answer
+`500` instead of an empty list, and editing any definition needs `policies.publish`. The
+unread document is logged at `ERROR`, and each time requests start to be denied is counted
+in `agent_stream_storage_load_errors_total` with entity `global_policy` and reason
+`enforcement_unavailable`. The saved assignments replace the unreadable document, so assign
+every policy that should be enforced, not only the one being changed.
 
 `PUT /v1/policy-assignments` rejects with `400` a definition that does not exist, whose
 `policy_type` does not match the key, or that is tenant-owned. A tenant-scoped access token

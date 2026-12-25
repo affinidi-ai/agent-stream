@@ -1,0 +1,31 @@
+branch: fix/global-policy-unreadable-fails-closed
+changes:
+  added: []
+  changed: []
+  fixed: []
+  removed: []
+  security:
+    - timestamp: '2026-12-25T19:06:00.000Z'
+      title: Deny requests when the appliance-wide assignments cannot be read
+      description: >-
+        Affects 1.0.3 and earlier, fixed in the next release. An appliance-wide policy
+        assignments document that was stored but could not be read, decrypted or parsed was
+        skipped and treated as if nothing was assigned, so no appliance-wide policy was
+        enforced and the assignments API answered with an empty list. This was the documented
+        behaviour since 1.0.1. It now fails closed, which can stop traffic: at startup, an
+        unreadable assignments document makes every request on every Surface type (llm, ide
+        and the Fabric) be denied and recorded as missing_engine, until an operator saves the
+        assignments again with PUT /v1/policy-assignments on that instance or a later re-read
+        succeeds. The save replaces the unreadable document, so it has to name every policy
+        that should be enforced. An instance that read assignments earlier, such as a Standby
+        promoted when the document can no longer be read, keeps enforcing those and recompiles
+        them when a definition changes; if it had read none, it denies as at startup. While
+        the document cannot be read, GET /v1/policy-assignments and the policy impact report
+        answer 500 instead of an empty list, and editing any policy definition needs
+        policies.publish. A store that cannot be opened while a document is on disk denies
+        the same way until the storage is fixed and the instance restarted. The unread
+        document is logged at ERROR, and each time requests start to be denied is counted in
+        agent_stream_storage_load_errors_total with entity global_policy and reason
+        enforcement_unavailable. An appliance that never saved assignments has no document
+        and is not affected.
+  breaking: []
