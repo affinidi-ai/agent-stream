@@ -139,8 +139,10 @@ risk is recorded in
 [`docs/PROVIDERS_AND_CREDENTIALS.md`](docs/PROVIDERS_AND_CREDENTIALS.md#reading-a-secret-back).
 The deliberate exception is loading stored records: one that cannot be read, decrypted or
 parsed is skipped and counted in `agent_stream_storage_load_errors_total` rather than
-failing closed, so a skipped appliance-wide assignments document leaves no appliance-wide
-policy enforced. See [`ARCHITECTURE.md`](ARCHITECTURE.md#invariants).
+failing closed. The appliance-wide assignments document is outside that exception: stored
+but unreadable, it denies requests on every Surface type until it is saved again, unless
+the instance still enforces assignments from an earlier read.
+See [`ARCHITECTURE.md`](ARCHITECTURE.md#invariants).
 
 ### Where the detail lives
 

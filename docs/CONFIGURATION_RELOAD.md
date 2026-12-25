@@ -246,12 +246,16 @@ On `SIGUSR1` the instance reports `503` at once, then:
    including one that is not valid UTF-8, is logged and does not hold readiness back: an
    unparseable request log starts empty, as at startup, while the system metrics history
    and the provisioning config keep what the instance already has. A single stored
-   record, such as a policy definition or the appliance-wide assignments, that
+   record, such as a policy definition, that
    cannot be read, decrypted or parsed is skipped (a gateway engine is the exception in
    step 3): the instance goes ready without it,
    logs the file at `ERROR` and counts it in `agent_stream_storage_load_errors_total`.
    This matches Agent Gateway and favours availability, so a skipped policy record is
-   not enforced; alert on that counter,
+   not enforced; alert on that counter. Appliance-wide assignments that cannot be read do
+   not hold readiness back either, but they are not treated as absent: the instance keeps
+   enforcing the assignments it read before, and when it had read none it denies requests
+   on every Surface type until the assignments are saved again
+   ([POLICY.md](POLICY.md#appliance-wide-enforcement)),
 5. migrates the credentials integrations still store inline to the secrets store, then pins
    the destination of each integration whose references have no pin yet
    ([INTEGRATIONS.md](INTEGRATIONS.md#secrets-in-integration-configuration)). A failure here is
