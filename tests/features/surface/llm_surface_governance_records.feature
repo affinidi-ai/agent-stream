@@ -80,6 +80,51 @@ Feature: LLM Surface governance records
     And the latest governance record contains completion "Streamed answer"
     And provider "bravo" received a streaming chat completion request with usage enabled
 
+  Scenario: An answer served from the response cache is recorded with the request that filled the cache
+    Given provider "bravo" can return chat completions
+    And the operator can use the Admin API
+    And the operator has published LLM Surface "governed-chat" for route "/governed-chat" targeting provider "bravo"
+    And governance recording is enabled with body capture for LLM Surface "governed-chat"
+    And LLM Surface "governed-chat" uses an exact response cache for 60 seconds
+    And the caller has cached chat prompt "Explain the policy" through LLM Surface "governed-chat"
+    When the caller sends chat prompt "Explain the policy" to LLM Surface "governed-chat"
+    Then the caller receives a successful chat completion from provider "bravo"
+    And the response reports a cache hit
+    And LLM Surface "governed-chat" has a governance record for each of its 2 answers
+    And the governance record of the cached answer reports no provider call and no spend
+    And the governance record of the cached answer names the trace of the request that filled the cache
+    And the governance record of the cached answer contains prompt "Explain the policy" and completion "hello from bravo"
+    And provider "bravo" received 1 chat completion request
+
+  Scenario: A streamed answer served from the response cache is recorded
+    Given provider "bravo" can stream chat completion "Streamed answer"
+    And the operator can use the Admin API
+    And the operator has published LLM Surface "streaming-chat" for route "/streaming-chat" targeting provider "bravo"
+    And governance recording includes streamed interactions for LLM Surface "streaming-chat"
+    And LLM Surface "streaming-chat" uses an exact response cache for 60 seconds
+    And the caller has completed streamed chat prompt "Stream this" through LLM Surface "streaming-chat"
+    When the caller requests streamed chat prompt "Stream this" from LLM Surface "streaming-chat"
+    Then the caller receives an OpenAI-compatible event stream containing "Streamed answer"
+    And the response reports a cache hit
+    And LLM Surface "streaming-chat" has a governance record for each of its 2 answers
+    And the governance record of the cached answer reports no provider call and no spend
+    And the governance record of the cached answer names the trace of the request that filled the cache
+    And the governance record of the cached answer contains prompt "Stream this" and completion "Streamed answer"
+    And provider "bravo" received 1 chat completion request
+
+  Scenario: The record of a cached answer continues the verifiable chain
+    Given provider "bravo" can return chat completions
+    And the operator can use the Admin API
+    And the operator has published LLM Surface "governed-chat" for route "/governed-chat" targeting provider "bravo"
+    And governance recording is enabled with body capture for LLM Surface "governed-chat"
+    And LLM Surface "governed-chat" uses an exact response cache for 60 seconds
+    And the caller has completed chat prompt "First question" through LLM Surface "governed-chat"
+    And the caller has completed chat prompt "First question" through LLM Surface "governed-chat"
+    When the operator verifies the governance record chain for LLM Surface "governed-chat"
+    Then governance chain verification succeeds
+    And the governance record chain contains 2 records
+    And provider "bravo" received 1 chat completion request
+
   Scenario: Recording remains off unless enabled for the LLM Surface
     Given provider "bravo" can return chat completions
     And the operator can use the Admin API

@@ -55,12 +55,30 @@ struct CacheEntry {
 }
 
 /// Immutable identity and display metadata for the target that produced a
-/// cached response. The identity is a digest and contains no secret material.
+/// cached response, and the call that filled the entry. The identity is a
+/// digest and contains no secret material.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CacheProvenance {
     pub target_identity: String,
     pub provider: String,
     pub model: String,
+    /// Trace id of the call whose answer the entry holds; `None` when the
+    /// entry was stored without one.
+    pub source_trace_id: Option<String>,
+}
+
+impl CacheProvenance {
+    /// This provenance for an entry filled by the call traced as `trace_id`.
+    /// An empty id names no call.
+    pub fn filled_by(
+        &self,
+        trace_id: &str,
+    ) -> Self {
+        Self {
+            source_trace_id: (!trace_id.is_empty()).then(|| trace_id.to_string()),
+            ..self.clone()
+        }
+    }
 }
 
 /// A cache hit: the stored response plus the spend, tokens, and target
@@ -72,6 +90,36 @@ pub struct CacheHit {
     pub saved_input_tokens: u64,
     pub saved_output_tokens: u64,
     pub provenance: CacheProvenance,
+    /// Unix epoch seconds when the entry was stored.
+    pub cached_at: i64,
+}
+
+impl CacheHit {
+    /// Where the served entry came from, as the `response_cache` stage of the
+    /// hit's governance record states it: no provider call, how the request
+    /// matched, when the entry was stored, and the trace of the call that
+    /// filled it. A part the entry does not carry is left out.
+    pub fn governance_detail(
+        &self,
+        semantic: bool,
+    ) -> String {
+        let matched = if semantic {
+            "semantic"
+        } else {
+            "exact"
+        };
+        let mut parts = vec!["no provider call".to_string(), format!("match: {matched}")];
+        if let Some(cached_at) = chrono::DateTime::from_timestamp(self.cached_at, 0) {
+            parts.push(format!("cached at: {}", cached_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)));
+        }
+        if let Some(trace_id) = &self
+            .provenance
+            .source_trace_id
+        {
+            parts.push(format!("source trace: {trace_id}"));
+        }
+        parts.join(" · ")
+    }
 }
 
 /// In-memory, TTL-bounded cache of upstream LLM responses keyed by a hash of
@@ -175,6 +223,7 @@ impl ResponseCache {
                         saved_input_tokens: entry.input_tokens,
                         saved_output_tokens: entry.output_tokens,
                         provenance: entry.provenance.clone(),
+                        cached_at: entry.stored_at,
                     }),
                 )
             }
@@ -746,6 +795,7 @@ mod tests {
             target_identity: "target-a".to_string(),
             provider: "openai".to_string(),
             model: "gpt-4o".to_string(),
+            source_trace_id: None,
         };
         let scope = ResponseCache::scope_key_for_target("pipe-1", None, &provenance.target_identity);
         let key = ResponseCache::build_key(&scope, &json!({"messages": []}));
@@ -768,6 +818,85 @@ mod tests {
                 .unwrap()
                 .provenance,
             provenance
+        );
+    }
+
+    #[test]
+    fn a_hit_states_when_the_entry_was_stored_and_the_call_that_filled_it() {
+        let cache = ResponseCache::new();
+        let scope = ResponseCache::scope_key("pipe-1", None);
+        let key = ResponseCache::build_key(&scope, &json!({"messages": []}));
+        let filling_trace = "4bf92f3577b34da6a3ce929d0e0e4736";
+        let provenance = CacheProvenance {
+            provider: "openai".to_string(),
+            model: "gpt-4o".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(provenance.source_trace_id, None);
+
+        let before = chrono::Utc::now().timestamp();
+        cache.put_with_provenance(
+            key.clone(),
+            scope,
+            json!({"ok": true}),
+            3600,
+            100,
+            0,
+            0,
+            0.0,
+            None,
+            provenance.filled_by(filling_trace),
+        );
+        let after = chrono::Utc::now().timestamp();
+
+        let hit = cache
+            .get(&key)
+            .expect("the stored entry is served");
+        assert_eq!(
+            hit.provenance
+                .source_trace_id
+                .as_deref(),
+            Some(filling_trace)
+        );
+        assert_eq!(hit.provenance.model, "gpt-4o", "the target's provenance is kept");
+        assert!((before..=after).contains(&hit.cached_at), "{} not in {before}..={after}", hit.cached_at);
+
+        let cached_at = chrono::DateTime::from_timestamp(hit.cached_at, 0)
+            .expect("a valid time")
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        assert_eq!(
+            hit.governance_detail(false),
+            format!("no provider call · match: exact · cached at: {cached_at} · source trace: {filling_trace}")
+        );
+        assert_eq!(
+            hit.governance_detail(true),
+            format!("no provider call · match: semantic · cached at: {cached_at} · source trace: {filling_trace}")
+        );
+    }
+
+    #[test]
+    fn an_entry_stored_without_a_source_trace_is_served_and_names_none() {
+        let cache = ResponseCache::new();
+        let scope = ResponseCache::scope_key("pipe-1", None);
+        let key = ResponseCache::build_key(&scope, &json!({"messages": []}));
+        let response = json!({"choices": [{"message": {"content": "cached"}}]});
+        cache.put(key.clone(), scope, response.clone(), 3600, 100, 0, 0, 0.0, None);
+
+        let hit = cache
+            .get(&key)
+            .expect("an entry without provenance is still served");
+        assert_eq!(hit.response, response);
+        assert_eq!(hit.provenance, CacheProvenance::default());
+        let detail = hit.governance_detail(false);
+        assert!(detail.starts_with("no provider call · match: exact · cached at: "), "{detail}");
+        assert!(!detail.contains("source trace"), "{detail}");
+
+        assert_eq!(
+            CacheProvenance::default()
+                .filled_by("")
+                .source_trace_id,
+            None,
+            "an empty trace id names no call"
         );
     }
 

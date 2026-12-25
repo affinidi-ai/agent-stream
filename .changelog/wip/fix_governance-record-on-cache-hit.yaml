@@ -1,0 +1,24 @@
+branch: fix/governance-record-on-cache-hit
+changes:
+  added: []
+  changed: []
+  fixed: []
+  removed: []
+  security:
+    - timestamp: '2026-12-25T19:21:00.000Z'
+      title: Write a Governance Record for an answer served from the response cache
+      description: >-
+        Affects 1.0.3 and earlier, fixed in the next release. On a Surface with both the
+        response cache and governance recording on, an answer served from the cache left no
+        Governance Record, so the signed chain did not show every answer the Surface gave. A
+        cache hit now writes a record under the same recording, body capture, retention and
+        export settings as a call that reached the provider; a request the streaming path
+        would have served is recorded when `include_streaming` is on. The record has a
+        `response_cache` stage in place of the `llm_call`, with the digests of the request
+        and of the stored answer, and its `reason` states the match mode, when the entry was
+        cached and the trace id of the call that filled it. Its metrics state zero tokens
+        and cost and the provider and model that produced the stored answer. A Surface with
+        both features on writes one more record for each cache hit, to the local store and
+        to its export targets. Cache hits served before the upgrade have no record; the
+        Surface's usage counters and, with metrics on, its execution records still show them.
+  breaking: []

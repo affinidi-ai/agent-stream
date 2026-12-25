@@ -126,7 +126,7 @@ flowchart TB
         D1[Drift sample] --> D2[Spend] --> D3[Cache store] --> D4[Events] --> D5[Governance Record] --> D6[Convert to caller's dialect]
     end
     F --> G --> P --> R --> C --> V --> D
-    P5 -. hit .-> D6
+    P5 -. hit .-> D5
 ```
 
 ### Front door and gates
@@ -151,7 +151,7 @@ unless the table says otherwise.
 | Prompt reference | Expands a stored Prompt ([`src/prompts/`](src/prompts/)) | 400 |
 | Document ingestion, audio and image gates | Allow-lists, capability, format, and size | 400 |
 | Context-window guard | Middle-out compression to fit the model | — |
-| Response cache lookup | An exact or semantic hit returns the stored answer, skipping every stage below | — |
+| Response cache lookup | An exact or semantic hit returns the stored answer, skipping every stage below except the Governance Record | — |
 
 Files and speech-to-text uploads, and `GET` passthrough for files and batches, leave the
 main pipeline early and run only source auth, inbound policy, and the team gate. Text to
@@ -242,7 +242,8 @@ dialect detection → [stage-stream wrap] → Access Point match → Surface loa
 gate and normalise → [IDE dispatch] → Router and Variant → source auth → VP evidence →
 appliance-wide policy → Surface policy → team gate → usage limits → model allow-list →
 Prompt reference → document ingestion → audio and image gates → context-window guard →
-response cache lookup (a hit returns here) → streaming split → [server-tool loop] →
+response cache lookup (a hit writes its Governance Record and returns here) → streaming
+split → [server-tool loop] →
 circuit breaker → rate limit → stage budget admission → request routing, load balancing,
 retry, failover → { Prompt Guard → Expert Witness → Judge and Decider (or Judge, then
 Comparer or Summariser fan-out) → request preparation → key source and headers → budget

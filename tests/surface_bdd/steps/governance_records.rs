@@ -291,6 +291,66 @@ async fn latest_governance_record_does_not_retain_completion(
     );
 }
 
+#[then(expr = "LLM Surface {string} has a governance record for each of its {int} answers")]
+async fn llm_surface_has_a_governance_record_for_each_answer(
+    world: &mut SurfaceWorld,
+    surface_name: String,
+    answers: usize,
+) {
+    let surface_id = surface_id(&surface_name);
+    world.admin_response = Some(poll_governance_records(world, &surface_id, answers).await);
+    assert_admin_response_status(world, 200, "governance record request");
+    assert_eq!(
+        governance_records(world).len(),
+        answers,
+        "expected one governance record for each answer, got {}",
+        admin_response(world).text
+    );
+}
+
+#[then(expr = "the governance record of the cached answer reports no provider call and no spend")]
+async fn cached_answer_record_reports_no_provider_call_and_no_spend(world: &mut SurfaceWorld) {
+    let record = cached_answer_record(world);
+    assert_eq!(record_stage(record, RESPONSE_CACHE_STAGE)["outcome"], "observed", "{record}");
+    assert!(
+        record["stages"]
+            .as_array()
+            .is_some_and(|stages| stages
+                .iter()
+                .all(|stage| stage["stage"] != "llm_call" && stage["llm_call"].is_null())),
+        "a cached answer should not be recorded as a provider call: {record}"
+    );
+    assert_eq!(record["metrics"]["cost"], 0.0, "{record}");
+    assert_eq!(record["metrics"]["total_tokens"], 0, "{record}");
+}
+
+#[then(expr = "the governance record of the cached answer names the trace of the request that filled the cache")]
+async fn cached_answer_record_names_the_trace_that_filled_the_cache(world: &mut SurfaceWorld) {
+    let (cached, filling) = (cached_answer_record(world), provider_answer_record(world));
+    let filling_trace = filling["trace_id"]
+        .as_str()
+        .expect("the provider's answer should be recorded with a trace id");
+    assert_ne!(cached["trace_id"], filling["trace_id"], "a cached answer is recorded under its own trace: {cached}");
+    let reason = record_stage(cached, RESPONSE_CACHE_STAGE)["reason"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        reason.contains(&format!("source trace: {filling_trace}")),
+        "expected the cached answer's record to name trace {filling_trace}, got {cached}"
+    );
+}
+
+#[then(expr = "the governance record of the cached answer contains prompt {string} and completion {string}")]
+async fn cached_answer_record_contains_prompt_and_completion(
+    world: &mut SurfaceWorld,
+    prompt: String,
+    completion: String,
+) {
+    let record = cached_answer_record(world);
+    assert_eq!(record["prompt"], format!("user: {prompt}"));
+    assert_eq!(record["completion"], completion);
+}
+
 #[then(expr = "the recorded Surface list request succeeds")]
 async fn recorded_surface_list_request_succeeds(world: &mut SurfaceWorld) {
     assert_admin_response_status(world, 200, "recorded Surface list request");

@@ -151,6 +151,51 @@ pub(crate) fn latest_llm_call(world: &SurfaceWorld) -> &Value {
         .expect("governance record should contain an LLM call")
 }
 
+pub(crate) const RESPONSE_CACHE_STAGE: &str = "response_cache";
+
+/// The stage `name` of `record`, `Value::Null` when the record has none.
+pub(crate) fn record_stage<'a>(
+    record: &'a Value,
+    name: &str,
+) -> &'a Value {
+    record["stages"]
+        .as_array()
+        .and_then(|stages| {
+            stages
+                .iter()
+                .find(|stage| stage["stage"] == name)
+        })
+        .unwrap_or(&Value::Null)
+}
+
+/// The one reviewed governance record that has a stage `name`.
+fn only_record_with_stage<'a>(
+    world: &'a SurfaceWorld,
+    name: &str,
+) -> &'a Value {
+    let mut records = governance_records(world)
+        .iter()
+        .map(|stored| &stored["record"])
+        .filter(|record| !record_stage(record, name).is_null());
+    let record = records
+        .next()
+        .unwrap_or_else(|| {
+            panic!("expected a governance record with a {name} stage, got {}", admin_response(world).text)
+        });
+    assert!(records.next().is_none(), "expected one governance record with a {name} stage");
+    record
+}
+
+/// The governance record of the one answer served from the response cache.
+pub(crate) fn cached_answer_record(world: &SurfaceWorld) -> &Value {
+    only_record_with_stage(world, RESPONSE_CACHE_STAGE)
+}
+
+/// The governance record of the one answer the provider gave.
+pub(crate) fn provider_answer_record(world: &SurfaceWorld) -> &Value {
+    only_record_with_stage(world, "llm_call")
+}
+
 pub(crate) fn assert_sha256_digest(
     value: &Value,
     body_name: &str,
