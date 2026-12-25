@@ -276,6 +276,30 @@ pub async fn oauth_callback(
         }
     };
 
+    // The path names the provider the browser came back from. A flow started
+    // for one provider must not be completed by a response on another
+    // provider's path (OAuth mix-up, RFC 9207): the code would be redeemed,
+    // with the PKCE verifier, at the wrong token endpoint. The state is spent
+    // by now, so the flow has to start again.
+    if oauth_state.provider_id != provider_id {
+        warn!(
+            target: "credential_delegation",
+            provider_id = %provider_id,
+            expected_provider_id = %oauth_state.provider_id,
+            "OAuth callback arrived on another provider's path"
+        );
+        return Html(
+            r#"<!DOCTYPE html>
+<html><head><title>Authorization Failed</title></head>
+<body style="font-family: sans-serif; padding: 40px; text-align: center;">
+<h2>Authorization Failed</h2>
+<p>This response does not match the authorization request. Please try again.</p>
+</body></html>"#
+                .to_string(),
+        )
+        .into_response();
+    }
+
     // Load the credential provider
     let provider = match state
         .provider_store
@@ -650,5 +674,210 @@ mod tests {
         assert!(!should_mint_consent_granted_workload_binding_vp(false, true));
         assert!(!should_mint_consent_granted_workload_binding_vp(true, false));
         assert!(should_mint_consent_granted_workload_binding_vp(true, true));
+    }
+
+    use crate::credential_providers::CredentialProvider;
+    use crate::delegation_vault::{OAuthState, VaultLookupResult};
+    use crate::secrets::store::memory::MemorySecretsStore;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A provider store that holds no providers and counts its lookups.
+    #[derive(Default)]
+    struct EmptyProviderStore {
+        lookups: AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl CredentialProviderStorage for EmptyProviderStore {
+        async fn create(
+            &self,
+            _provider: CredentialProvider,
+        ) -> anyhow::Result<CredentialProvider> {
+            unreachable!("the callback does not create providers")
+        }
+        async fn get(
+            &self,
+            _id: &str,
+        ) -> anyhow::Result<Option<CredentialProvider>> {
+            self.lookups
+                .fetch_add(1, Ordering::SeqCst);
+            Ok(None)
+        }
+        async fn list(&self) -> anyhow::Result<Vec<CredentialProvider>> {
+            unreachable!("the callback does not list providers")
+        }
+        async fn update(
+            &self,
+            _provider: CredentialProvider,
+        ) -> anyhow::Result<CredentialProvider> {
+            unreachable!("the callback does not update providers")
+        }
+        async fn delete(
+            &self,
+            _id: &str,
+        ) -> anyhow::Result<bool> {
+            unreachable!("the callback does not delete providers")
+        }
+        async fn find_by_provider_id(
+            &self,
+            _provider_id: &str,
+        ) -> anyhow::Result<Option<CredentialProvider>> {
+            unreachable!("the callback loads the provider by its storage id")
+        }
+    }
+
+    /// A vault that these tests must never reach: no flow here gets as far as
+    /// a token.
+    struct UntouchedVault;
+
+    #[async_trait::async_trait]
+    impl DelegationVaultStorage for UntouchedVault {
+        async fn store(
+            &self,
+            _token: DelegationToken,
+        ) -> anyhow::Result<DelegationToken> {
+            unreachable!("no token is stored")
+        }
+        async fn get(
+            &self,
+            _id: &str,
+        ) -> anyhow::Result<Option<DelegationToken>> {
+            unreachable!("no token is read")
+        }
+        async fn lookup(
+            &self,
+            _agent_did: &str,
+            _user_identity_hash: &str,
+            _provider_id: &str,
+        ) -> anyhow::Result<VaultLookupResult> {
+            unreachable!("no token is looked up")
+        }
+        async fn list_all(&self) -> anyhow::Result<Vec<DelegationToken>> {
+            unreachable!("no token is listed")
+        }
+        async fn delete(
+            &self,
+            _id: &str,
+        ) -> anyhow::Result<bool> {
+            unreachable!("no token is deleted")
+        }
+        async fn delete_by_user(
+            &self,
+            _user_identity_hash: &str,
+        ) -> anyhow::Result<usize> {
+            unreachable!("no token is deleted")
+        }
+        async fn update(
+            &self,
+            _token: DelegationToken,
+        ) -> anyhow::Result<DelegationToken> {
+            unreachable!("no token is updated")
+        }
+        async fn mark_used(
+            &self,
+            _id: &str,
+        ) -> anyhow::Result<()> {
+            unreachable!("no token is used")
+        }
+    }
+
+    fn callback_state(providers: Arc<EmptyProviderStore>) -> DelegationVaultState {
+        DelegationVaultState {
+            vault_store: Arc::new(UntouchedVault),
+            provider_store: providers,
+            secrets_store: Arc::new(MemorySecretsStore::default()),
+            gateway_base_url: "https://stream.example.com".to_string(),
+            agent_surface_store: None,
+            oauth_callback_route: "/v1/identity/oauth/callback".to_string(),
+            vc_signer: None,
+            vc_issuer: None,
+            consent_granted_workload_binding_vp_enabled: false,
+            vault_population_notifier: None,
+        }
+    }
+
+    /// Start a consent flow for the provider `github` and return its `state`.
+    /// Each flow is for its own user, so tests never share one.
+    fn pending_github_flow() -> String {
+        let nonce = oauth::random_url_token();
+        oauth::hold_flow_for_test(OAuthState {
+            agent_did: "did:web:agent.example.com".to_string(),
+            user_identity_hash: format!("sha256:user-{nonce}"),
+            surface_id: "surface-1".to_string(),
+            credential_provider_id: "cp-github".to_string(),
+            provider_id: "github".to_string(),
+            nonce,
+            expires_at: Utc::now() + Duration::minutes(10),
+            code_verifier: Some("verifier-for-the-github-flow-0123456789abcdef".to_string()),
+        })
+    }
+
+    /// The page the callback answers with on `path_provider_id`'s path.
+    async fn callback_page(
+        state: DelegationVaultState,
+        path_provider_id: &str,
+        flow_state: &str,
+    ) -> String {
+        let response = oauth_callback(
+            State(state),
+            Path(path_provider_id.to_string()),
+            Query(OAuthCallbackQuery {
+                code: Some("code-from-the-provider".to_string()),
+                state: Some(flow_state.to_string()),
+                error: None,
+                error_description: None,
+            }),
+        )
+        .await
+        .into_response();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("callback page body");
+        String::from_utf8(body.to_vec()).expect("callback page is UTF-8")
+    }
+
+    #[tokio::test]
+    async fn a_callback_on_another_providers_path_is_refused_before_the_provider_is_loaded() {
+        let providers = Arc::new(EmptyProviderStore::default());
+        let flow_state = pending_github_flow();
+
+        let page = callback_page(callback_state(providers.clone()), "gitlab", &flow_state).await;
+
+        assert!(page.contains("This response does not match the authorization request"), "{page}");
+        assert_eq!(
+            providers
+                .lookups
+                .load(Ordering::SeqCst),
+            0,
+            "the flow's provider must not be loaded, so its token endpoint never sees the code"
+        );
+
+        // The refused response spent the state: the flow cannot be completed
+        // afterwards, not even on its own provider's path.
+        let retry = callback_page(callback_state(providers.clone()), "github", &flow_state).await;
+        assert!(retry.contains("Invalid or expired state parameter"), "{retry}");
+        assert_eq!(
+            providers
+                .lookups
+                .load(Ordering::SeqCst),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn a_callback_on_its_own_providers_path_goes_on_to_load_the_provider() {
+        let providers = Arc::new(EmptyProviderStore::default());
+        let flow_state = pending_github_flow();
+
+        let page = callback_page(callback_state(providers.clone()), "github", &flow_state).await;
+
+        assert_eq!(
+            providers
+                .lookups
+                .load(Ordering::SeqCst),
+            1,
+            "a response on the flow's own path passes the check and loads the provider"
+        );
+        assert!(page.contains("Credential provider configuration not found"), "{page}");
     }
 }

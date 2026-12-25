@@ -1,0 +1,19 @@
+branch: fix/oauth-callback-provider-path
+changes:
+  breaking: []
+  security:
+    - timestamp: '2026-12-25T18:30:00.000Z'
+      title: Refuse an OAuth callback that arrives on another provider's path
+      description: >-
+        Affects 1.0.3 and earlier, fixed in the next release. The credential delegation callback
+        took the provider from the consent flow and did not compare it with the provider named in
+        the callback path. A response sent to one provider's callback address could complete a
+        flow started for another provider, so the authorization code and the PKCE verifier went
+        to that provider's token endpoint (OAuth mix-up, RFC 9207). The callback now refuses a
+        response whose path names a different provider than the flow, and the flow has to start
+        again. A provider whose callback URL was set by hand must end in its provider ID, as the
+        generated callback path does.
+  added: []
+  changed: []
+  fixed: []
+  removed: []

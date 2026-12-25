@@ -690,6 +690,16 @@ pub fn take_oauth_state(state_param: &str) -> Result<OAuthState> {
         .take(state_param, Utc::now())
 }
 
+/// Hold `flow` until its callback, for tests that call the callback handler
+/// directly. Returns the `state` value the provider would send back.
+#[cfg(test)]
+pub(crate) fn hold_flow_for_test(flow: OAuthState) -> String {
+    PENDING_OAUTH_STATES
+        .lock()
+        .issue(flow, Utc::now())
+        .nonce
+}
+
 /// Resolve a secret value from the secrets store by secret_id
 async fn resolve_secret(
     secrets_store: &Arc<dyn SecretsStore>,
