@@ -10,9 +10,12 @@ use crate::pipes::PipeConfig;
 use crate::pipes::config::PipeType;
 use crate::policies::OpaEngine;
 use crate::policies::policy_definitions::FileSystemPolicyDefinitionStore;
+use crate::policies::{FileSystemGlobalPolicyStore, GlobalPolicyAssignments, GlobalPolicyUnreadable};
 use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 /// Rego query path for an LLM Surface policy (`package llm.policy`).
 const LLM_POLICY_QUERY: &str = "data.llm.policy.allow";
@@ -153,6 +156,16 @@ pub struct PipePolicyManager {
     /// deny-overrides, in addition to the surface's own policies.
     global_engines: RwLock<HashMap<String, GlobalSet>>,
 
+    /// The assignments `global_engines` was last compiled from on a read that
+    /// succeeded, kept for a later read that fails. The lock is held across
+    /// each recompile, so a read that failed before a save cannot mark the sets
+    /// unavailable after that save compiled them.
+    global_last_read: tokio::sync::Mutex<Option<GlobalPolicyAssignments>>,
+
+    /// True while the stored assignments cannot be read and no earlier read
+    /// left any to enforce. Every surface type then denies (fail closed).
+    global_unavailable: AtomicBool,
+
     /// Policy-definition store used to resolve a pipe's `policy_definition_id`
     /// to Rego text at compile time.
     policy_definition_store: RwLock<Option<Arc<FileSystemPolicyDefinitionStore>>>,
@@ -163,6 +176,8 @@ impl PipePolicyManager {
         Self {
             opa_engines: RwLock::new(HashMap::new()),
             global_engines: RwLock::new(HashMap::new()),
+            global_last_read: tokio::sync::Mutex::new(None),
+            global_unavailable: AtomicBool::new(false),
             policy_definition_store: RwLock::new(None),
         }
     }
@@ -237,13 +252,147 @@ impl PipePolicyManager {
     }
 
     /// Recompile the appliance-wide (global) policy sets from `assignments`.
-    /// Called at boot and whenever the assignments (or a referenced definition)
-    /// change. An enforced global that cannot be resolved/compiled marks its
-    /// type broken (fail closed); a monitor-only one is skipped.
+    /// Called when the assignments are saved. An enforced global that cannot be
+    /// resolved/compiled marks its type broken (fail closed); a monitor-only one
+    /// is skipped. Ends an unavailable state left by an unreadable document.
     pub async fn refresh_global(
         &self,
-        assignments: &crate::policies::GlobalPolicyAssignments,
+        assignments: &GlobalPolicyAssignments,
     ) -> Result<(), String> {
+        let mut last_read = self
+            .global_last_read
+            .lock()
+            .await;
+        self.install_global(&mut last_read, assignments.clone())
+            .await;
+        Ok(())
+    }
+
+    /// Recompile the appliance-wide sets from what `store` holds. Called at
+    /// boot, on promotion and when a referenced definition changes. When the
+    /// stored document cannot be read, the assignments of the last read stay
+    /// enforced, recompiled so a changed definition still applies. With none to
+    /// fall back on, every surface type denies until the assignments are saved
+    /// again or a later read succeeds.
+    pub async fn refresh_global_from_store(
+        &self,
+        store: &FileSystemGlobalPolicyStore,
+    ) -> Result<(), GlobalPolicyUnreadable> {
+        let mut last_read = self
+            .global_last_read
+            .lock()
+            .await;
+        match store.get().await {
+            Ok(assignments) => {
+                self.install_global(&mut last_read, assignments)
+                    .await;
+                Ok(())
+            }
+            Err(unreadable) => {
+                self.global_read_failed(last_read.as_ref())
+                    .await;
+                Err(unreadable)
+            }
+        }
+    }
+
+    /// Compile the appliance-wide sets at startup. `store` is `None` when it
+    /// could not be opened: a document left in `storage_dir` is then one that
+    /// cannot be read, not one that was never saved.
+    pub async fn load_global_at_startup(
+        &self,
+        store: Option<&FileSystemGlobalPolicyStore>,
+        storage_dir: &Path,
+    ) {
+        match store {
+            Some(store) => {
+                if let Err(e) = self
+                    .refresh_global_from_store(store)
+                    .await
+                {
+                    error!(error = %e, "Appliance-wide policy sets not compiled at startup");
+                }
+            }
+            None if FileSystemGlobalPolicyStore::document_on_disk(storage_dir).await => {
+                let last_read = self
+                    .global_last_read
+                    .lock()
+                    .await;
+                self.global_read_failed(last_read.as_ref())
+                    .await;
+            }
+            None => {}
+        }
+    }
+
+    /// Whether the stored assignments cannot be read and nothing is left to
+    /// enforce in their place, so every surface type denies.
+    pub fn global_unavailable(&self) -> bool {
+        self.global_unavailable
+            .load(Ordering::Acquire)
+    }
+
+    /// Compile and enforce `assignments`, and remember them as the last read.
+    async fn install_global(
+        &self,
+        last_read: &mut Option<GlobalPolicyAssignments>,
+        assignments: GlobalPolicyAssignments,
+    ) {
+        self.compile_global(&assignments)
+            .await;
+        *last_read = Some(assignments);
+        if self
+            .global_unavailable
+            .swap(false, Ordering::AcqRel)
+        {
+            info!(
+                "Appliance-wide policy assignments are readable again; the appliance-wide sets are enforced from them"
+            );
+        }
+    }
+
+    /// The stored assignments could not be read. Go on enforcing the last ones
+    /// read; when that read gave none, they cannot stand in for a document
+    /// whose content is unknown, so deny on every surface type instead.
+    async fn global_read_failed(
+        &self,
+        last_read: Option<&GlobalPolicyAssignments>,
+    ) {
+        let enforced = last_read.filter(|read| {
+            read.assignments
+                .values()
+                .any(|list| !list.is_empty())
+        });
+        match enforced {
+            Some(assignments) => {
+                error!(
+                    "The stored appliance-wide policy assignments could not be read; the assignments last read stay enforced until they are saved again"
+                );
+                self.compile_global(assignments)
+                    .await;
+            }
+            None => {
+                if !self
+                    .global_unavailable
+                    .swap(true, Ordering::AcqRel)
+                {
+                    error!(
+                        "The stored appliance-wide policy assignments could not be read and none were read before; requests on every surface type are denied until the assignments are saved again"
+                    );
+                    crate::metrics::backends::prometheus::track_storage_load_error(
+                        crate::policies::global_policy::STORAGE_ENTITY,
+                        "enforcement_unavailable",
+                    );
+                }
+            }
+        }
+    }
+
+    /// Compile `assignments` into the appliance-wide sets and enforce them.
+    async fn compile_global(
+        &self,
+        assignments: &GlobalPolicyAssignments,
+    ) {
         let store = self
             .policy_definition_store
             .read()
@@ -311,18 +460,21 @@ impl PipePolicyManager {
             .write()
             .expect("global_engines lock poisoned") = new_global;
         info!(compiled = count, "Refreshed appliance-wide (global) policy sets");
-        Ok(())
     }
 
-    /// Whether any appliance-wide global policy applies to `policy_type`.
+    /// Whether any appliance-wide global policy applies to `policy_type`. True
+    /// for every type while the assignments are unavailable, so each caller
+    /// evaluates and is denied.
     pub fn has_global(
         &self,
         policy_type: &str,
     ) -> bool {
-        self.global_engines
-            .read()
-            .expect("global_engines lock poisoned")
-            .contains_key(policy_type)
+        self.global_unavailable()
+            || self
+                .global_engines
+                .read()
+                .expect("global_engines lock poisoned")
+                .contains_key(policy_type)
     }
 
     /// Whether the appliance-wide set for `policy_type` could not be resolved
@@ -360,11 +512,14 @@ impl PipePolicyManager {
             "appliance" => (PolicyScope::Gateway, PolicyFlow::Fabric),
             _ => (PolicyScope::Pipe, PolicyFlow::AccessPoint),
         };
-        let Some(set) = engines.get(policy_type) else {
-            return (Ok(true), None);
-        };
-        if set.broken {
-            let reason = "An enforced appliance-wide policy is unavailable; denied (fail-closed)";
+        let unavailable = self.global_unavailable();
+        let set = engines.get(policy_type);
+        if unavailable || set.is_some_and(|set| set.broken) {
+            let reason = if unavailable {
+                "The appliance-wide policy assignments could not be read; denied (fail-closed)"
+            } else {
+                "An enforced appliance-wide policy is unavailable; denied (fail-closed)"
+            };
             policy_audit::record_decision(
                 scope,
                 flow,
@@ -383,6 +538,9 @@ impl PipePolicyManager {
             );
             return (Ok(false), None);
         }
+        let Some(set) = set else {
+            return (Ok(true), None);
+        };
         for gp in &set.policies {
             match gp
                 .policy
@@ -1615,6 +1773,286 @@ allow if token_is_acceptable_login
                 Ok(false)
             );
         });
+    }
+
+    const SURFACE_TYPES: [&str; 3] = ["llm", "ide", "appliance"];
+
+    fn request(method: &str) -> serde_json::Value {
+        serde_json::json!({ "http": { "method": method, "path": "/x", "headers": {} } })
+    }
+
+    async fn global_store(dir: &Path) -> FileSystemGlobalPolicyStore {
+        FileSystemGlobalPolicyStore::new(
+            dir.to_string_lossy()
+                .to_string(),
+        )
+        .await
+        .expect("global store")
+    }
+
+    /// A manager whose definition `def` allows only GET on LLM Surfaces.
+    async fn manager_with_get_only_definition(dir: &tempfile::TempDir) -> PipePolicyManager {
+        let mgr = PipePolicyManager::new();
+        mgr.set_policy_definition_store(store_with(dir, METHOD_GATE_POLICY, true).await);
+        mgr
+    }
+
+    fn assert_denies_every_surface_type(mgr: &PipePolicyManager) {
+        assert!(mgr.global_unavailable());
+        for surface_type in SURFACE_TYPES {
+            assert!(mgr.has_global(surface_type), "{surface_type} is evaluated");
+            let decisions = with_collector(|| {
+                assert_eq!(
+                    mgr.evaluate_global(surface_type, request("GET"))
+                        .0,
+                    Ok(false),
+                    "{surface_type} denies"
+                );
+            });
+            assert_eq!(decisions.len(), 1, "{surface_type}");
+            assert_eq!(decisions[0].decision, "missing_engine", "{surface_type}");
+            assert!(
+                decisions[0]
+                    .deny_reason
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("could not be read")),
+                "{surface_type}"
+            );
+        }
+    }
+
+    fn assert_no_global_policy(mgr: &PipePolicyManager) {
+        assert!(!mgr.global_unavailable());
+        for surface_type in SURFACE_TYPES {
+            assert!(!mgr.has_global(surface_type), "{surface_type}");
+            with_collector(|| {
+                assert_eq!(
+                    mgr.evaluate_global(surface_type, request("POST"))
+                        .0,
+                    Ok(true),
+                    "{surface_type}"
+                );
+            });
+        }
+    }
+
+    /// `def` (GET only) is enforced on `llm` and nothing on the other types.
+    fn assert_enforces_get_only_on_llm(mgr: &PipePolicyManager) {
+        assert!(!mgr.global_unavailable());
+        assert!(mgr.has_global("llm"));
+        assert!(!mgr.has_global("ide"));
+        with_collector(|| {
+            assert_eq!(
+                mgr.evaluate_global("llm", request("GET"))
+                    .0,
+                Ok(true)
+            );
+            assert_eq!(
+                mgr.evaluate_global("llm", request("POST"))
+                    .0,
+                Ok(false)
+            );
+            assert_eq!(
+                mgr.evaluate_global("ide", request("POST"))
+                    .0,
+                Ok(true)
+            );
+        });
+    }
+
+    #[tokio::test]
+    async fn assignments_that_cannot_be_read_at_startup_deny_on_every_surface_type() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        crate::policies::global_policy::store_unreadable_document(dir.path());
+        let store = global_store(dir.path()).await;
+        let mgr = PipePolicyManager::new();
+        let counted = || {
+            crate::metrics::backends::prometheus::STORAGE_LOAD_ERRORS
+                .with_label_values(&[crate::policies::global_policy::STORAGE_ENTITY, "enforcement_unavailable"])
+                .get()
+        };
+        let before = counted();
+
+        mgr.load_global_at_startup(Some(&store), dir.path())
+            .await;
+
+        assert_denies_every_surface_type(&mgr);
+        assert!(counted() > before, "entering the unavailable state is counted");
+    }
+
+    #[tokio::test]
+    async fn no_assignments_document_at_startup_means_no_global_policy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = global_store(dir.path()).await;
+        let mgr = PipePolicyManager::new();
+
+        mgr.load_global_at_startup(Some(&store), dir.path())
+            .await;
+
+        assert_no_global_policy(&mgr);
+    }
+
+    #[tokio::test]
+    async fn a_store_that_did_not_open_denies_only_when_a_document_is_stored() {
+        let with_document = tempfile::tempdir().expect("tempdir");
+        crate::policies::global_policy::store_unreadable_document(with_document.path());
+        let mgr = PipePolicyManager::new();
+        mgr.load_global_at_startup(None, with_document.path())
+            .await;
+        assert_denies_every_surface_type(&mgr);
+
+        let without_document = tempfile::tempdir().expect("tempdir");
+        let mgr = PipePolicyManager::new();
+        mgr.load_global_at_startup(None, without_document.path())
+            .await;
+        assert_no_global_policy(&mgr);
+    }
+
+    #[tokio::test]
+    async fn a_read_that_fails_keeps_the_last_assignments_enforced() {
+        let definitions = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mgr = manager_with_get_only_definition(&definitions).await;
+        let store = global_store(dir.path()).await;
+        store
+            .save(crate::policies::global_policy::llm_assignment("def"))
+            .await
+            .expect("save");
+        mgr.refresh_global_from_store(&store)
+            .await
+            .expect("read");
+        assert_enforces_get_only_on_llm(&mgr);
+
+        // The document is unreadable on the next re-read, as on a promotion.
+        crate::policies::global_policy::store_unreadable_document(dir.path());
+        store
+            .refresh_from_disk()
+            .await
+            .expect("refresh");
+
+        assert_eq!(
+            mgr.refresh_global_from_store(&store)
+                .await,
+            Err(GlobalPolicyUnreadable)
+        );
+        assert_enforces_get_only_on_llm(&mgr);
+    }
+
+    #[tokio::test]
+    async fn a_definition_change_still_applies_while_the_assignments_cannot_be_read() {
+        let definitions = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mgr = manager_with_get_only_definition(&definitions).await;
+        let store = global_store(dir.path()).await;
+        store
+            .save(crate::policies::global_policy::llm_assignment("def"))
+            .await
+            .expect("save");
+        mgr.refresh_global_from_store(&store)
+            .await
+            .expect("read");
+        crate::policies::global_policy::store_unreadable_document(dir.path());
+        store
+            .refresh_from_disk()
+            .await
+            .expect("refresh");
+
+        // `def` now denies everything; the recompile reads no assignments.
+        mgr.set_policy_definition_store(store_with(&definitions, DENY_ALL_LLM, true).await);
+        assert!(
+            mgr.refresh_global_from_store(&store)
+                .await
+                .is_err()
+        );
+
+        assert!(!mgr.global_unavailable());
+        with_collector(|| {
+            assert_eq!(
+                mgr.evaluate_global("llm", request("GET"))
+                    .0,
+                Ok(false),
+                "the kept assignment enforces the changed definition, not the one compiled before"
+            );
+        });
+    }
+
+    #[tokio::test]
+    async fn a_read_that_fails_after_one_that_found_no_document_denies() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = global_store(dir.path()).await;
+        let mgr = PipePolicyManager::new();
+        mgr.load_global_at_startup(Some(&store), dir.path())
+            .await;
+        assert_no_global_policy(&mgr);
+
+        // A document saved since, which this instance cannot read on promotion.
+        crate::policies::global_policy::store_unreadable_document(dir.path());
+        store
+            .refresh_from_disk()
+            .await
+            .expect("refresh");
+        assert!(
+            mgr.refresh_global_from_store(&store)
+                .await
+                .is_err()
+        );
+
+        assert_denies_every_surface_type(&mgr);
+    }
+
+    #[tokio::test]
+    async fn saving_assignments_ends_the_unavailable_state() {
+        let definitions = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().expect("tempdir");
+        crate::policies::global_policy::store_unreadable_document(dir.path());
+        let store = global_store(dir.path()).await;
+        let mgr = manager_with_get_only_definition(&definitions).await;
+        mgr.load_global_at_startup(Some(&store), dir.path())
+            .await;
+        assert_denies_every_surface_type(&mgr);
+
+        // What `PUT /v1/policy-assignments` does: save, then compile what was saved.
+        let assignments = crate::policies::global_policy::llm_assignment("def");
+        store
+            .save(assignments.clone())
+            .await
+            .expect("save");
+        mgr.refresh_global(&assignments)
+            .await
+            .expect("compile");
+
+        assert_enforces_get_only_on_llm(&mgr);
+        mgr.refresh_global_from_store(&store)
+            .await
+            .expect("the saved document is read on the next recompile");
+        assert_enforces_get_only_on_llm(&mgr);
+    }
+
+    #[tokio::test]
+    async fn a_later_read_that_succeeds_ends_the_unavailable_state() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        crate::policies::global_policy::store_unreadable_document(dir.path());
+        let store = global_store(dir.path()).await;
+        let mgr = PipePolicyManager::new();
+        mgr.load_global_at_startup(Some(&store), dir.path())
+            .await;
+        assert_denies_every_surface_type(&mgr);
+
+        // Another instance saves an empty assignments document.
+        global_store(dir.path())
+            .await
+            .save(GlobalPolicyAssignments::default())
+            .await
+            .expect("save from another instance");
+        store
+            .refresh_from_disk()
+            .await
+            .expect("refresh");
+        mgr.refresh_global_from_store(&store)
+            .await
+            .expect("read");
+
+        assert_no_global_policy(&mgr);
     }
 
     /// An IDE-scoped per-member policy (`package ide.policy`) allowing only GET.

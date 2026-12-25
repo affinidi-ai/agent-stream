@@ -657,7 +657,13 @@ async fn collect_global_references(
         .global_policy_store
         .as_ref()
     {
-        for (plane, assignments) in store.get().await.assignments {
+        // Assignments that cannot be read may reference a tenant's policy, so
+        // the ownership report fails instead of leaving them out.
+        let stored = store
+            .get()
+            .await
+            .map_err(internal)?;
+        for (plane, assignments) in stored.assignments {
             for assignment in assignments {
                 add_reference(
                     state,

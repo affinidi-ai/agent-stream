@@ -372,6 +372,68 @@ async fn open_surface_store(
         .cloned()
 }
 
+/// Recompile the appliance-wide sets in `manager` when `scope` covers them.
+/// Assignments that cannot be read may reference the changed definition, so
+/// they are always in scope. The manager then keeps the last assignments it
+/// read, or denies when it has none. That is not returned as an error: a
+/// promotion would retry on it without end, and the instance has to become
+/// ready for the assignments to be saved again.
+async fn recompile_global_sets(
+    manager: &crate::pipes::PipePolicyManager,
+    store: &crate::policies::FileSystemGlobalPolicyStore,
+    scope: EngineScope<'_>,
+) {
+    let policy_id = scope.label();
+    let in_scope = match (scope, store.get().await) {
+        (EngineScope::All, _) | (EngineScope::Referencing(_), Err(_)) => true,
+        (EngineScope::Referencing(id), Ok(assignments)) => assignments.references_policy(id),
+    };
+    if !in_scope {
+        return;
+    }
+    match manager
+        .refresh_global_from_store(store)
+        .await
+    {
+        Ok(()) => info!(policy_id = %policy_id, "Recompiled appliance-wide policy sets"),
+        Err(e) => {
+            error!(policy_id = %policy_id, error = %e, "Appliance-wide policy sets not recompiled from the stored assignments")
+        }
+    }
+}
+
+/// Whether `policy_id` is enforced appliance-wide. Assignments that cannot be
+/// read may name it, so they count as enforcing it (fail closed), and so does
+/// a store that could not be opened while the sets are unavailable.
+async fn enforced_appliance_wide(
+    store: Option<&crate::policies::FileSystemGlobalPolicyStore>,
+    sets_unavailable: bool,
+    policy_id: &str,
+) -> bool {
+    match store {
+        Some(store) => match store.get().await {
+            Ok(assignments) => assignments.references_policy(policy_id),
+            Err(_) => true,
+        },
+        None => sets_unavailable,
+    }
+}
+
+/// The stored assignments, or an error when they cannot be read. An empty list
+/// would hide them, and a save made from it would replace them unseen.
+async fn read_assignments(
+    store: &crate::policies::FileSystemGlobalPolicyStore
+) -> Result<crate::policies::GlobalPolicyAssignments, AppError> {
+    store
+        .get()
+        .await
+        .map_err(|e| {
+            AppError::InternalError(format!(
+                "Appliance-wide policy assignments unavailable: {e}. Save the assignments again to replace the stored document."
+            ))
+        })
+}
+
 /// Recompile the pipe, surface, gateway and appliance-wide policy engines in
 /// `scope` from the stored definitions. A recompile that fails evicts the
 /// engine, so the object denies rather than keeping a stale policy. Returns an
@@ -459,24 +521,7 @@ pub(crate) async fn recompile_policy_engines(
     // appliance-wide, so a mutated/deleted global policy takes effect (or fails
     // closed) on every surface immediately.
     if let Some(ref global_store) = stores.global_policy_store {
-        let assignments = global_store.get().await;
-        let in_scope = match scope {
-            EngineScope::All => true,
-            EngineScope::Referencing(id) => assignments.references_policy(id),
-        };
-        if in_scope {
-            match crate::pipes::PIPE_POLICY_MANAGER
-                .refresh_global(&assignments)
-                .await
-            {
-                Ok(()) => {
-                    info!(policy_id = %policy_id, "Recompiled appliance-wide policy sets")
-                }
-                Err(e) => {
-                    warn!(policy_id = %policy_id, error = %e, "Failed to recompile appliance-wide policy sets")
-                }
-            }
-        }
+        recompile_global_sets(&PIPE_POLICY_MANAGER, global_store, scope).await;
     }
 
     info!(
@@ -659,16 +704,14 @@ pub async fn update_policy_definition(
     // changes behaviour fleet-wide, so require the publish permission on top of
     // the route's edit gate. Fails closed: if this extra check's dependencies
     // cannot be resolved, the edit is denied rather than silently unguarded.
-    let enforced_globally = match state
-        .global_policy_store
-        .as_ref()
-    {
-        Some(gs) => gs
-            .get()
-            .await
-            .references_policy(&policy_id),
-        None => false,
-    };
+    let enforced_globally = enforced_appliance_wide(
+        state
+            .global_policy_store
+            .as_deref(),
+        PIPE_POLICY_MANAGER.global_unavailable(),
+        &policy_id,
+    )
+    .await;
     require_publish_for_global_policy(enforced_globally, &passkey_storage, &rbac_config, &caller, pat.as_deref())
         .await?;
 
@@ -1089,9 +1132,8 @@ pub async fn policy_definition_impact(
 
     // Appliance-wide (global) enforcement.
     let global_types = match &state.global_policy_store {
-        Some(gs) => gs
-            .get()
-            .await
+        Some(gs) => read_assignments(gs)
+            .await?
             .types_enforcing(&policy_id),
         None => Vec::new(),
     };
@@ -1144,7 +1186,9 @@ pub async fn get_policy_assignments(
         .global_policy_store
         .as_ref()
         .ok_or_else(|| AppError::InternalError("Global policy store not configured".to_string()))?;
-    Ok(Json(store.get().await))
+    read_assignments(store)
+        .await
+        .map(Json)
 }
 
 /// Replace the appliance-wide (global) policy assignments and recompile the
@@ -1229,6 +1273,7 @@ pub async fn update_policy_assignments(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::policies::global_policy::llm_assignment;
 
     fn stores_without_surface_store(agent_surfaces_path: std::path::PathBuf) -> EngineStores {
         EngineStores {
@@ -1350,6 +1395,133 @@ mod tests {
         require_publish_for_global_policy(false, &None, &None, &None, None)
             .await
             .unwrap();
+    }
+
+    async fn global_store_in(dir: &std::path::Path) -> crate::policies::FileSystemGlobalPolicyStore {
+        crate::policies::FileSystemGlobalPolicyStore::new(
+            dir.to_string_lossy()
+                .to_string(),
+        )
+        .await
+        .unwrap()
+    }
+
+    /// A store whose stored assignments document did not load.
+    async fn unreadable_global_store(dir: &std::path::Path) -> crate::policies::FileSystemGlobalPolicyStore {
+        crate::policies::global_policy::store_unreadable_document(dir);
+        global_store_in(dir).await
+    }
+
+    #[tokio::test]
+    async fn an_edit_needs_the_publish_permission_when_the_assignments_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = unreadable_global_store(dir.path()).await;
+
+        let enforced = enforced_appliance_wide(Some(&store), false, "any-policy").await;
+
+        assert!(enforced, "assignments that cannot be read may name the policy");
+        let result = require_publish_for_global_policy(enforced, &None, &None, &None, None).await;
+        assert!(matches!(result, Err(AppError::Forbidden(_))));
+    }
+
+    #[tokio::test]
+    async fn readable_assignments_enforce_only_the_policies_they_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = global_store_in(dir.path()).await;
+        assert!(!enforced_appliance_wide(Some(&store), false, "p1").await, "no document is stored");
+
+        store
+            .save(llm_assignment("p1"))
+            .await
+            .unwrap();
+
+        assert!(enforced_appliance_wide(Some(&store), false, "p1").await);
+        assert!(!enforced_appliance_wide(Some(&store), false, "p2").await);
+    }
+
+    #[tokio::test]
+    async fn a_store_that_did_not_open_enforces_every_policy_only_while_the_sets_are_unavailable() {
+        assert!(enforced_appliance_wide(None, true, "p1").await);
+        assert!(!enforced_appliance_wide(None, false, "p1").await);
+    }
+
+    #[tokio::test]
+    async fn reading_assignments_that_cannot_be_read_is_an_error_not_an_empty_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = unreadable_global_store(dir.path()).await;
+
+        let err = read_assignments(&store)
+            .await
+            .expect_err("an empty list would hide the stored assignments");
+        assert!(matches!(&err, AppError::InternalError(message) if message.contains("could not be read")));
+
+        store
+            .save(llm_assignment("p1"))
+            .await
+            .unwrap();
+        assert_eq!(
+            read_assignments(&store)
+                .await
+                .unwrap(),
+            llm_assignment("p1"),
+            "saving again makes them readable"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_full_recompile_keeps_the_sets_when_the_assignments_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = global_store_in(dir.path()).await;
+        store
+            .save(llm_assignment("p1"))
+            .await
+            .unwrap();
+        let manager = crate::pipes::PipePolicyManager::new();
+        recompile_global_sets(&manager, &store, EngineScope::All).await;
+        assert!(manager.has_global("llm"));
+
+        // The document does not load on the next re-read, as on a promotion.
+        crate::policies::global_policy::store_unreadable_document(dir.path());
+        store
+            .refresh_from_disk()
+            .await
+            .unwrap();
+        recompile_global_sets(&manager, &store, EngineScope::All).await;
+
+        assert!(manager.has_global("llm"), "the set compiled from the last read stays enforced");
+        assert!(!manager.global_unavailable());
+        assert!(!manager.has_global("ide"));
+    }
+
+    #[tokio::test]
+    async fn a_recompile_with_nothing_read_before_denies_when_the_assignments_cannot_be_read() {
+        for scope in [EngineScope::All, EngineScope::Referencing("any-policy")] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = unreadable_global_store(dir.path()).await;
+            let manager = crate::pipes::PipePolicyManager::new();
+
+            recompile_global_sets(&manager, &store, scope).await;
+
+            assert!(manager.global_unavailable(), "{}", scope.label());
+            assert!(manager.has_global("llm") && manager.has_global("ide") && manager.has_global("appliance"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_targeted_recompile_skips_readable_assignments_that_do_not_name_the_definition() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = global_store_in(dir.path()).await;
+        store
+            .save(llm_assignment("p1"))
+            .await
+            .unwrap();
+        let manager = crate::pipes::PipePolicyManager::new();
+
+        recompile_global_sets(&manager, &store, EngineScope::Referencing("p2")).await;
+        assert!(!manager.has_global("llm"), "p2 is not assigned, so nothing is compiled");
+
+        recompile_global_sets(&manager, &store, EngineScope::Referencing("p1")).await;
+        assert!(manager.has_global("llm"));
     }
 
     #[tokio::test]

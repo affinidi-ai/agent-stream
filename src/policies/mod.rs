@@ -7,7 +7,7 @@ pub mod surface_manager;
 
 pub use agent_context::build_agent_context;
 pub use gateway_manager::GatewayPolicyManager;
-pub use global_policy::{FileSystemGlobalPolicyStore, GlobalPolicyAssignments};
+pub use global_policy::{FileSystemGlobalPolicyStore, GlobalPolicyAssignments, GlobalPolicyUnreadable};
 pub use opa::{OpaEngine, validate_policy_inputs};
 pub use policy_definitions::{FileSystemPolicyDefinitionStore, validate_policy_scope};
 pub use surface_manager::{SurfacePolicyManager, surface_references_policy};

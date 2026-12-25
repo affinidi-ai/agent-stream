@@ -419,7 +419,7 @@ fn loggable_path<T: StorableEntity>(
 }
 
 /// Get the encrypted file path for an entity
-fn get_encrypted_path(
+pub(crate) fn get_encrypted_path(
     storage_dir: &Path,
     id: &str,
 ) -> PathBuf {
@@ -427,7 +427,7 @@ fn get_encrypted_path(
 }
 
 /// Get the raw (unencrypted) file path for an entity
-fn get_raw_path(
+pub(crate) fn get_raw_path(
     storage_dir: &Path,
     id: &str,
 ) -> PathBuf {

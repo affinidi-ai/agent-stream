@@ -191,7 +191,9 @@ lazy_static! {
         let opts = Opts::new(
             names::STORAGE_LOAD_ERRORS_TOTAL,
             "Stored records skipped because they could not be loaded \
-             (reason = missing|read_failed|decrypt_failed|parse_failed|migrate_failed)",
+             (reason = missing|read_failed|decrypt_failed|parse_failed|migrate_failed). \
+             entity = global_policy with reason = enforcement_unavailable counts each time \
+             unreadable appliance-wide policy assignments start to deny requests",
         );
         let counter = IntCounterVec::new(opts, &["entity", "reason"]).unwrap();
         REGISTRY.register(Box::new(counter.clone())).unwrap();
