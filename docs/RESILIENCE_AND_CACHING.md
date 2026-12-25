@@ -317,14 +317,17 @@ expansion, document ingestion, modality gates, and the context-window guard.
 
 A hit skips every later stage: the circuit breaker, rate limit, stage budget admission,
 routing, load balancing, retry and failover, Prompt Guard, Expert Witness, Judge, Decider,
-the provider call, the Jury, response guards, NER ID restore, the drift sample, spend,
-events, and the Governance Record. It is converted to the caller's dialect and returned.
+the provider call, the Jury, response guards, NER ID restore, the drift sample, spend, and
+events. It is converted to the caller's dialect and returned.
 
 A hit still:
 
 - counts as a request against the Member's and Teams' usage, at zero spend;
 - records Surface activity and usage at zero spend and, when the Surface has metrics
   enabled, an execution record tagged as a cache hit with the avoided cost;
+- writes a Governance Record when the Surface records governance, marked as served from
+  the cache and naming the call that filled the entry (see
+  [`GOVERNANCE_RECORDS.md`](GOVERNANCE_RECORDS.md#what-is-captured));
 - returns `x-agent-stream-cache: hit`, `x-agent-stream-cache-saved-usd`, the original
   provider and model, and the original token counts in the usage headers. A miss returns
   `x-agent-stream-cache: miss`.
@@ -346,6 +349,9 @@ On the streaming path the answer is rebuilt from the stream and stored only when
   cache.
 
 The stored streaming answer is a single text message with `finish_reason: "stop"`.
+
+On both paths the entry keeps the trace id of the call that filled it and the time it was
+stored. The Governance Record of a later hit states both.
 
 ### Eviction and statistics
 

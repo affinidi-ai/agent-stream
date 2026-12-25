@@ -435,9 +435,10 @@ signed by the Appliance DID.
 - **Hash chain.** Each record carries the hash of the previous record on the same
   Surface, so a deleted or reordered record is detectable, not only an altered one.
   Chain verification checks every hash, signature, and link and returns pass or fail.
-- **Coverage.** Successful, blocked, and failed interactions, buffered and streamed, and
-  sandbox tests under their own identity. A blocked record shows what the refusing stage
-  evaluated and its verdict, including policy denials with the deciding version.
+- **Coverage.** Successful, blocked, and failed interactions, buffered and streamed,
+  answers served from the response cache, and sandbox tests under their own identity. A
+  blocked record shows what the refusing stage evaluated and its verdict, including
+  policy denials with the deciding version.
 - **Control.** Off by default; enabled per Surface, or for every Surface through the
   appliance-wide default. You choose which interactions to
   record, which keep full bodies (all, blocked only, or none; the rest keep digests

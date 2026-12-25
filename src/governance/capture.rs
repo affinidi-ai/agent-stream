@@ -73,6 +73,10 @@ pub enum InteractionOutcome {
     /// stage, which carries its own policy evidence) via `extra_stages`.
     /// Synthesize no stage and record no completion — used for policy denials.
     Denied,
+    /// Answered from the response cache with no provider call. Records a
+    /// `response_cache` stage with the request and stored-answer digests and
+    /// `detail`, where the entry came from, in place of the `llm_call`.
+    ServedFromCache { detail: String },
 }
 
 impl InteractionOutcome {
@@ -88,7 +92,7 @@ impl InteractionOutcome {
             Self::Blocked { .. } => RecordOutcome::Blocked,
             Self::Failed { .. } if extra == RecordOutcome::Blocked => RecordOutcome::Blocked,
             Self::Failed { .. } => RecordOutcome::Failed,
-            Self::Completed | Self::Denied => extra,
+            Self::Completed | Self::Denied | Self::ServedFromCache { .. } => extra,
         }
     }
 }
@@ -449,6 +453,12 @@ fn build_record(
             {
                 last.input_digest = request_digest;
             }
+        }
+        InteractionOutcome::ServedFromCache { detail } => {
+            let mut entry = StageEntry::decision("response_cache", StageOutcome::Observed, Some(detail));
+            entry.input_digest = request_digest;
+            entry.output_digest = response_digest;
+            stages.push(entry);
         }
     }
 
@@ -1268,7 +1278,7 @@ mod tests {
 
     /// One interaction of each kind a surface can end in, captured under
     /// `policy`: completed, completed but cut off mid-stream, blocked, failed,
-    /// policy-denied and policy-errored.
+    /// policy-denied, policy-errored and served from the response cache.
     fn every_outcome(policy: CapturePolicy) -> Vec<(&'static str, CaptureInput)> {
         let base = |outcome: InteractionOutcome, extra_stages: Vec<StageEntry>| CaptureInput {
             surface_id: "s".to_string(),
@@ -1325,6 +1335,15 @@ mod tests {
                 "policy_error",
                 base(InteractionOutcome::Denied, vec![StageEntry::decision("policy", StageOutcome::Error, None)]),
             ),
+            (
+                "cached",
+                base(
+                    InteractionOutcome::ServedFromCache {
+                        detail: "no provider call".to_string(),
+                    },
+                    vec![],
+                ),
+            ),
         ]
     }
 
@@ -1350,7 +1369,82 @@ mod tests {
     fn every_outcome_is_recorded_by_default() {
         assert_eq!(
             recorded(CapturePolicy::default()),
-            ["completed", "aborted", "blocked", "failed", "denied", "policy_error"]
+            ["completed", "aborted", "blocked", "failed", "denied", "policy_error", "cached"]
+        );
+    }
+
+    fn cached_answer(policy: CapturePolicy) -> CaptureInput {
+        CaptureInput {
+            surface_id: "s1".to_string(),
+            surface_name: Some("S1".to_string()),
+            trace_id: Some("trace-of-the-hit".to_string()),
+            caller_identity: None,
+            request: Some(json!({ "messages": [ { "role": "user", "content": "hi" } ] })),
+            response: Some(json!({ "choices": [ { "message": { "content": "yo" } } ] })),
+            completion_text: None,
+            policy,
+            metrics: RecordMetrics {
+                provider: Some("openai".to_string()),
+                model: Some("gpt-4o".to_string()),
+                currency: RecordMetrics::usd(),
+                billed_cost: Some(0.0),
+                ..Default::default()
+            },
+            outcome: InteractionOutcome::ServedFromCache {
+                detail: "no provider call · match: exact · source trace: trace-of-the-fill".to_string(),
+            },
+            extra_stages: vec![],
+            export: None,
+        }
+    }
+
+    #[test]
+    fn an_answer_served_from_the_cache_records_a_response_cache_stage_and_no_llm_call() {
+        let input = cached_answer(CapturePolicy::default());
+        let request_digest = digest_value(
+            input
+                .request
+                .as_ref()
+                .unwrap(),
+        );
+        let answer_digest = digest_value(
+            input
+                .response
+                .as_ref()
+                .unwrap(),
+        );
+        let rec = built(input);
+
+        assert_eq!(rec.outcome(), RecordOutcome::Ok);
+        assert_eq!(rec.stages.len(), 1, "{:?}", rec.stages);
+        let stage = &rec.stages[0];
+        assert_eq!(stage.stage, "response_cache");
+        assert_eq!(stage.outcome, StageOutcome::Observed);
+        assert_eq!(stage.reason.as_deref(), Some("no provider call · match: exact · source trace: trace-of-the-fill"));
+        assert_eq!(stage.input_digest, Some(request_digest));
+        assert_eq!(stage.output_digest, Some(answer_digest));
+        assert!(stage.llm_call.is_none(), "no provider was called");
+        assert_eq!(rec.trace_id.as_deref(), Some("trace-of-the-hit"));
+        assert_eq!(rec.prompt.as_deref(), Some("user: hi"));
+        assert_eq!(rec.completion.as_deref(), Some("yo"));
+        assert_eq!(rec.metrics.cost, 0.0);
+        assert_eq!(rec.metrics.total_tokens, 0);
+        assert_eq!(rec.metrics.billed_cost, Some(0.0));
+        assert_eq!(rec.metrics.model.as_deref(), Some("gpt-4o"));
+    }
+
+    #[test]
+    fn an_answer_served_from_the_cache_keeps_digests_without_body_capture() {
+        let rec = built(cached_answer(CapturePolicy::digests_only()));
+        assert!(rec.prompt.is_none() && rec.completion.is_none());
+        let stage = &rec.stages[0];
+        assert!(stage.input_digest.is_some() && stage.output_digest.is_some());
+        assert!(
+            stage
+                .reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("source trace: trace-of-the-fill")),
+            "where the entry came from is not a body"
         );
     }
 

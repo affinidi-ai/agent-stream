@@ -93,7 +93,7 @@ like a buffered one. The same attribution is flattened into `pipe.executed`.
 An ordered list of stage entries. Each names its stage, for example `inbound`,
 `policy`, `team_gate`, `usage_limit`, `metering`, `rate_limit`, `circuit_breaker`,
 `prompt_guard_model_pii`, `expert_witness_request`, `decider`, `judge`,
-`mirror_candidate`, `llm_call`, `web_search`, `web_fetch`, `jury`,
+`mirror_candidate`, `response_cache`, `llm_call`, `web_search`, `web_fetch`, `jury`,
 `expert_witness_response`, `execution`, or `stream`, and carries evidence for it:
 
 - Decisions and verdicts (allow, deny, flag, block), with the policy id and version.
@@ -547,6 +547,22 @@ in the chain.
   Anthropic, and Microsoft 365 Copilot formats) and no response-side stages (a
   streaming Surface has none). An aborted stream records its partial completion with
   a `stream` error stage. Streams are recorded only when `include_streaming` is set.
+- An answer served from the
+  [response cache](RESILIENCE_AND_CACHING.md#response-cache) is recorded under the same
+  `governance_recording` block as a call that reached the provider; a request the
+  streaming path would have served is recorded only when `include_streaming` is set. No
+  provider is called, so the record has no `llm_call`. A `response_cache` stage
+  (`observed`) takes its place, with the digest of the request as `input_digest` and the
+  digest of the stored answer as `output_digest`. Its `reason` states where the entry
+  came from, as parts joined by ` · `: `no provider call`, `match: exact` or
+  `match: semantic`, `cached at: <RFC 3339 time>`, and `source trace: <trace id>`, the
+  `trace_id` of the call that filled the entry. That call's own record, when the call
+  was recorded, holds the stages that produced the answer. A part the entry does not
+  carry is left out. `prompt` is the request that hit (on a semantic match it is not the
+  request that produced the answer) and `completion` is the stored answer. `metrics`
+  state zero tokens, zero `cost` and zero `billed_cost`, and the `provider` and `model`
+  that produced the stored answer. The record states no policy version: the cache keeps
+  none, and the record of a call that reached the provider states none either.
 
 ## Performance
 

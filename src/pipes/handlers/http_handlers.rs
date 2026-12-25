@@ -565,6 +565,61 @@ fn response_cache_scope(
         .map(|token| ResponseCache::caller_scope(&scope, token))
 }
 
+/// The governance recording an answer served from the response cache is
+/// captured under, `None` when the Surface does not record it: the block a
+/// call that reached the provider answers to, with `include_streaming` deciding
+/// a request the streaming path would have served.
+fn cache_hit_recording<'a>(
+    resolved_pipe: &'a PipeConfig,
+    payload: &Value,
+) -> Option<&'a crate::governance::GovernanceRecordingConfig> {
+    let streamed = crate::pipes::streaming::client_requested_stream(payload)
+        && crate::pipes::streaming::passthrough_eligible(resolved_pipe);
+    resolved_pipe
+        .governance_recording
+        .as_ref()
+        .filter(|recording| recording.enabled && (!streamed || recording.include_streaming))
+}
+
+/// The governance record of an answer served from the response cache: the
+/// request that hit, the stored answer, no spend, and where the entry came
+/// from in place of a provider call.
+#[allow(clippy::too_many_arguments)]
+fn cache_hit_capture(
+    recording: &crate::governance::GovernanceRecordingConfig,
+    pipe_id: &str,
+    pipe_name: &str,
+    trace_id: &str,
+    caller_identity: Option<String>,
+    request: &Value,
+    hit: &crate::pipes::response_cache::CacheHit,
+    semantic: bool,
+) -> crate::governance::CaptureInput {
+    let named = |value: &str| (!value.is_empty()).then(|| value.to_string());
+    crate::governance::CaptureInput {
+        surface_id: pipe_id.to_string(),
+        surface_name: Some(pipe_name.to_string()),
+        trace_id: Some(trace_id.to_string()),
+        caller_identity,
+        request: Some(request.clone()),
+        response: Some(hit.response.clone()),
+        completion_text: None,
+        policy: recording.capture_policy(),
+        metrics: crate::governance::RecordMetrics {
+            provider: named(&hit.provenance.provider),
+            model: named(&hit.provenance.model),
+            currency: crate::governance::RecordMetrics::usd(),
+            billed_cost: Some(0.0),
+            ..Default::default()
+        },
+        outcome: crate::governance::InteractionOutcome::ServedFromCache {
+            detail: hit.governance_detail(semantic),
+        },
+        extra_stages: Vec::new(),
+        export: recording.export.clone(),
+    }
+}
+
 /// The error code a caller gets when the upstream refused the caller's own key.
 const CALLER_KEY_REJECTED: &str = "caller_key_rejected";
 
@@ -3504,6 +3559,7 @@ async fn handle_chat_completions_inner(
                 model: provider
                     .model_name()
                     .to_string(),
+                source_trace_id: None,
             }
         }
         _ => crate::pipes::response_cache::CacheProvenance {
@@ -3691,6 +3747,23 @@ async fn handle_chat_completions_inner(
                     &team_ids,
                 )
                 .await;
+            }
+
+            if crate::governance::is_ready()
+                && let Some(recording) = cache_hit_recording(&resolved_pipe, &payload)
+            {
+                crate::governance::capture(cache_hit_capture(
+                    recording,
+                    &pipe_id,
+                    &pipe_name,
+                    &hit_trace,
+                    team_ctx
+                        .as_ref()
+                        .map(|ctx| ctx.member_id.clone()),
+                    &payload,
+                    &hit,
+                    *semantic,
+                ));
             }
 
             let hit_headers = build_response_headers(
@@ -4209,7 +4282,7 @@ async fn handle_chat_completions_inner(
                     metrics.output_tokens,
                     metrics.cost,
                     embedding.clone(),
-                    cache_provenance.clone(),
+                    cache_provenance.filled_by(&metrics.trace_id),
                 );
             }
 
@@ -5844,7 +5917,7 @@ async fn stream_chat_completion(
                 output_tokens,
                 cost,
                 embedding.clone(),
-                stream_cache_provenance.clone(),
+                stream_cache_provenance.filled_by(&exec_trace_id),
             );
         }
 
@@ -7801,6 +7874,177 @@ mod response_cache_scope_tests {
         let surface = pipe(true);
         assert_eq!(scope(&surface, &caller(None, None)), None);
         assert_eq!(scope(&surface, &caller(Some("Bearer "), Some("Basic abc"))), None);
+    }
+}
+
+#[cfg(test)]
+mod cache_hit_governance_tests {
+    use super::*;
+    use crate::governance::{GovernanceExport, GovernanceRecordingConfig, InteractionOutcome, RecordScope};
+    use crate::pipes::config::PipeType;
+    use crate::pipes::response_cache::{CacheProvenance, ResponseCache};
+    use crate::pipes::types::llm::LLMProvider;
+    use serde_json::json;
+
+    const FIRST_CALL_TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
+    const SECOND_CALL_TRACE: &str = "00f067aa0ba902b7a3ce929d0e0e4736";
+
+    fn surface(recording: Option<GovernanceRecordingConfig>) -> PipeConfig {
+        let provider = LLMProvider::OpenAI {
+            provider_type: "openai".to_string(),
+            model: "gpt-4o".to_string(),
+            api_key_secret: None,
+            organization_id: None,
+            base_url: None,
+            temperature: None,
+            max_tokens: None,
+            top_p: None,
+            frequency_penalty: None,
+            presence_penalty: None,
+        };
+        let mut pipe = PipeConfig::new(
+            "pipe-1".to_string(),
+            "Governed".to_string(),
+            PipeType::LLM {
+                provider: Box::new(provider),
+                endpoint_path: None,
+            },
+        );
+        pipe.governance_recording = recording;
+        pipe
+    }
+
+    fn request(stream: bool) -> Value {
+        json!({ "messages": [ { "role": "user", "content": "Explain the policy" } ], "stream": stream })
+    }
+
+    fn records(
+        surface: &PipeConfig,
+        request: &Value,
+    ) -> bool {
+        cache_hit_recording(surface, request).is_some()
+    }
+
+    #[test]
+    fn a_surface_that_does_not_record_governance_records_no_cache_hit() {
+        assert!(!records(&surface(None), &request(false)));
+        let switched_off = GovernanceRecordingConfig {
+            enabled: false,
+            ..Default::default()
+        };
+        assert!(!records(&surface(Some(switched_off)), &request(false)));
+        assert!(records(&surface(Some(GovernanceRecordingConfig::default())), &request(false)));
+    }
+
+    #[test]
+    fn a_streamed_cache_hit_is_recorded_only_with_include_streaming() {
+        let recording = |include_streaming: bool| {
+            surface(Some(GovernanceRecordingConfig {
+                include_streaming,
+                ..Default::default()
+            }))
+        };
+        assert!(crate::pipes::streaming::passthrough_eligible(&recording(true)), "the Surface streams");
+        assert!(records(&recording(true), &request(true)));
+        assert!(!records(&recording(false), &request(true)), "a streamed call is not recorded either");
+        assert!(records(&recording(false), &request(false)), "a buffered request is still recorded");
+    }
+
+    /// The record input of the second of two identical requests: the first
+    /// stored its answer under `provenance`, the second is served from it.
+    fn second_call(
+        recording: &GovernanceRecordingConfig,
+        provenance: CacheProvenance,
+        semantic: bool,
+    ) -> crate::governance::CaptureInput {
+        let cache = ResponseCache::new();
+        let scope = ResponseCache::scope_key_for_target("pipe-1", None, "target-a");
+        let first_key = ResponseCache::build_key(&scope, &request(false));
+        let second_key = ResponseCache::build_key(&scope, &request(true));
+        let answer = json!({ "choices": [ { "message": { "content": "Approved answer" } } ] });
+        cache.put_with_provenance(first_key, scope, answer, 3600, 100, 12, 7, 0.0042, None, provenance);
+
+        let hit = cache
+            .get(&second_key)
+            .expect("an identical request is served from the cache");
+        assert_eq!(hit.saved_cost, 0.0042, "the hit still reports what it saved");
+        cache_hit_capture(recording, "pipe-1", "Governed", SECOND_CALL_TRACE, None, &request(true), &hit, semantic)
+    }
+
+    fn detail(input: &crate::governance::CaptureInput) -> &str {
+        match &input.outcome {
+            InteractionOutcome::ServedFromCache { detail } => detail,
+            _ => panic!("a cache hit is recorded as served from the cache"),
+        }
+    }
+
+    #[test]
+    fn the_second_identical_call_is_recorded_as_a_cache_hit_naming_the_first_calls_trace() {
+        let recording = GovernanceRecordingConfig {
+            record_outcomes: RecordScope::All,
+            retention_days: 30,
+            export: Some(GovernanceExport {
+                otel: true,
+                integrations: vec!["observer-stream".to_string()],
+            }),
+            ..Default::default()
+        };
+        let first_call = CacheProvenance {
+            target_identity: "target-a".to_string(),
+            provider: "openai".to_string(),
+            model: "gpt-4o".to_string(),
+            source_trace_id: None,
+        }
+        .filled_by(FIRST_CALL_TRACE);
+        let input = second_call(&recording, first_call, false);
+
+        assert_eq!(input.surface_id, "pipe-1");
+        assert_eq!(input.trace_id.as_deref(), Some(SECOND_CALL_TRACE), "recorded under its own trace");
+        let detail = detail(&input);
+        assert!(detail.starts_with("no provider call · match: exact · cached at: "), "{detail}");
+        assert!(detail.ends_with(&format!(" · source trace: {FIRST_CALL_TRACE}")), "{detail}");
+        assert_eq!(input.request, Some(request(true)), "the request that hit");
+        assert_eq!(
+            input
+                .response
+                .as_ref()
+                .map(|answer| &answer["choices"][0]["message"]["content"]),
+            Some(&json!("Approved answer"))
+        );
+        assert!(input.extra_stages.is_empty());
+
+        assert_eq!(input.metrics.cost, 0.0, "a hit costs nothing");
+        assert_eq!(input.metrics.total_tokens, 0);
+        assert_eq!(input.metrics.billed_cost, Some(0.0));
+        assert_eq!(input.metrics.key_source, None, "no key was sent");
+        assert_eq!(
+            input
+                .metrics
+                .provider
+                .as_deref(),
+            Some("openai")
+        );
+        assert_eq!(input.metrics.model.as_deref(), Some("gpt-4o"));
+
+        assert_eq!(input.policy, recording.capture_policy(), "the Surface's own capture policy");
+        assert_eq!(input.export, recording.export, "the Surface's own export targets");
+    }
+
+    #[test]
+    fn a_semantic_cache_hit_says_so() {
+        let input = second_call(&GovernanceRecordingConfig::default(), CacheProvenance::default(), true);
+        assert!(detail(&input).contains(" · match: semantic · "), "{}", detail(&input));
+    }
+
+    #[test]
+    fn an_entry_without_provenance_is_served_and_recorded_without_the_missing_fields() {
+        let input = second_call(&GovernanceRecordingConfig::default(), CacheProvenance::default(), false);
+        let detail = detail(&input);
+        assert!(detail.starts_with("no provider call · match: exact · cached at: "), "{detail}");
+        assert!(!detail.contains("source trace"), "{detail}");
+        assert_eq!(input.metrics.provider, None);
+        assert_eq!(input.metrics.model, None);
+        assert!(input.response.is_some(), "the stored answer is still recorded");
     }
 }
 
