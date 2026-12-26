@@ -562,7 +562,7 @@ a client that follows it sends its sign-in token in `Authorization`.
 
 | Field | Default | Notes |
 | --- | --- | --- |
-| `sign_in` | required | The check the sign-in token must pass: a JWT verification strategy and the accepted audiences, as for `jwt_bearer` source auth ([SOURCE_AUTH.md](SOURCE_AUTH.md)). |
+| `sign_in` | required | The check the sign-in token must pass: a JWT verification strategy and the accepted audiences, as for `jwt_bearer` source auth ([SOURCE_AUTH.md](SOURCE_AUTH.md#jwt-bearer)). The token must carry `sub` as well as the claim `identity_claim` names. |
 | `identity_claim` | `email` | The token claim that names the developer and that their Member is identified by. Pick one the identity provider verifies and the user cannot change, such as Entra's `oid`; Entra ID tokens carry `email` only as an optional claim and never mark it verified. With `email`, the token must also carry `email_verified` as `true`; a token that leaves it out, or sets it to anything else, is refused. A value shaped like a managed API key id (`askey_…`, `atgk_…`) is refused. |
 | `lifetime_days` | `30` | Days a key stays valid, 1 to 90. The bundled clients replace a key once less than 7 days, or half its lifetime, are left, whichever is shorter. |
 | `required_scope` | none | A scope the sign-in token must grant for a key to be issued: one of the space-separated names in its `scp` or `scope` claim, or an entry when the claim is a list. Without it, any token that passes `sign_in` is issued a key, including one obtained for another use of the same API. Give the name as the token carries it: Entra lists `personal_key.issue` for the scope `api://agent-stream/personal_key.issue`. One name of up to 256 visible characters, with no spaces. |

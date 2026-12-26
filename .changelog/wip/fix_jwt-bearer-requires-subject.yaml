@@ -1,0 +1,23 @@
+branch: fix/jwt-bearer-requires-subject
+changes:
+  added: []
+  changed: []
+  fixed: []
+  removed: []
+  security:
+    - timestamp: '2026-12-26T11:05:00.000Z'
+      title: Refuse a JWT bearer token that has no subject
+      description: >-
+        Affects 1.0.3 and earlier; fixed in the next release. JWT bearer source
+        authentication accepted a token with no `sub` claim, or with one that was empty or
+        a value such as a number, and treated every caller that sent such a token as the
+        same caller, so they shared one Member, its Teams, budgets and model allow-list,
+        and one caller hash in Governance Records. Such a token is now refused like any other invalid
+        token: `401` `source_authentication_failed` on LLM and IDE Surfaces, a closed
+        session on realtime voice and `403` on Fabric surfaces. `sub` must be a string
+        that is not empty or only whitespace, on every Surface that uses `jwt_bearer` and
+        for the sign-in token of IDE Surface personal keys. Behaviour change: an identity
+        provider that issues tokens without `sub`, as some do for machine-to-machine
+        tokens, must be set to add it before upgrading. A Member that was auto-provisioned
+        with the identifier `<none>` stood for those callers and can be deleted.
+  breaking: []

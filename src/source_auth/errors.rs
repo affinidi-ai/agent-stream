@@ -40,6 +40,9 @@ impl From<JwtBearerError> for SourceAuthError {
             JwtBearerError::InvalidAudience => SourceAuthError::InvalidCredential {
                 reason: "Invalid audience".to_string(),
             },
+            JwtBearerError::MissingSubject => SourceAuthError::InvalidCredential {
+                reason: "Token has no subject".to_string(),
+            },
             JwtBearerError::AudienceNotConfigured => SourceAuthError::Internal {
                 reason: "No accepted audience configured on this surface's caller auth — every \
                          token is refused. Add the audience the identity provider stamps on the \
