@@ -173,7 +173,8 @@ impl SourceAuthMiddleware {
 
     /// Whether `candidate` is a JWT that `config`'s strategy accepts. A value
     /// that is not a compact JWT is not one. A JWT whose strategy or signing
-    /// keys cannot be loaded counts as one, so it is withheld.
+    /// keys cannot be loaded counts as one, so it is withheld, and so does one
+    /// refused only because it names no subject.
     async fn is_front_door_jwt(
         &self,
         config: &JwtBearerAuthConfig,
@@ -243,10 +244,8 @@ impl SourceAuthMiddleware {
             .await
             .map_err(SourceAuthError::from)?;
 
-        let subject = claims
-            .get("sub")
-            .and_then(|v| v.as_str())
-            .unwrap_or("<none>")
+        let subject = crate::jwt_bearer::validator::subject_of(&claims)
+            .map_err(SourceAuthError::from)?
             .to_string();
 
         info!(
@@ -1591,6 +1590,134 @@ mod tests {
             .await;
         let err = result.expect_err("should fail");
         assert!(matches!(err, SourceAuthError::InvalidCredential { .. }), "expected InvalidCredential, got: {err:?}");
+    }
+
+    /// Claims the test strategy accepts, with `subject` as the `sub` claim
+    /// when one is given.
+    fn claims_with_subject(subject: Option<serde_json::Value>) -> serde_json::Value {
+        let mut claims = json!({
+            "iss": "https://issuer.example.com",
+            "aud": "my-audience",
+            "exp": now_secs() + 3600,
+        });
+        if let Some(subject) = subject {
+            claims["sub"] = subject;
+        }
+        claims
+    }
+
+    fn my_audience_config(strategy_id: &str) -> SourceAuthConfig {
+        SourceAuthConfig::JwtBearer(JwtBearerAuthConfig {
+            jwt_verification_strategy_id: strategy_id.to_string(),
+            audiences: vec!["my-audience".to_string()],
+            ..Default::default()
+        })
+    }
+
+    async fn authenticate_claims(
+        mw: &SourceAuthMiddleware,
+        strategy_id: &str,
+        claims: serde_json::Value,
+    ) -> SourceAuthResult<AuthenticatedIdentity> {
+        let headers = bearer(&make_token(claims, "source-auth-test-key"));
+        mw.authenticate(&my_audience_config(strategy_id), &headers, "test-channel", None, None)
+            .await
+    }
+
+    #[tokio::test]
+    async fn a_jwt_without_a_subject_is_refused() {
+        let (mw, strategy_id, _server) = jwt_test_setup().await;
+
+        let result = authenticate_claims(&mw, &strategy_id, claims_with_subject(None)).await;
+
+        assert!(
+            matches!(result, Err(SourceAuthError::InvalidCredential { .. })),
+            "expected InvalidCredential, got: {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_jwt_whose_subject_is_blank_or_not_a_string_is_refused() {
+        let (mw, strategy_id, _server) = jwt_test_setup().await;
+
+        for subject in
+            [json!(""), json!("   "), json!(null), json!(42), json!(true), json!(["user-1"]), json!({ "id": "user-1" })]
+        {
+            let result = authenticate_claims(&mw, &strategy_id, claims_with_subject(Some(subject.clone()))).await;
+
+            assert!(
+                matches!(result, Err(SourceAuthError::InvalidCredential { .. })),
+                "expected InvalidCredential for sub {subject}, got: {result:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn two_callers_without_a_subject_are_not_made_one_member() {
+        use crate::members::provisioning::{ProvisioningIdentifierRule, ProvisioningSource};
+        use crate::members::{FileSystemMemberStore, MemberProvisioner, MemberProvisioningConfig};
+        use crate::teams::store::FileSystemTeamStore;
+
+        let (mw, strategy_id, _server) = jwt_test_setup().await;
+        let storage = tempfile::tempdir().unwrap();
+        let directory = |name: &str| {
+            storage
+                .path()
+                .join(name)
+                .to_string_lossy()
+                .to_string()
+        };
+        let provisioner = MemberProvisioner::new(
+            storage.path(),
+            Arc::new(
+                FileSystemMemberStore::new(directory("members"))
+                    .await
+                    .unwrap(),
+            ),
+            Arc::new(
+                FileSystemTeamStore::new(directory("teams"))
+                    .await
+                    .unwrap(),
+            ),
+        )
+        .await;
+        provisioner
+            .update_config(MemberProvisioningConfig {
+                enabled: true,
+                identifier_rules: vec![ProvisioningIdentifierRule {
+                    source: ProvisioningSource::JwtSubject,
+                    as_kind: None,
+                }],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        let mut members = Vec::new();
+        for email in ["first@example.com", "second@example.com"] {
+            let mut claims = claims_with_subject(None);
+            claims["email"] = json!(email);
+            if let Ok(identity) = authenticate_claims(&mw, &strategy_id, claims).await
+                && let Some(outcome) = provisioner
+                    .provision(&identity)
+                    .await
+            {
+                members.push(outcome.member.id);
+            }
+        }
+
+        assert!(members.is_empty(), "callers without a subject became members {members:?}");
+    }
+
+    #[tokio::test]
+    async fn a_jwt_refused_only_for_its_subject_is_still_withheld_from_upstream() {
+        let (mw, strategy_id, _server) = jwt_test_setup().await;
+        let without_subject = make_token(claims_with_subject(None), "source-auth-test-key");
+
+        assert!(
+            mw.is_front_door_credential(&my_audience_config(&strategy_id), &HeaderMap::new(), None, &without_subject)
+                .await
+        );
     }
 
     #[tokio::test]

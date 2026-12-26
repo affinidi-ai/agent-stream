@@ -52,7 +52,8 @@ The caller's credential is consumed at the front door. On the fabric path the he
 method reads (`SourceAuthConfig::credential_header_name`) is stripped before forwarding.
 On an LLM Surface a value that is the front-door credential (the presented header, for
 `api_key` any key in its secret, for `api_key_provider` any active managed key of its
-`agent_id`, or for `jwt_bearer` any unexpired JWT its strategy accepts) is never sent
+`agent_id`, or for `jwt_bearer` any unexpired JWT its strategy accepts or refuses only for
+its [subject](#jwt-bearer)) is never sent
 upstream as the caller's provider key (`SourceAuthMiddleware::is_front_door_credential`).
 On LLM and IDE Surfaces, policy input never carries the header the method reads, whatever
 its name (see [POLICY.md](POLICY.md)).
@@ -79,6 +80,18 @@ attempt.
 
 Accepted signing algorithms are asymmetric only: `RS256`, `RS384`, `RS512`, `ES256`,
 `ES384`, `EdDSA` ([`validator.rs`](../src/jwt_bearer/validator.rs)).
+
+The token's `sub` claim names the caller, so it must be a string that is not empty or only
+whitespace. Auto-provisioning from `jwt_subject`, the model allow-list of a Surface without
+team attribution, the caller hash and `principal_key` of a Governance Record and
+`source_auth.subject` in policy input all read it. A token without one is refused like any
+other invalid token (see [What a failure does](#what-a-failure-does)), and the log gives the
+reason. No other claim can stand in for `sub`. Releases up to 1.0.3 accepted such a token
+and treated every caller that sent one as the same caller. An identity provider that leaves
+`sub` out, as some do for machine-to-machine tokens, must be set to add it before upgrading.
+A Member that was auto-provisioned with the identifier `<none>` stood for those callers and
+can be deleted. The rule also holds for the sign-in token of
+[personal keys](IDE_SURFACES.md#personal-keys).
 
 Strategies are managed on the management API
 ([`src/jwt_bearer/router.rs`](../src/jwt_bearer/router.rs)):

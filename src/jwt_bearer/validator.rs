@@ -5,7 +5,8 @@
 //! 2. Fetch the matching JWK via [`crate::jwt_bearer::jwks::JwksClient`] (Remote) or
 //!    [`crate::jwt_bearer::jwks::get_static_key`] (Static).
 //! 3. Verify the signature and standard claims (`exp`, `iss`, `aud`).
-//! 4. Return all decoded claims as [`serde_json::Value`].
+//! 4. Check that `sub` names a caller ([`subject_of`]).
+//! 5. Return all decoded claims as [`serde_json::Value`].
 
 use std::sync::Arc;
 
@@ -47,6 +48,17 @@ pub fn extract_bearer_with_scheme<'a>(
         return Err(JwtBearerError::MissingToken);
     }
     Ok(token)
+}
+
+/// The caller verified `claims` name: the `sub` claim, which must be a string
+/// that is not blank. A token without one is refused, because every such
+/// token would otherwise be the same caller.
+pub fn subject_of(claims: &Claims) -> JwtBearerResult<&str> {
+    claims
+        .get("sub")
+        .and_then(Value::as_str)
+        .filter(|subject| !subject.trim().is_empty())
+        .ok_or(JwtBearerError::MissingSubject)
 }
 
 /// Validates incoming bearer tokens against a `JwtVerificationStrategy` configuration.
@@ -163,10 +175,14 @@ impl JwtBearerVerifier {
 
         let claims = token_data.claims;
 
+        // Checked after the signature, expiry, issuer and audience, so a token
+        // is refused for its subject only when it would otherwise be accepted.
+        let subject = subject_of(&claims)?;
+
         debug!(
             strategy_id = %strategy.id,
             iss = %claims.get("iss").and_then(|v| v.as_str()).unwrap_or("<none>"),
-            sub = %claims.get("sub").and_then(|v| v.as_str()).unwrap_or("<none>"),
+            sub = %subject,
             "JWT validation successful"
         );
 
@@ -573,6 +589,83 @@ BNGV7kU9kiKxYO6H5k+Yb+kp
             .await;
 
         assert!(matches!(result, Err(JwtBearerError::ExpiredToken)), "expired token should be rejected");
+    }
+
+    /// Claims the test strategy accepts for `https://api.example.com`, with
+    /// `subject` as the `sub` claim when one is given.
+    fn claims_with_subject(
+        subject: Option<serde_json::Value>,
+        exp: u64,
+    ) -> serde_json::Value {
+        let mut claims = json!({
+            "iss": "https://issuer.example.com",
+            "aud": "https://api.example.com",
+            "exp": exp
+        });
+        if let Some(subject) = subject {
+            claims["sub"] = subject;
+        }
+        claims
+    }
+
+    #[tokio::test]
+    async fn test_token_without_usable_subject_is_refused() {
+        let kid = "test-key-sub";
+        let (base, _handle) = start_test_jwks_server(kid).await;
+        let (validator, strategy) = make_validator_with_pem_key(&base);
+
+        for subject in [None, Some(json!("")), Some(json!(" \t")), Some(json!(null)), Some(json!(7)), Some(json!(true))]
+        {
+            let token = make_token(claims_with_subject(subject.clone(), now_secs() + 3600), kid);
+
+            let result = validator
+                .validate(&token, &strategy, &["https://api.example.com".to_string()])
+                .await;
+
+            assert!(
+                matches!(result, Err(JwtBearerError::MissingSubject)),
+                "sub {subject:?} should be refused as a missing subject, got: {result:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_token_with_list_or_object_subject_is_refused() {
+        let kid = "test-key-sub-shape";
+        let (base, _handle) = start_test_jwks_server(kid).await;
+        let (validator, strategy) = make_validator_with_pem_key(&base);
+
+        for subject in [json!(["user-123"]), json!({ "id": "user-123" })] {
+            let token = make_token(claims_with_subject(Some(subject.clone()), now_secs() + 3600), kid);
+
+            let result = validator
+                .validate(&token, &strategy, &["https://api.example.com".to_string()])
+                .await;
+
+            assert!(
+                matches!(result, Err(JwtBearerError::InvalidToken(_) | JwtBearerError::MissingSubject)),
+                "sub {subject} should be refused, got: {result:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_expired_token_without_subject_is_reported_as_expired() {
+        let kid = "test-key-sub-exp";
+        let (base, _handle) = start_test_jwks_server(kid).await;
+        let (validator, strategy) = make_validator_with_pem_key(&base);
+        let token = make_token(claims_with_subject(None, now_secs() - 3600), kid);
+
+        let result = validator
+            .validate(&token, &strategy, &["https://api.example.com".to_string()])
+            .await;
+
+        assert!(matches!(result, Err(JwtBearerError::ExpiredToken)), "got: {result:?}");
+    }
+
+    #[test]
+    fn test_subject_of_returns_the_sub_claim_as_given() {
+        assert_eq!(subject_of(&json!({ "sub": " User-123 " })).unwrap(), " User-123 ");
     }
 
     #[test]

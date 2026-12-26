@@ -25,6 +25,11 @@ pub enum JwtBearerError {
     #[error("Invalid audience")]
     InvalidAudience,
 
+    /// The token's `sub` claim is absent, not a string, or blank, so the token
+    /// names no caller.
+    #[error("Token has no subject")]
+    MissingSubject,
+
     /// The caller auth config names no accepted audience and does not opt into
     /// `allow_missing_audience`, so every token fails closed. An operator
     /// misconfiguration, not a bad token.
