@@ -81,6 +81,10 @@ SAML mode uses SP-initiated sign-in against the identity provider configured in
 | `GET /saml/metadata` | None (public) | The service provider metadata, as XML, for registering the appliance with the identity provider |
 | `POST /saml/logout` | None (public) | End the session (the same as `POST /auth/logout`) |
 
+- Before any signature is checked, the ACS refuses a response with a `Transform` whose
+  algorithm is not enveloped-signature or a canonicalization (exclusive, inclusive or 1.1,
+  with or without comments), wherever the element sits. The log says "SAML response signature
+  uses a transform other than enveloped-signature and canonicalization".
 - `saml/login` sets a `__Host-saml_authn_id` correlation cookie (`Secure`, `HttpOnly`,
   `SameSite=None`, 5 minutes). The ACS checks the response against the request that cookie
   names, so a response cannot be completed in a different browser, and clears it after a

@@ -1,0 +1,19 @@
+branch: fix/auth-hardening-from-review
+changes:
+  added: []
+  changed: []
+  fixed: []
+  removed: []
+  security:
+    - timestamp: '2026-12-28T01:25:00.000Z'
+      title: Refuse a SAML response that names an unsupported signature transform
+      description: >-
+        Affects 1.0.3 and earlier; fixed in the next release. The SAML assertion consumer
+        service (`POST /saml/acs`) is public, and the signature library runs every transform
+        a response names before it checks the signature, so a response could make the
+        appliance spend far more time than its size warrants before it was refused. A
+        response is now refused before any signature processing when a `Transform` anywhere
+        in it names an algorithm other than enveloped-signature or a canonicalization
+        (exclusive, inclusive or 1.1, with or without comments), or names none. Identity
+        providers sign with these, so sign-in is unchanged.
+  breaking: []
