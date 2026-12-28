@@ -186,11 +186,23 @@ impl DynamoDbConfigStore {
             .and_then(|v| v.as_bool().ok().copied())
             .unwrap_or(false);
 
-        // Get source_auth if present
-        let source_auth: Option<crate::source_auth::SourceAuthConfig> = item
-            .get("source_auth")
-            .and_then(|v| v.as_s().ok())
-            .and_then(|s| serde_json::from_str(s).ok());
+        // Get source_auth if present. A stored value that does not parse fails
+        // the load instead of serving the Surface without caller authentication.
+        let source_auth: Option<crate::source_auth::SourceAuthConfig> = match item.get("source_auth") {
+            None | Some(aws_sdk_dynamodb::types::AttributeValue::Null(_)) => None,
+            Some(value) => {
+                let surface = config_id
+                    .as_deref()
+                    .unwrap_or("<no config_id>");
+                let stored = value
+                    .as_s()
+                    .map_err(|_| anyhow::anyhow!("source_auth of Surface {surface} is not a string"))?;
+                Some(
+                    serde_json::from_str(stored)
+                        .with_context(|| format!("source_auth of Surface {surface} does not parse"))?,
+                )
+            }
+        };
 
         // Get managed_identity if present
         let managed_identity: Option<crate::source_auth::ManagedIdentityConfig> = item
@@ -312,5 +324,90 @@ impl ConfigurationStore for DynamoDbConfigStore {
 
         info!("Channels loaded successfully from DynamoDB");
         Ok(config)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aws_sdk_dynamodb::types::AttributeValue;
+
+    /// A store whose client is never called: the tests only parse items.
+    fn store() -> DynamoDbConfigStore {
+        let config = aws_sdk_dynamodb::Config::builder()
+            .behavior_version_latest()
+            .region(aws_sdk_dynamodb::config::Region::new("us-east-1"))
+            .sleep_impl(aws_smithy_async::rt::sleep::TokioSleep::new())
+            .build();
+        DynamoDbConfigStore {
+            client: DynamoDbClient::from_conf(config),
+            table_name: "surfaces".to_string(),
+        }
+    }
+
+    fn surface_item(source_auth: Option<AttributeValue>) -> HashMap<String, AttributeValue> {
+        let mut item: HashMap<String, AttributeValue> = [
+            ("config_type", "channel"),
+            ("config_id", "surface-1"),
+            ("name", "Surface"),
+            ("description", "A Surface"),
+            ("listen_address", "0.0.0.0:9000"),
+            ("target_endpoint", "https://upstream.example.test"),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.to_string(), AttributeValue::S(value.to_string())))
+        .collect();
+        if let Some(value) = source_auth {
+            item.insert("source_auth".to_string(), value);
+        }
+        item
+    }
+
+    #[tokio::test]
+    async fn a_stored_source_auth_that_does_not_parse_fails_the_load() {
+        for value in [
+            AttributeValue::S("{not json".to_string()),
+            AttributeValue::S(r#"{"type":"no_such_method"}"#.to_string()),
+            AttributeValue::S(String::new()),
+            AttributeValue::N("1".to_string()),
+        ] {
+            let loaded = store().parse_channel_item(surface_item(Some(value.clone())));
+            assert!(
+                loaded.is_err(),
+                "{value:?} must not load the Surface without its caller authentication, got {:?}",
+                loaded.map(|surface| surface
+                    .access_point
+                    .caller_authentication)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_surface_with_no_stored_source_auth_loads_without_caller_authentication() {
+        for value in [None, Some(AttributeValue::Null(true))] {
+            let surface = store()
+                .parse_channel_item(surface_item(value))
+                .unwrap();
+            assert!(
+                surface
+                    .access_point
+                    .caller_authentication
+                    .is_none()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stored_source_auth_that_parses_is_kept() {
+        let stored = r#"{"type":"api_key_provider","extraction":{"source":"http_header","field":"X-Api-Key"},"agent_id":"agent-1"}"#;
+        let surface = store()
+            .parse_channel_item(surface_item(Some(AttributeValue::S(stored.to_string()))))
+            .unwrap();
+        let methods = surface
+            .access_point
+            .caller_authentication
+            .expect("caller authentication is loaded")
+            .methods;
+        assert_eq!(methods, vec![serde_json::from_str::<crate::source_auth::SourceAuthConfig>(stored).unwrap()]);
     }
 }

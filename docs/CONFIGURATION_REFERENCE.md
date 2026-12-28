@@ -219,7 +219,7 @@ The bootstrap file, read once at startup. Fields and defaults are in
 
 | Field | Default | Effect |
 | --- | --- | --- |
-| `channel_config_source` | `"local"` | `local` loads internal surface records from `storage_paths.agent_surfaces`. `dynamodb` loads them from `dynamodb_table` (using `aws_region` and `aws_profile`), falling back to the last snapshot in `storage_paths.config_cache` when DynamoDB is unreachable. Surfaces, Members and Teams always come from `_storage/`. |
+| `channel_config_source` | `"local"` | `local` loads internal surface records from `storage_paths.agent_surfaces`. `dynamodb` loads them from `dynamodb_table` (using `aws_region` and `aws_profile`), falling back to the last snapshot in `storage_paths.config_cache` when DynamoDB is unreachable or a record does not load; a record whose stored `source_auth` is not a string or does not parse fails the load, so the Surface is never served without its caller authentication. Surfaces, Members and Teams always come from `_storage/`. |
 | `secrets_backend` | `"filesystem"` | `filesystem` keeps secrets under `storage_paths.secrets`. It is the only supported value; any other value stops startup with an error. |
 | `auth_mode` | `"passkey"` | `passkey` uses WebAuthn with `agent-stream.json` `webauthn`. `saml` requires `saml.json`; startup fails if it cannot be read or a setting is refused. `saml.json` is not read or checked unless `auth_mode` is `saml`. `oidc` requires `oidc.json`; startup fails if it cannot be read or a setting is refused. |
 | `session_timeout_minutes` | `20` | Dashboard session lifetime from last use, for passkey, SAML and OIDC sign-in alike. A session never outlasts `session_max_lifetime_minutes`, so a larger value has no further effect. |

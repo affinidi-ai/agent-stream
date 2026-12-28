@@ -16,4 +16,13 @@ changes:
         in it names an algorithm other than enveloped-signature or a canonicalization
         (exclusive, inclusive or 1.1, with or without comments), or names none. Identity
         providers sign with these, so sign-in is unchanged.
+    - timestamp: '2026-12-28T01:25:01.000Z'
+      title: Fail a DynamoDB Surface load when its stored source_auth does not parse
+      description: >-
+        Affects 1.0.3 and earlier; fixed in the next release. With
+        `channel_config_source = "dynamodb"`, a Surface record whose `source_auth` was not a
+        string or did not parse was loaded with no caller authentication, so the Surface
+        served callers it was set to authenticate. Such a record now fails the load, and the
+        appliance falls back to the last configuration snapshot, as it does when DynamoDB is
+        unreachable. A record with no `source_auth`, or a null one, loads as before.
   breaking: []
