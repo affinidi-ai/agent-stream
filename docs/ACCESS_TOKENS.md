@@ -257,6 +257,17 @@ On each call made with a resource-restricted token, `require_session_auth`:
    which checks the caller-supplied id or filters the listing.
 5. Refuses unsupported scoped routes (`404` read, `403` write) and any mutation outside the
    scoped families (`403`).
+6. Refuses with `403` a read outside the scoped families that answers for the whole
+   appliance, such as `GET /v1/users`, `/v1/logs/download`, `/v1/audit`, `/v1/settings`,
+   `/v1/metrics/config`, `/v1/identities`, `/v1/policy-assignments` and
+   `/api/v1/delegation-vault`, whatever the token's scopes. The reads that stay open are
+   listed in `UNSCOPED_READS_OPEN_TO_CONFINED_TOKENS`
+   ([`src/auth_manager/pat.rs`](../src/auth_manager/pat.rs)): those about the caller itself
+   (`/v1/permissions`, `/v1/profile`, its notifications, Terms status and its own access
+   tokens), those whose handler confines them to the tenant and resource pattern (Governance
+   Records, telemetry series, spend report, Surface metrics, model usage, tenant ownership
+   impact), and the model catalogue and Surface routing. A header-only token has no tenant
+   and is not affected.
 
 Raw header values and secrets are never logged.
 

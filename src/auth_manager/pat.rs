@@ -238,6 +238,83 @@ fn canonical_surface_view_family(
     })
 }
 
+/// The reads outside the namespaced families that an access token with a
+/// resource pattern may still make, as the path after `v1`, where `*` stands
+/// for one segment. Every other such read answers for the whole appliance,
+/// across tenants (users, logs, audit, settings and the like), so the session
+/// guard refuses it to that token, and a route added later stays refused until
+/// it is listed here.
+pub const UNSCOPED_READS_OPEN_TO_CONFINED_TOKENS: &[&str] = &[
+    // About the caller itself, or its own access tokens.
+    "permissions",
+    "profile",
+    "notifications",
+    "notifications/unread/count",
+    "terms/status",
+    "terms/applicable",
+    "user-settings/overrides",
+    "access-tokens",
+    "access-tokens/*",
+    // The appliance's own DID document, and resolving a DID.
+    "identity/did-document",
+    "identity/resolve-did",
+    "identity/resolve-did-document",
+    // Confined by the handler to the caller's tenant and resource pattern.
+    "governance/surfaces",
+    "governance/coverage",
+    "governance/records",
+    "governance/records/*",
+    "governance/verify",
+    "telemetry/series",
+    "telemetry/rejections",
+    "dashboard/ops-series",
+    "dashboard/surface/*/metrics",
+    "dashboard/surface/*/ucp-operations",
+    "spend-report",
+    "pipes-metrics",
+    "pipes-model-usage",
+    "pipes-model-lifecycle",
+    "tenant-ownership/*/*/impact",
+    "marketplace/models",
+    "llm-providers/refresh/review",
+    // The model catalogue and routing a caller needs to build its own Surfaces.
+    "pipes/config",
+    "llm-providers",
+    "llm-providers/*",
+    "config/surface-routing",
+];
+
+/// Whether a read of `path`, which [`classify_canonical_resource_path`] calls
+/// [`CanonicalPathScope::Unscoped`], is open to an access token with a
+/// resource pattern. See [`UNSCOPED_READS_OPEN_TO_CONFINED_TOKENS`].
+pub fn unscoped_read_open_to_confined_tokens(path: &str) -> bool {
+    UNSCOPED_READS_OPEN_TO_CONFINED_TOKENS
+        .iter()
+        .any(|open| open_read_matches(open, path))
+}
+
+/// Whether `path` is the read `open`, an entry of
+/// [`UNSCOPED_READS_OPEN_TO_CONFINED_TOKENS`], under either mount point.
+pub(crate) fn open_read_matches(
+    open: &str,
+    path: &str,
+) -> bool {
+    let segments: Vec<&str> = path
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    let Some(start) = (0..segments.len().min(2)).find(|&index| segments[index] == "v1") else {
+        return false;
+    };
+    let rest = &segments[start + 1..];
+    let open: Vec<&str> = open.split('/').collect();
+    open.len() == rest.len()
+        && open
+            .iter()
+            .zip(rest)
+            .all(|(want, got)| *want == "*" || want == got)
+}
+
 pub fn classify_canonical_resource_path(path: &str) -> CanonicalPathScope {
     let segments: Vec<&str> = path
         .split('/')

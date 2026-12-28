@@ -448,13 +448,22 @@ pub async fn require_session_auth(
                         StatusCode::FORBIDDEN.into_response()
                     };
                 }
-                // Anything outside the scoped families: reads are governed by the
-                // token's `scopes`; mutations fail closed here so a resource-scoped
-                // token can never modify a non-namespaceable entity.
+                // Anything outside the scoped families: mutations fail closed
+                // here so a resource-scoped token can never modify a
+                // non-namespaceable entity, and so do reads that answer for the
+                // whole appliance; the reads still open are listed in
+                // `UNSCOPED_READS_OPEN_TO_CONFINED_TOKENS`.
                 CanonicalPathScope::Unscoped => {
                     if !is_read {
                         warn!(
                             "require_session_auth: access token {} blocked non-scoped mutation on {}",
+                            principal.token_id, path
+                        );
+                        return StatusCode::FORBIDDEN.into_response();
+                    }
+                    if !crate::auth_manager::pat::unscoped_read_open_to_confined_tokens(&path) {
+                        warn!(
+                            "require_session_auth: access token {} blocked appliance-wide read on {}",
                             principal.token_id, path
                         );
                         return StatusCode::FORBIDDEN.into_response();
@@ -2364,6 +2373,90 @@ mod tests {
             403,
             "an unlisted drift route must fail closed for a scoped token"
         );
+    }
+
+    /// Every GET under `/api/v1` reaches a handler that answers `200`, behind
+    /// the session guard with an access token confined by `pattern`.
+    fn scoped_read_app(
+        user_storage: Arc<PasskeyStorage>,
+        pattern: Option<&str>,
+    ) -> Router {
+        let scope =
+            Arc::new(resource_scope::compile_canonical(pattern, &[rh("x-external-account", "123456789012")]).unwrap());
+        let authenticator: Arc<dyn crate::auth_manager::pat::PatAuthenticator> = Arc::new(ScopedMockPat { scope });
+        Router::new()
+            .route("/api/v1/{*rest}", get(ok_handler))
+            .route("/v1/{*rest}", get(ok_handler))
+            .layer(axum::middleware::from_fn_with_state(
+                AuthGuardState::new(
+                    Arc::new(crate::auth::session::SessionManager::new()),
+                    Some(user_storage),
+                    std::sync::Arc::new(crate::terms::TermsManager::disabled()),
+                )
+                .with_pat_authenticator(Some(authenticator)),
+                require_session_auth,
+            ))
+    }
+
+    /// Reads outside the namespaced families that return data of every
+    /// tenant. A token confined to a tenant must not read them, whatever its
+    /// scopes.
+    const APPLIANCE_WIDE_READS: &[&str] = &[
+        "/api/v1/users",
+        "/api/v1/users/admin-1",
+        "/api/v1/logs/download",
+        "/api/v1/audit",
+        "/api/v1/delegation-vault",
+        "/api/v1/delegation-audit",
+        "/api/v1/settings",
+        "/api/v1/metrics/config",
+        "/api/v1/identities",
+        "/api/v1/policy-assignments",
+    ];
+
+    #[tokio::test]
+    async fn resource_scope_refuses_reads_that_span_tenants() {
+        let (storage, _tmp) =
+            make_storage_with_user(mk_user_with_role("admin-pat", "root", UserRole::Administrator)).await;
+        let app = scoped_read_app(storage, Some("TENANT:${x-external-account}:pipes:.*"));
+        let acct = &[("x-external-account", "123456789012")];
+
+        for path in APPLIANCE_WIDE_READS {
+            assert_eq!(scoped_status(&app, Method::GET, path, acct).await, 403, "GET {path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn resource_scope_keeps_reads_about_the_caller_open() {
+        let (storage, _tmp) =
+            make_storage_with_user(mk_user_with_role("admin-pat", "root", UserRole::Administrator)).await;
+        let app = scoped_read_app(storage, Some("TENANT:${x-external-account}:pipes:.*"));
+        let acct = &[("x-external-account", "123456789012")];
+
+        for path in [
+            "/api/v1/permissions",
+            "/api/v1/profile",
+            "/api/v1/notifications",
+            "/api/v1/notifications/unread/count",
+            "/api/v1/terms/status",
+            "/v1/permissions",
+        ] {
+            assert_eq!(scoped_status(&app, Method::GET, path, acct).await, 200, "GET {path}");
+        }
+    }
+
+    /// A token with a required header and no resource pattern is not confined
+    /// to a tenant, so the refusal does not apply to it.
+    #[tokio::test]
+    async fn a_token_without_a_resource_pattern_still_reads_appliance_wide_data() {
+        let (storage, _tmp) =
+            make_storage_with_user(mk_user_with_role("admin-pat", "root", UserRole::Administrator)).await;
+        let app = scoped_read_app(storage, None);
+        let acct = &[("x-external-account", "123456789012")];
+
+        for path in APPLIANCE_WIDE_READS {
+            assert_eq!(scoped_status(&app, Method::GET, path, acct).await, 200, "GET {path}");
+        }
     }
 
     #[tokio::test]

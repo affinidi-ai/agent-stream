@@ -25,4 +25,17 @@ changes:
         served callers it was set to authenticate. Such a record now fails the load, and the
         appliance falls back to the last configuration snapshot, as it does when DynamoDB is
         unreachable. A record with no `source_auth`, or a null one, loads as before.
+    - timestamp: '2026-12-28T01:25:02.000Z'
+      title: Refuse appliance-wide reads to an access token with a resource pattern
+      description: >-
+        Affects 1.0.3 and earlier; fixed in the next release. An access token with a
+        `resource_pattern`, which confines it to one tenant, could read management routes
+        outside the resource families that answer for the whole appliance, such as users,
+        the log download, the audit logs, the Delegation Vault, settings, the telemetry
+        export configuration, identities and policy assignments, whenever its scopes allowed
+        them. Every such read now answers `403` to that token, whatever its scopes. Reads
+        about the caller itself, reads whose handler confines them to the tenant, and the
+        model catalogue and Surface routing stay open; docs/ACCESS_TOKENS.md lists them.
+        Behaviour change: a control plane that made one of the refused reads with a tenant
+        token must make it with a token that has no resource pattern.
   breaking: []
