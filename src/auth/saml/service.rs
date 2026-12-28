@@ -371,6 +371,11 @@ impl SamlService {
         // the original, genuinely-signed one is what gets verified.
         reject_multiple_assertions(&response_xml)?;
 
+        // libxmlsec1 runs a reference's transforms before it checks the
+        // signature value, so a transform must be one that costs linear time
+        // before any signature processing on this public, pre-trust path.
+        reject_unpermitted_transforms(&response_xml)?;
+
         // A SAML signature only ever references elements inside the same
         // document. xmlsec's default reference-URI policy is permissive, so
         // without this gate a `<ds:Reference URI="file:///…">` would be
@@ -571,6 +576,65 @@ fn reject_multiple_assertions(xml: &str) -> Result<()> {
         anyhow::bail!(
             "SAML response must contain exactly one Assertion element, found {count} (possible XML Signature Wrapping attack)"
         );
+    }
+    Ok(())
+}
+
+/// The transforms a signature may name: enveloped-signature and the
+/// canonicalization algorithms, each linear in the size of the document.
+const PERMITTED_SIGNATURE_TRANSFORMS: [&str; 7] = [
+    "http://www.w3.org/2000/09/xmldsig#enveloped-signature",
+    "http://www.w3.org/2001/10/xml-exc-c14n#",
+    "http://www.w3.org/2001/10/xml-exc-c14n#WithComments",
+    "http://www.w3.org/TR/2001/REC-xml-c14n-20010315",
+    "http://www.w3.org/TR/2001/REC-xml-c14n-20010315#WithComments",
+    "http://www.w3.org/2006/12/xml-c14n11",
+    "http://www.w3.org/2006/12/xml-c14n11#WithComments",
+];
+
+/// Reject a SAML response that names a `Transform` algorithm outside
+/// [`PERMITTED_SIGNATURE_TRANSFORMS`], or none, wherever the element sits.
+/// Like `reject_external_reference_uris` it matches local names, so no
+/// namespace prefix hides an element from it. Every attribute named
+/// `Algorithm` must be permitted, since libxml2 reads the first one whatever
+/// its prefix. The raw value is compared, so an escaped spelling of a
+/// permitted URI is refused too.
+fn reject_unpermitted_transforms(xml: &str) -> Result<()> {
+    use quick_xml::Reader;
+    use quick_xml::events::Event;
+
+    let refused = || {
+        anyhow::anyhow!("SAML response signature uses a transform other than enveloped-signature and canonicalization")
+    };
+    let mut reader = Reader::from_str(xml);
+    loop {
+        let element = match reader
+            .read_event()
+            .context("Failed to scan SAML response for signature transforms")?
+        {
+            Event::Eof => break,
+            Event::Start(e) | Event::Empty(e) => e,
+            _ => continue,
+        };
+        if element.local_name().as_ref() != b"Transform" {
+            continue;
+        }
+        let mut names_an_algorithm = false;
+        for attr in element.attributes() {
+            let attr = attr.context("Failed to parse a signature transform attribute")?;
+            if attr.key.local_name().as_ref() != b"Algorithm" {
+                continue;
+            }
+            names_an_algorithm = true;
+            if !std::str::from_utf8(attr.value.as_ref())
+                .is_ok_and(|algorithm| PERMITTED_SIGNATURE_TRANSFORMS.contains(&algorithm))
+            {
+                return Err(refused());
+            }
+        }
+        if !names_an_algorithm {
+            return Err(refused());
+        }
     }
     Ok(())
 }
@@ -1361,6 +1425,122 @@ mod tests {
     #[test]
     fn extracts_nothing_when_no_certificate_present() {
         assert!(extract_cert_b64s("<samlp:Response>no certs</samlp:Response>").is_empty());
+    }
+
+    const ENVELOPED: &str = "http://www.w3.org/2000/09/xmldsig#enveloped-signature";
+    const EXCLUSIVE_C14N: &str = "http://www.w3.org/2001/10/xml-exc-c14n#";
+
+    /// A response whose one Assertion carries a signature with `transforms`
+    /// (each a complete `Transform` element), and `key_info` after the
+    /// signature value.
+    fn response_with_transforms(
+        transforms: &str,
+        key_info: &str,
+    ) -> String {
+        format!(
+            r##"<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_r" InResponseTo="req-1"><saml:Assertion ID="_a"><ds:Signature xmlns:ds="http://www.w3.org/2000/09/xmldsig#"><ds:SignedInfo><ds:CanonicalizationMethod Algorithm="{EXCLUSIVE_C14N}"/><ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/><ds:Reference URI="#_a"><ds:Transforms>{transforms}</ds:Transforms><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><ds:DigestValue>AA==</ds:DigestValue></ds:Reference></ds:SignedInfo><ds:SignatureValue>AA==</ds:SignatureValue>{key_info}</ds:Signature></saml:Assertion></samlp:Response>"##
+        )
+    }
+
+    fn transform(algorithm: &str) -> String {
+        format!(r#"<ds:Transform Algorithm="{algorithm}"/>"#)
+    }
+
+    /// The error `validate_response` gives for `xml`, with its context chain.
+    fn validation_error(xml: &str) -> String {
+        use base64::Engine;
+        let service = SamlService::for_route_tests(SamlConfig {
+            idp_entity_id: String::new(),
+            idp_sso_url: String::new(),
+            idp_slo_url: None,
+            sp_entity_id: String::new(),
+            sp_acs_url: "https://sp.example.test/saml/acs".to_string(),
+            idp_cert_path: String::new(),
+            attribute_mapping: Default::default(),
+            role_mapping: HashMap::new(),
+            default_role: None,
+            require_encrypted_assertions: false,
+            sign_requests: false,
+            sp_key_path: None,
+            sp_cert_path: None,
+            graph_api: None,
+        });
+        let encoded = base64::engine::general_purpose::STANDARD.encode(xml);
+        format!(
+            "{:#}",
+            service
+                .validate_response(&encoded, Some("req-1"))
+                .unwrap_err()
+        )
+    }
+
+    #[test]
+    fn a_transform_outside_enveloped_signature_and_canonicalization_is_refused_before_verification() {
+        for algorithm in [
+            "http://www.w3.org/TR/1999/REC-xslt-19991116",
+            "http://www.w3.org/TR/1999/REC-xpath-19991116",
+            "http://www.w3.org/2002/06/xmldsig-filter2",
+            "http://www.w3.org/2000/09/xmldsig#base64",
+            "",
+        ] {
+            let xml = response_with_transforms(&format!("{}{}", transform(ENVELOPED), transform(algorithm)), "");
+            let error = validation_error(&xml);
+            assert!(error.contains("transform other than"), "{algorithm:?} must be refused first: {error}");
+        }
+    }
+
+    #[test]
+    fn a_transform_without_an_algorithm_is_refused() {
+        let xml = response_with_transforms(&format!("{}<ds:Transform/>", transform(ENVELOPED)), "");
+        let error = validation_error(&xml);
+        assert!(error.contains("transform other than"), "{error}");
+    }
+
+    /// libxml2 reads the first attribute named `Algorithm` whatever its prefix,
+    /// so every one of them must be allowed.
+    #[test]
+    fn a_prefixed_second_algorithm_attribute_cannot_stand_in_for_the_first() {
+        let xml = response_with_transforms(
+            &format!(
+                r#"{}<ds:Transform xmlns:x="urn:example:x" Algorithm="http://www.w3.org/TR/1999/REC-xslt-19991116" x:Algorithm="{EXCLUSIVE_C14N}"/>"#,
+                transform(ENVELOPED)
+            ),
+            "",
+        );
+        let error = validation_error(&xml);
+        assert!(error.contains("transform other than"), "{error}");
+    }
+
+    /// The scan covers every `Transform`, not only those of the signed
+    /// reference: a key retrieval reference can carry transforms too.
+    #[test]
+    fn a_transform_outside_the_signed_reference_is_refused_too() {
+        let key_info = format!(
+            r##"<ds:KeyInfo><ds:RetrievalMethod URI="#_a"><ds:Transforms>{}</ds:Transforms></ds:RetrievalMethod></ds:KeyInfo>"##,
+            transform("http://www.w3.org/TR/1999/REC-xslt-19991116")
+        );
+        let xml =
+            response_with_transforms(&format!("{}{}", transform(ENVELOPED), transform(EXCLUSIVE_C14N)), &key_info);
+        let error = validation_error(&xml);
+        assert!(error.contains("transform other than"), "{error}");
+    }
+
+    /// Enveloped-signature with any canonicalization passes the transform
+    /// check and goes on to the certificate check.
+    #[test]
+    fn enveloped_signature_and_canonicalization_pass_the_transform_check() {
+        for c14n in [
+            EXCLUSIVE_C14N,
+            "http://www.w3.org/2001/10/xml-exc-c14n#WithComments",
+            "http://www.w3.org/TR/2001/REC-xml-c14n-20010315",
+            "http://www.w3.org/TR/2001/REC-xml-c14n-20010315#WithComments",
+            "http://www.w3.org/2006/12/xml-c14n11",
+            "http://www.w3.org/2006/12/xml-c14n11#WithComments",
+        ] {
+            let xml = response_with_transforms(&format!("{}{}", transform(ENVELOPED), transform(c14n)), "");
+            let error = validation_error(&xml);
+            assert!(error.contains("no embedded signing certificate"), "{c14n}: {error}");
+        }
     }
 
     #[test]

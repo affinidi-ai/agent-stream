@@ -21,6 +21,18 @@ use tracing::{debug, error, info, warn};
 
 use crate::gate::Gate;
 
+/// The largest message, and frame, the dashboard WebSocket reads from a
+/// client. A client only ever sends a subscribe command of a few hundred
+/// bytes; anything larger ends the connection before it is buffered whole or
+/// parsed.
+const MAX_CLIENT_MESSAGE_BYTES: usize = 64 * 1024;
+
+/// Bound what the server reads from a dashboard WebSocket client.
+fn bounded(ws: WebSocketUpgrade) -> WebSocketUpgrade {
+    ws.max_message_size(MAX_CLIENT_MESSAGE_BYTES)
+        .max_frame_size(MAX_CLIENT_MESSAGE_BYTES)
+}
+
 /// WebSocket update message types
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -306,7 +318,7 @@ pub async fn ws_handler(
     State(state): State<crate::observability::DashboardState>,
 ) -> impl IntoResponse {
     let ws_state = state.ws_state.clone();
-    ws.on_upgrade(move |socket| handle_socket(socket, ws_state, None, WsAccess::default(), None))
+    bounded(ws).on_upgrade(move |socket| handle_socket(socket, ws_state, None, WsAccess::default(), None))
 }
 
 /// Authenticated WebSocket handler - requires valid session
@@ -369,7 +381,8 @@ pub async fn ws_handler_authenticated(
     };
 
     let ws_state = state.ws_state.clone();
-    ws.on_upgrade(move |socket| handle_socket(socket, ws_state, Some(username), access, Some(recheck)))
+    bounded(ws)
+        .on_upgrade(move |socket| handle_socket(socket, ws_state, Some(username), access, Some(recheck)))
         .into_response()
 }
 

@@ -701,6 +701,137 @@ mod route_coverage {
         routes
     }
 
+    /// Every registered read outside the namespaced resource families that an
+    /// access token with a resource pattern may make. The session guard
+    /// refuses every other such read to that token, so a route opened to it,
+    /// by a new route or a change to
+    /// `crate::auth_manager::pat::UNSCOPED_READS_OPEN_TO_CONFINED_TOKENS`,
+    /// fails until this table changes with it.
+    const READS_OPEN_TO_CONFINED_TOKENS: &[&str] = &[
+        "/api/v1/access-tokens",
+        "/api/v1/access-tokens/{id}",
+        "/api/v1/llm-providers",
+        "/api/v1/llm-providers/custom",
+        "/api/v1/llm-providers/refresh",
+        "/api/v1/llm-providers/refresh/review",
+        "/api/v1/llm-providers/{enum_value}",
+        "/v1/config/surface-routing",
+        "/v1/dashboard/ops-series",
+        "/v1/dashboard/surface/{channel_config_id}/metrics",
+        "/v1/dashboard/surface/{channel_config_id}/ucp-operations",
+        "/v1/governance/coverage",
+        "/v1/governance/records",
+        "/v1/governance/records/{id}",
+        "/v1/governance/surfaces",
+        "/v1/governance/verify",
+        "/v1/identity/did-document",
+        "/v1/identity/resolve-did",
+        "/v1/identity/resolve-did-document",
+        "/v1/marketplace/models",
+        "/v1/notifications",
+        "/v1/notifications/unread/count",
+        "/v1/permissions",
+        "/v1/pipes-metrics",
+        "/v1/pipes-model-lifecycle",
+        "/v1/pipes-model-usage",
+        "/v1/pipes/config",
+        "/v1/profile",
+        "/v1/spend-report",
+        "/v1/telemetry/rejections",
+        "/v1/telemetry/series",
+        "/v1/tenant-ownership/{kind}/{id}/impact",
+        "/v1/terms/applicable",
+        "/v1/terms/status",
+        "/v1/user-settings/overrides",
+    ];
+
+    /// `path` as a request reaches the session guard: every `{param}` filled
+    /// in, and under the `/api` prefix the identity router is nested in.
+    fn routed_sample(path: &str) -> String {
+        let mut sample = String::new();
+        let mut in_param = false;
+        for ch in path.chars() {
+            match ch {
+                '{' => {
+                    in_param = true;
+                    sample.push_str("sample");
+                }
+                '}' => in_param = false,
+                _ if in_param => {}
+                _ => sample.push(ch),
+            }
+        }
+        if sample.starts_with("/api/") {
+            sample
+        } else {
+            format!("/api{sample}")
+        }
+    }
+
+    #[test]
+    fn reads_outside_the_resource_families_open_to_confined_tokens_are_pinned() {
+        use crate::auth_manager::pat::{
+            CanonicalPathScope, UNSCOPED_READS_OPEN_TO_CONFINED_TOKENS, classify_canonical_resource_path,
+            open_read_matches, unscoped_read_open_to_confined_tokens,
+        };
+        let open: std::collections::BTreeMap<String, String> = crate_routes()
+            .into_iter()
+            .filter_map(|(_, route)| {
+                let path = route.path?;
+                let reads = route
+                    .methods
+                    .as_ref()
+                    .is_none_or(|methods| methods.contains(&Method::GET));
+                let routed = routed_sample(&path);
+                (reads
+                    && classify_canonical_resource_path(&routed) == CanonicalPathScope::Unscoped
+                    && unscoped_read_open_to_confined_tokens(&routed))
+                .then_some((path, routed))
+            })
+            .collect();
+        let found: Vec<&str> = open
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            found, READS_OPEN_TO_CONFINED_TOKENS,
+            "the reads open to an access token with a resource pattern differ from READS_OPEN_TO_CONFINED_TOKENS; \
+             a read listed here answers only about the caller or is confined to its tenant by its handler"
+        );
+        for entry in UNSCOPED_READS_OPEN_TO_CONFINED_TOKENS {
+            assert!(
+                open.values()
+                    .any(|routed| open_read_matches(entry, routed)),
+                "UNSCOPED_READS_OPEN_TO_CONFINED_TOKENS lists `{entry}`, which no registered read uses"
+            );
+        }
+    }
+
+    /// The reads the review found answering for every tenant stay refused.
+    #[test]
+    fn reads_that_span_tenants_are_not_open_to_confined_tokens() {
+        for path in [
+            "/api/v1/users",
+            "/api/v1/users/admin-1",
+            "/api/v1/logs/download",
+            "/api/v1/audit",
+            "/api/v1/delegation-vault",
+            "/api/v1/delegation-vault/token-1",
+            "/api/v1/delegation-audit",
+            "/api/v1/settings",
+            "/api/v1/metrics/config",
+            "/api/v1/identities",
+            "/api/v1/policy-assignments",
+            "/api/v1/notifications/user-welcome-template",
+            "/api/v1/permissions/extra",
+        ] {
+            assert!(
+                !crate::auth_manager::pat::unscoped_read_open_to_confined_tokens(path),
+                "{path} must stay refused to an access token with a resource pattern"
+            );
+        }
+    }
+
     #[test]
     fn every_route_declares_its_access() {
         let routes = crate_routes();

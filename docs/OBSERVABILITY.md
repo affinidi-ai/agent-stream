@@ -308,14 +308,16 @@ the example sets `AgentStream`), with optional
 The dashboard receives live updates over `GET /api/ws` (also `/api/ws/dashboard`)
 ([`src/server/websocket.rs`](../src/server/websocket.rs)).
 
-**Access.** With `websocket_require_auth` (`config.toml`, default `true`) and an
-authentication mode configured, the upgrade needs a valid dashboard session, presented as
+**Access.** With `websocket_require_auth` (`config.toml`, default `true`), the upgrade needs a
+valid dashboard session of the sign-in mode in use (passkey, SAML or OIDC), presented as
 `Authorization: Bearer` or the session cookie. A token in the query string is refused with
 `400`. A cookie-authenticated upgrade must carry an `Origin` from the allow-list built from
 `cors` and the WebAuthn external origin in `agent-stream.json` (`403` otherwise), and a
-session still waiting on Terms consent is refused with `403`. With `websocket_require_auth =
-false` the unauthenticated handler is mounted; it knows no user, so its clients receive only
-`refresh_dashboard` notices and load data over the authenticated HTTP API.
+session still waiting on Terms consent is refused with `403`. If no sign-in mode is active,
+the event stream is not served. With `websocket_require_auth = false` the unauthenticated
+handler is mounted; it knows no user, so its clients receive only `refresh_dashboard` notices
+and load data over the authenticated HTTP API. On either handler a client message or frame
+over 64 KiB ends the connection; a client only sends `subscribe` commands.
 
 **Who receives what.** Every connection gets the same broadcasts, so each update is checked
 against the connection's `WsAccess`, decided from the user's role when it connects and
