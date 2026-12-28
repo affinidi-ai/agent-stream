@@ -90,8 +90,10 @@ dashboard). How the `model` you send is resolved depends on the surface's
     `https://graph.microsoft.com/` now.** Until the service is named, a request
     to such a model stops with a message that names the entry to add, and the
     log names the scopes left out; the request is not sent without the slot's
-    token. VS Code may prompt a second Microsoft sign-in the first time you use
-    such a model (once per distinct scope set).
+    token. The first time you use such a model the extension also shows the
+    slot's tenant, app registration and scopes and asks you to allow them; VS
+    Code may then prompt a second Microsoft sign-in (once per distinct scope
+    set).
 
 ---
 
@@ -374,11 +376,18 @@ re-fetch on demand.
 
 **Central management.** Because the sign-in identifiers live on the surface, an
 administrator changes the tenant / client / scopes **once** on the IDE Surface's
-**Client sign-in** panel and every developer's editor picks it up — there are no
-per-machine `agentStream.entra.*` settings to roll out to a thousand employees.
+**Client sign-in** panel and every developer's editor picks it up after a one-time
+approval — there are no per-machine `agentStream.entra.*` settings to roll out to a
+thousand employees.
 The **Client sign-in** section on the surface is optional; if it is not
 configured (the surface serves no bootstrap, or you point at a plain LLM
 surface), the extension falls back to the manual settings below.
+
+**You approve what the bootstrap proposes.** The bootstrap is served by the Access
+Point, so it does not get to choose whom you sign in to. The first time it proposes a
+tenant, app registration or scopes, and again whenever it changes them, the extension
+shows them in a dialog and signs in only if you choose **Allow**. The approval is kept
+per Access Point. Identifiers you set in `agentStream.entra.*` are used as they are.
 
 Any `agentStream.*` setting you *do* set in User/Machine settings is treated as an
 **override** and wins over the bootstrap value — useful for testing a different

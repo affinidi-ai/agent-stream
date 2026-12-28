@@ -1,12 +1,13 @@
 import * as vscode from 'vscode';
 
-import { acquireToken } from './auth';
+import { acquireToken, initSignInApprovals } from './auth';
 import { registerClaudeCode } from './claude_code';
 import { initLog, log, logError, detailedLog, showLog } from './log';
 import { createProvider, resolveSignInConfig } from './provider';
 
 export function activate(context: vscode.ExtensionContext): void {
   initLog(context);
+  initSignInApprovals(context.globalState);
   log('Agent Stream extension activated.');
 
   const didChangeModels = new vscode.EventEmitter<void>();

@@ -28,6 +28,7 @@ import {
 } from './remote_values';
 import { chatRequestBody } from './request_body';
 import { streamIdleLimitMs } from './stream_limits';
+import { bootstrapSignIn } from './signin_approval';
 
 interface ModelConfig {
   id: string;
@@ -95,10 +96,11 @@ async function cachedBootstrap(base: string): Promise<IdeBootstrap | null> {
   return bootstrapBase === base ? lastBootstrap : loadBootstrap(base);
 }
 
-/** Map a bootstrap document to the auth override consumed by `resolveEntraConfig`. */
-export function bootstrapAuth(bootstrap: IdeBootstrap | null) {
+/** Map the bootstrap `base` published to the auth override consumed by `resolveEntraConfig`. */
+export function bootstrapAuth(base: string, bootstrap: IdeBootstrap | null) {
   return bootstrap
     ? {
+        accessPoint: base,
         tenantId: bootstrap.auth.tenant_id,
         clientId: bootstrap.auth.client_id,
         scopes: bootstrap.auth.scopes,
@@ -161,8 +163,12 @@ function discoveredModelFor(base: string, modelId: string): DiscoveredModel | un
  * at all, this throws a message saying what to set or that no setting can help,
  * and the request is not sent: without the slot's token the surface would send
  * the front-door token to the member's upstream in its place.
+ *
+ * Every identifier of a slot comes from the bootstrap, so the token is acquired only
+ * after the person also approved them for `base` (see `acquireToken`).
  */
 function upstreamConfigForSlot(
+  base: string,
   bootstrap: IdeBootstrap | null,
   modelId: string,
   slotId: string | typeof UNREADABLE_SLOT | undefined,
@@ -180,7 +186,8 @@ function upstreamConfigForSlot(
         `their service is not named in "agentStream.entra.allowedScopePrefixes": ${refused.join(', ')}.`,
     );
   }
-  return requiredUpstreamSignIn(request, refused, modelId, allowedScopePrefixes());
+  const target = requiredUpstreamSignIn(request, refused, modelId, allowedScopePrefixes());
+  return { ...target, approval: bootstrapSignIn(base, `upstream:${normalizedSlotId}`, target) };
 }
 
 /**
@@ -199,7 +206,7 @@ function upstreamConfigForSlot(
 export async function resolveSignInConfig(): Promise<EntraConfig> {
   const base = accessPoint();
   const bootstrap = await loadBootstrap(base);
-  const config = resolveEntraConfig(bootstrapAuth(bootstrap));
+  const config = resolveEntraConfig(bootstrapAuth(base, bootstrap));
   if (config.scopes.length === 0) {
     throw new Error(
       `The Agent Stream Access Point at ${base} did not publish a sign-in bootstrap ` +
@@ -333,7 +340,7 @@ export function createProvider(
         }
         throw error;
       }
-      const entra = resolveEntraConfig(bootstrapAuth(bootstrap));
+      const entra = resolveEntraConfig(bootstrapAuth(base, bootstrap));
 
       let session: Awaited<ReturnType<typeof acquireToken>> | undefined;
       try {
@@ -412,7 +419,7 @@ export function createProvider(
       // Reuse the discovery-time bootstrap (or fetch it) so sign-in and dispatch
       // use the surface's central identifiers/paths without extra manual config.
       const bootstrap = await cachedBootstrap(requestAccessPoint);
-      const entra = resolveEntraConfig(bootstrapAuth(bootstrap));
+      const entra = resolveEntraConfig(bootstrapAuth(requestAccessPoint, bootstrap));
 
       const session = await timed('Entra token acquisition', () => acquireToken(true, entra));
       if (!session) {
@@ -471,7 +478,7 @@ export function createProvider(
       // the front-door token being reused upstream.
       let upstreamAccessToken: string | undefined;
       const upstreamConfig = dynamic
-        ? upstreamConfigForSlot(bootstrap, resolvedModelId, dynamicModel?.upstreamAuthId)
+        ? upstreamConfigForSlot(requestAccessPoint, bootstrap, resolvedModelId, dynamicModel?.upstreamAuthId)
         : undefined;
       if (upstreamConfig) {
         const upstreamSession = await timed('Upstream token acquisition', () =>
