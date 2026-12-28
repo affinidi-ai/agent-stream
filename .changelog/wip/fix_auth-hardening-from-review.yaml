@@ -38,4 +38,14 @@ changes:
         model catalogue and Surface routing stay open; docs/ACCESS_TOKENS.md lists them.
         Behaviour change: a control plane that made one of the refused reads with a tenant
         token must make it with a token that has no resource pattern.
+    - timestamp: '2026-12-28T01:25:03.000Z'
+      title: Require a session for the dashboard WebSocket in OIDC sign-in mode
+      description: >-
+        Affects 1.0.1 to 1.0.3; fixed in the next release. In OIDC sign-in mode the
+        dashboard event stream (`/api/ws`, `/api/ws/dashboard`) was served without
+        authentication even with `websocket_require_auth` on, and on either handler the
+        server read and parsed client messages of any size the transport allowed. The
+        upgrade now needs a session in every sign-in mode, the stream is not served when
+        `websocket_require_auth` is on and no sign-in mode is active, and a client message or
+        frame over 64 KiB ends the connection.
   breaking: []

@@ -406,6 +406,56 @@ fn appliance_wide_dashboard_reads_router(gate: &RbacGuard) -> Router<crate::obse
         .route_layer(middleware::from_fn(handlers::agents::refuse_narrowed_tokens))
 }
 
+/// The session manager of the active sign-in mode, which the dashboard
+/// WebSocket authenticates against.
+fn sign_in_session_manager(
+    auth_state: Option<&crate::auth::AuthState>,
+    saml_state: Option<&crate::auth::saml::SamlState>,
+    oidc_state: Option<&crate::auth::oidc::OidcState>,
+) -> Option<std::sync::Arc<crate::auth::SessionManager>> {
+    auth_state
+        .map(|auth| auth.session_manager.clone())
+        .or_else(|| saml_state.map(|saml| saml.session_manager.clone()))
+        .or_else(|| oidc_state.map(|oidc| oidc.session_manager.clone()))
+}
+
+/// The dashboard event stream, `/ws/dashboard` and `/ws`, added to the
+/// dashboard reads. With `websocket_require_auth` the upgrade needs a session
+/// of the active sign-in mode; with no sign-in mode to check one against, the
+/// stream is not served at all rather than served without authentication.
+fn dashboard_socket_routes(
+    dashboard_router: Router<crate::observability::DashboardState>,
+    dashboard_state: crate::observability::DashboardState,
+    websocket_require_auth: bool,
+    session_mgr: Option<std::sync::Arc<crate::auth::SessionManager>>,
+    terms_manager: std::sync::Arc<crate::terms::TermsManager>,
+) -> Router {
+    match (websocket_require_auth, session_mgr) {
+        (true, Some(session_mgr)) => {
+            info!("WebSocket routes configured with authentication required");
+            dashboard_router
+                .route("/ws/dashboard", get(crate::server::ws_handler_authenticated))
+                .route("/ws", get(crate::server::ws_handler_authenticated))
+                .with_state(dashboard_state)
+                .layer(Extension(session_mgr))
+                .layer(Extension(terms_manager))
+        }
+        (true, None) => {
+            error!(
+                "websocket_require_auth is set but no sign-in mode is active; the dashboard WebSocket is not served"
+            );
+            dashboard_router.with_state(dashboard_state)
+        }
+        (false, _) => {
+            info!("WebSocket routes configured without authentication (websocket_require_auth = false)");
+            dashboard_router
+                .route("/ws/dashboard", get(crate::server::ws_handler))
+                .route("/ws", get(crate::server::ws_handler))
+                .with_state(dashboard_state)
+        }
+    }
+}
+
 /// The passkey sign-in routes, each start and finish step behind the
 /// per-client sign-in throttle and `/auth/check` behind its own budget (see
 /// [`crate::auth::throttle`]).
@@ -632,44 +682,14 @@ pub fn create_identity_api_router(
     // Create marketplace cache
     let marketplace_cache = std::sync::Arc::new(crate::gateways::MarketplaceCache::new());
 
-    // Create dashboard routes with dashboard state
-    let dashboard_router = dashboard_reads_router(&rbac_guard);
-
-    // Add WebSocket routes conditionally based on auth requirement
-    info!(
-        "Setting up WebSocket routes: websocket_require_auth={}, auth_state={}, saml_state={}",
+    // Create dashboard routes with dashboard state, and the WebSocket routes on them
+    let dashboard_router = dashboard_socket_routes(
+        dashboard_reads_router(&rbac_guard),
+        dashboard_state.clone(),
         websocket_require_auth,
-        auth_state.is_some(),
-        saml_state.is_some()
+        sign_in_session_manager(auth_state.as_deref(), saml_state.as_deref(), oidc_state.as_deref()),
+        terms_manager.clone(),
     );
-
-    let dashboard_router = if websocket_require_auth && (auth_state.is_some() || saml_state.is_some()) {
-        // Get session manager from whichever auth mode is active
-        let session_mgr = if let Some(auth) = auth_state.as_ref() {
-            info!("Using passkey session manager for WebSocket authentication");
-            auth.session_manager.clone()
-        } else if let Some(saml) = saml_state.as_ref() {
-            info!("Using SAML session manager for WebSocket authentication");
-            saml.session_manager.clone()
-        } else {
-            unreachable!("Session manager must exist when auth_state or saml_state is Some");
-        };
-
-        info!("WebSocket routes configured with authentication required");
-        dashboard_router
-            .route("/ws/dashboard", get(crate::server::ws_handler_authenticated))
-            .route("/ws", get(crate::server::ws_handler_authenticated))
-            .with_state(dashboard_state.clone())
-            .layer(Extension(session_mgr))
-            .layer(Extension(terms_manager.clone()))
-    } else {
-        // Use unauthenticated handler for backward compatibility
-        info!("WebSocket routes configured without authentication");
-        dashboard_router
-            .route("/ws/dashboard", get(crate::server::ws_handler))
-            .route("/ws", get(crate::server::ws_handler))
-            .with_state(dashboard_state.clone())
-    };
     // The dashboard reads and the WebSocket send log lines only to a caller
     // holding logs.view, and captured payloads only to one holding
     // surfaces.capture.
@@ -3285,6 +3305,158 @@ mod pipe_connection_test_route_tests {
             system_metrics_store: None,
         };
         (state, issuer_dir)
+    }
+
+    /// The dashboard WebSocket routes of an appliance signed in through OIDC,
+    /// served on a loopback port, and a session of that sign-in mode.
+    async fn oidc_dashboard_socket() -> (std::net::SocketAddr, String, Vec<tempfile::TempDir>) {
+        let (guard, auth, token, temp) = auth_for(UserRole::User, crate::rbac::RbacConfig::default()).await;
+        let (state, issuer_dir) = dashboard_state(temp.path()).await;
+        let oidc = crate::auth::oidc::OidcState::new(
+            crate::auth::oidc::test_support::config_for("https://idp.example.test"),
+            Arc::new(
+                PasskeyStorage::new(
+                    temp.path()
+                        .join("oidc-users")
+                        .to_string_lossy()
+                        .into_owned(),
+                    temp.path()
+                        .join("oidc-avatars")
+                        .to_string_lossy()
+                        .into_owned(),
+                )
+                .await
+                .unwrap(),
+            ),
+            auth.session_manager.clone(),
+            Arc::new(crate::terms::TermsManager::disabled()),
+        )
+        .unwrap();
+        let app = dashboard_socket_routes(
+            Router::new(),
+            state,
+            true,
+            sign_in_session_manager(None, None, Some(&oidc)),
+            Arc::new(crate::terms::TermsManager::disabled()),
+        )
+        .layer(Extension(guard));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app)
+                .await
+                .unwrap();
+        });
+        (addr, token, vec![temp, issuer_dir])
+    }
+
+    async fn open_socket(
+        addr: std::net::SocketAddr,
+        path: &str,
+        token: Option<&str>,
+    ) -> Result<
+        tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+        tokio_tungstenite::tungstenite::Error,
+    > {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let mut request = format!("ws://{addr}{path}")
+            .into_client_request()
+            .unwrap();
+        if let Some(token) = token {
+            request.headers_mut().insert(
+                axum::http::header::AUTHORIZATION,
+                format!("Bearer {token}")
+                    .parse()
+                    .unwrap(),
+            );
+        }
+        tokio_tungstenite::connect_async(request)
+            .await
+            .map(|(socket, _)| socket)
+    }
+
+    #[tokio::test]
+    async fn the_dashboard_socket_needs_a_session_when_sign_in_is_oidc() {
+        let (addr, token, _dirs) = oidc_dashboard_socket().await;
+
+        for path in ["/ws", "/ws/dashboard"] {
+            match open_socket(addr, path, None).await {
+                Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
+                    assert_eq!(response.status(), axum::http::StatusCode::UNAUTHORIZED, "{path}");
+                }
+                other => panic!(
+                    "{path}: an upgrade without a session must be refused, got {:?}",
+                    other.map(|_| "an open socket")
+                ),
+            }
+        }
+
+        use futures::StreamExt;
+        let mut socket = open_socket(addr, "/ws", Some(&token))
+            .await
+            .expect("a session of the OIDC sign-in opens the socket");
+        let first = tokio::time::timeout(std::time::Duration::from_secs(5), socket.next())
+            .await
+            .expect("the server greets the socket")
+            .unwrap()
+            .unwrap();
+        assert!(
+            first
+                .to_string()
+                .contains("connected"),
+            "{first}"
+        );
+    }
+
+    /// Whether the server ends `socket` within `wait`. Pings and other
+    /// messages it sends meanwhile are read and skipped.
+    async fn socket_closes_within(
+        socket: &mut tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+        wait: std::time::Duration,
+    ) -> bool {
+        use futures::StreamExt;
+        tokio::time::timeout(wait, async {
+            loop {
+                match socket.next().await {
+                    Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_)) | Err(_)) | None => return,
+                    Some(Ok(_)) => continue,
+                }
+            }
+        })
+        .await
+        .is_ok()
+    }
+
+    #[tokio::test]
+    async fn the_dashboard_socket_closes_on_a_client_message_over_the_limit() {
+        use futures::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        let (addr, token, _dirs) = oidc_dashboard_socket().await;
+        let mut socket = open_socket(addr, "/ws", Some(&token))
+            .await
+            .unwrap();
+        let _connected = socket.next().await;
+
+        socket
+            .send(Message::Text("x".repeat(32 * 1024).into()))
+            .await
+            .unwrap();
+        assert!(
+            !socket_closes_within(&mut socket, std::time::Duration::from_secs(1)).await,
+            "a 32 KiB message keeps the connection open"
+        );
+
+        let closed = match socket
+            .send(Message::Text("x".repeat(1 << 20).into()))
+            .await
+        {
+            // The server ended the connection before the message was sent.
+            Err(_) => true,
+            Ok(()) => socket_closes_within(&mut socket, std::time::Duration::from_secs(5)).await,
+        };
+        assert!(closed, "a 1 MiB client message must end the connection");
     }
 
     /// What a dashboard read returns to `role`: whether it holds the log line
