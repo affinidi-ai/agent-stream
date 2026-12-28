@@ -6,12 +6,18 @@
 //! under a local MEK. Rather than limp into partial unreadability, the appliance
 //! scans persisted values at boot and refuses to start if any stored envelope
 //! version is incompatible with the active backend.
+//!
+//! Only whole-file records decide that. With encryption on, the storage layer
+//! writes each record as `<id>.json.enc`, whose whole content is one envelope the
+//! appliance wrote. `ENC[...]` text inside any other file may be text a caller
+//! wrote (a name, a description, a logged prompt), so it is reported in the log
+//! and never keeps the appliance down.
 
 use crate::encryption::EncryptedData;
 use anyhow::{Result, anyhow};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use tracing::debug;
+use tracing::{debug, warn};
 
 /// The on-disk envelope version the active backend writes and reads.
 ///
@@ -25,13 +31,14 @@ pub fn active_envelope_version(key_source: crate::config::KeySourceConfig) -> u8
 
 /// Scan `storage_root` for encrypted values whose envelope version is
 /// incompatible with `active_version`, and fail closed (with a clear, file-named
-/// error) if any are found.
+/// error) if a whole-file record (`*.json.enc`, an `ENC[...]` string for the
+/// whole record) is one.
 ///
-/// Covers both field-level encryption (`ENC[...]` tokens inside readable JSON)
-/// and whole-file encryption (`.json.enc` files, which store an `ENC[...]` string
-/// for the whole record). Only readable UTF-8 files up to a sane size are scanned;
-/// `ENC[<v>:...]` tokens with an unknown version are ignored (forward-compat), as
-/// are legacy plaintext values.
+/// `ENC[...]` text of another version in any other file (field-level values in
+/// readable JSON, or text a caller wrote that looks like one) is logged, not
+/// fatal: a caller must not be able to stop the boot by saving such text. Only
+/// readable UTF-8 files up to a sane size are scanned; `ENC[<v>:...]` tokens with
+/// an unknown version are ignored (forward-compat), as are legacy plaintext values.
 pub fn check_envelope_versions(
     storage_root: &Path,
     active_version: u8,
@@ -41,10 +48,23 @@ pub fn check_envelope_versions(
         return Ok(());
     }
 
-    let mut offenders: Vec<(PathBuf, u8)> = Vec::new();
-    scan_dir(storage_root, active_version, 0, &mut offenders)?;
+    let scan = scan(storage_root, active_version)?;
 
-    if let Some((path, found_version)) = offenders.first() {
+    if let Some((path, found_version)) = scan.elsewhere.first() {
+        warn!(
+            "encryption preflight: {} file(s) other than whole-file records hold ENC[...] text of another \
+             envelope version (first in {}, version-{}). Not refusing to start: callers can write such text. A \
+             real value there fails to decrypt when it is read.",
+            scan.elsewhere.len(),
+            // The directory only: a file name can carry a record id.
+            path.parent()
+                .unwrap_or(path)
+                .display(),
+            found_version
+        );
+    }
+
+    if let Some((path, found_version)) = scan.whole_file.first() {
         return Err(anyhow!(
             "encryption backend mismatch: {} contains a version-{} envelope but the active \
              key_source writes version-{} envelopes. The stored values were written under a \
@@ -53,11 +73,29 @@ pub fn check_envelope_versions(
             path.display(),
             found_version,
             active_version,
-            offenders.len()
+            scan.whole_file.len()
         ));
     }
 
     Ok(())
+}
+
+/// Files whose envelope version differs from the active one.
+#[derive(Debug, Default)]
+struct Scan {
+    /// Whole-file records (`*.json.enc`) the appliance wrote under another backend.
+    whole_file: Vec<(PathBuf, u8)>,
+    /// Any other file holding `ENC[...]` text of another known version.
+    elsewhere: Vec<(PathBuf, u8)>,
+}
+
+fn scan(
+    storage_root: &Path,
+    active_version: u8,
+) -> Result<Scan> {
+    let mut found = Scan::default();
+    scan_dir(storage_root, active_version, 0, &mut found)?;
+    Ok(found)
 }
 
 /// Maximum directory recursion depth for the preflight scan. Guards against a
@@ -73,7 +111,7 @@ fn scan_dir(
     dir: &Path,
     active_version: u8,
     depth: usize,
-    offenders: &mut Vec<(PathBuf, u8)>,
+    found: &mut Scan,
 ) -> Result<()> {
     if depth >= MAX_SCAN_DEPTH {
         debug!("encryption preflight: max scan depth reached at {}, not descending further", dir.display());
@@ -90,25 +128,51 @@ fn scan_dir(
             Err(_) => continue,
         };
         if meta.is_dir() {
-            scan_dir(&path, active_version, depth + 1, offenders)?;
+            scan_dir(&path, active_version, depth + 1, found)?;
         } else if meta.is_file()
             && meta.len() <= MAX_SCAN_FILE_BYTES
-            && let Some(found) = mismatched_version_in_file(&path, active_version)
+            && let Ok(content) = std::fs::read_to_string(&path)
         {
-            offenders.push((path, found));
+            if is_whole_file_record(&path) {
+                if let Some(version) = mismatched_whole_file_version(&content, active_version) {
+                    found
+                        .whole_file
+                        .push((path, version));
+                }
+            } else if let Some(version) = mismatched_version_in_text(&content, active_version) {
+                found
+                    .elsewhere
+                    .push((path, version));
+            }
         }
     }
     Ok(())
 }
 
-/// Return the first envelope version found in `path` that is a known version and
-/// differs from `active_version`, or `None`.
-fn mismatched_version_in_file(
-    path: &Path,
+/// A record the storage layer encrypted whole: `<id>.json.enc`.
+fn is_whole_file_record(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.ends_with(".json.enc"))
+}
+
+/// The version of a whole-file record's envelope, when it is known and differs
+/// from `active_version`.
+fn mismatched_whole_file_version(
+    content: &str,
     active_version: u8,
 ) -> Option<u8> {
-    let content = std::fs::read_to_string(path).ok()?;
-    let mut rest = content.as_str();
+    let version = parse_leading_envelope_version(content.trim_start())?;
+    (is_known_version(version) && version != active_version).then_some(version)
+}
+
+/// Return the first envelope version found in `content` that is a known version
+/// and differs from `active_version`, or `None`.
+fn mismatched_version_in_text(
+    content: &str,
+    active_version: u8,
+) -> Option<u8> {
+    let mut rest = content;
     while let Some(idx) = rest.find("ENC[") {
         rest = &rest[idx..];
         if let Some(version) = parse_leading_envelope_version(rest)
@@ -176,15 +240,15 @@ mod tests {
     }
 
     #[test]
-    fn fails_closed_on_cross_version_value() {
+    fn reports_a_cross_version_value_in_a_plain_record_without_refusing_to_start() {
         let root = tmp_root("mismatch");
-        // A version-1 (local MEK) value present while the active backend is KMS (2).
+        // A version-1 (local MEK) value in a plain record while the active backend is KMS (2).
+        // A caller can write the same text, so it is reported, not fatal.
         fs::write(root.join("legacy.json"), r#"{"secret":"ENC[1:YWJj:ZGVm]"}"#).unwrap();
-        let err = check_envelope_versions(&root, 2).unwrap_err();
-        let msg = err.to_string();
-        assert!(msg.contains("legacy.json"), "error must name the offending file: {msg}");
-        assert!(msg.contains("version-1"), "error must name the found version: {msg}");
-        assert!(msg.contains("version-2"), "error must name the active version: {msg}");
+        assert!(check_envelope_versions(&root, 2).is_ok());
+        let found = scan(&root, 2).unwrap();
+        assert!(found.whole_file.is_empty(), "{found:?}");
+        assert_eq!(found.elsewhere, vec![(root.join("legacy.json"), 1)]);
         fs::remove_dir_all(&root).ok();
     }
 
@@ -216,6 +280,35 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("record.json.enc"), "error must name the offending file: {msg}");
         assert!(msg.contains("version-1"), "error must name the found version: {msg}");
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn text_that_looks_like_an_envelope_in_a_plain_record_does_not_stop_the_boot() {
+        // Plain `.json` records hold text callers write (names, descriptions, logged
+        // prompts). Text shaped like an envelope of the other version is not a value the
+        // appliance encrypted, so it must not keep the appliance down.
+        let root = tmp_root("planted");
+        fs::write(root.join("record.json.enc"), "ENC[1:YWJj:ZGVm]").unwrap();
+        fs::create_dir_all(root.join("logs")).unwrap();
+        fs::write(root.join("logs/request.json"), r#"{"prompt":"ENC[2:x]","note":"ENC[2:YWJj:ZGVm]"}"#).unwrap();
+        fs::write(root.join("notes.txt"), "ENC[2:YWJj:ZGVm]").unwrap();
+        assert!(check_envelope_versions(&root, 1).is_ok());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_whole_file_record_of_the_other_version_still_stops_the_boot_beside_planted_text() {
+        let root = tmp_root("switched");
+        fs::write(root.join("planted.json"), r#"{"prompt":"ENC[2:YWJj:ZGVm]"}"#).unwrap();
+        fs::create_dir_all(root.join("secrets")).unwrap();
+        fs::write(root.join("secrets/s1.json.enc"), "ENC[2:YWJj:ZGVm]\n").unwrap();
+        let msg = check_envelope_versions(&root, 1)
+            .unwrap_err()
+            .to_string();
+        assert!(msg.contains("s1.json.enc"), "error must name the whole-file record: {msg}");
+        assert!(!msg.contains("planted.json"), "planted text must not be named as the cause: {msg}");
+        assert!(msg.contains("(1 file(s) affected.)"), "only the whole-file record counts: {msg}");
         fs::remove_dir_all(&root).ok();
     }
 

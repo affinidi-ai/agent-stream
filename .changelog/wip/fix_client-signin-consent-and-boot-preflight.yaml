@@ -15,4 +15,12 @@ changes:
         Upstream sign-in slots and the personal-key sign-in are approved the same way.
         Scope entries that VS Code reads as sign-in modifiers are dropped from bootstrap
         scopes. Identifiers set in agentStream.entra.* are used as they are.
+    - timestamp: '2026-12-28T21:40:00.000Z'
+      title: Stop text that looks like an encrypted value from blocking startup
+      description: >-
+        With encryption at rest on, startup refused to run when any stored file held
+        ENC[...] text of the other envelope version, including text a signed-in user
+        had saved in a plain field. Startup now refuses only when a whole-file
+        encrypted record (*.json.enc) was written under a different key_source. Such
+        text in any other file is logged as a warning.
   breaking: []
