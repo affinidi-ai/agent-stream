@@ -168,6 +168,8 @@ async fn serve_app_tls(
                 }
             };
 
+            crate::tls_provider::record_inbound_handshake(tls_stream.get_ref().1, remote_addr);
+
             let peer = if capture_peer_cert {
                 let (_, server_conn) = tls_stream.get_ref();
                 server_conn

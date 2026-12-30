@@ -53,7 +53,7 @@ use crate::source_auth::peer_cert::{forwarded_peer_cert, promote_direct_peer_cer
 fn ensure_rustls() {
     static INIT: OnceLock<()> = OnceLock::new();
     INIT.get_or_init(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = crate::tls_provider::install_process_default();
     });
 }
 
@@ -71,6 +71,15 @@ struct TestPki {
 /// Build a self-signed CA, a server leaf (CN=localhost, SAN DNS:localhost +
 /// IP:127.0.0.1) and a client leaf with the supplied common name.
 fn build_pki(client_cn: &str) -> TestPki {
+    build_pki_signed_with(client_cn, &rcgen::PKCS_ECDSA_P256_SHA256)
+}
+
+/// A test PKI whose CA and client certificate use `algorithm`. The server
+/// certificate stays ECDSA P-256 (signed by that CA).
+fn build_pki_signed_with(
+    client_cn: &str,
+    algorithm: &'static rcgen::SignatureAlgorithm,
+) -> TestPki {
     // CA
     let mut ca_params = CertificateParams::default();
     ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -79,7 +88,7 @@ fn build_pki(client_cn: &str) -> TestPki {
         .distinguished_name
         .push(DnType::CommonName, "Test mTLS CA");
     ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-    let ca_kp = KeyPair::generate().expect("ca keypair");
+    let ca_kp = KeyPair::generate_for(algorithm).expect("ca keypair");
     let ca_cert = ca_params
         .clone()
         .self_signed(&ca_kp)
@@ -122,7 +131,7 @@ fn build_pki(client_cn: &str) -> TestPki {
     cli_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
     cli_params.not_before = now - ::time::Duration::seconds(60);
     cli_params.not_after = now + ::time::Duration::seconds(3600);
-    let cli_kp = KeyPair::generate().expect("client keypair");
+    let cli_kp = KeyPair::generate_for(algorithm).expect("client keypair");
     let cli_cert = cli_params
         .signed_by(&cli_kp, &issuer)
         .expect("signed client");
@@ -402,7 +411,7 @@ fn build_client_config(
     roots
         .add(pki.ca_der.clone())
         .unwrap();
-    let builder = ClientConfig::builder().with_root_certificates(roots);
+    let builder = crate::tls_provider::client_config_with_roots(roots).expect("a client config");
     let cfg = if with_client_cert {
         let (certs, key) = parse_client_identity(pki);
         builder
@@ -427,8 +436,8 @@ fn build_client_config_with_foreign_client_cert(
         .unwrap();
     let (certs, key) = parse_client_identity(client_pki);
     Arc::new(
-        ClientConfig::builder()
-            .with_root_certificates(roots)
+        crate::tls_provider::client_config_with_roots(roots)
+            .expect("a client config")
             .with_client_auth_cert(certs, key)
             .expect("foreign client auth cert"),
     )
@@ -823,6 +832,82 @@ async fn xfcc_rejected_when_proxy_not_trusted() {
     assert_eq!(resp.status(), 401);
     let v: serde_json::Value = resp.json().await.unwrap();
     assert_eq!(v["ok"], false);
+
+    handle.abort();
+}
+
+// ── Post-quantum (ML-DSA-87) client certificates ──────────────────────────
+
+/// A middleware and mTLS configuration that trust `pki`'s CA and bind the
+/// subject CN.
+async fn trusting_ca_of(pki: &TestPki) -> (Arc<SourceAuthMiddleware>, MtlsAuthConfig, TempDir, TempDir) {
+    let (cert_store, _client_id, ca_id, store_tmp) = seed_cert_store(pki).await;
+    let strategy_store_tmp = TempDir::new().unwrap();
+    let strategy_store = Arc::new(
+        FileSystemJwtVerificationStrategyStore::new(
+            strategy_store_tmp
+                .path()
+                .to_path_buf(),
+        )
+        .await
+        .unwrap(),
+    );
+    let middleware = Arc::new(SourceAuthMiddleware::new(
+        strategy_store,
+        Arc::new(JwksClient::new(reqwest::Client::new())),
+        None,
+        Arc::new(DashMap::new()),
+        None,
+        Some(cert_store),
+    ));
+    let mtls = MtlsAuthConfig {
+        trust: MtlsTrust::Ca {
+            ca_certificate_ids: vec![ca_id],
+            require_client_auth_eku: true,
+            check_crl: false,
+            require_ocsp: false,
+        },
+        identity_binding: MtlsIdentityBinding::SubjectCn,
+        allowed_subjects: vec![],
+        allow_forwarded: false,
+    };
+    (middleware, mtls, store_tmp, strategy_store_tmp)
+}
+
+#[tokio::test]
+async fn direct_tls_accepts_an_ml_dsa_87_client_certificate_from_a_trusted_ca() {
+    let pki = build_pki_signed_with("pq-client", &rcgen::PKCS_ML_DSA_87);
+    let (middleware, mtls, _store_tmp, _strategy_tmp) = trusting_ca_of(&pki).await;
+    let (addr, handle, _srv_tmp) =
+        spawn_direct_tls_server(&pki, middleware, SourceAuthConfig::Mtls(mtls), DirectClientAuthMode::Required).await;
+
+    let resp = tls_post(addr, build_client_config(&pki, true), "localhost", "/auth")
+        .await
+        .unwrap();
+    assert_eq!(resp.status, 200, "body: {}", resp.body);
+    let v: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
+    assert_eq!(v["identity"]["principal"], "pq-client");
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn direct_tls_refuses_an_ml_dsa_87_client_certificate_from_another_ca() {
+    let server_pki = build_pki_signed_with("pq-client", &rcgen::PKCS_ML_DSA_87);
+    let foreign_pki = build_pki_signed_with("pq-mallory", &rcgen::PKCS_ML_DSA_87);
+    let (middleware, mtls, _store_tmp, _strategy_tmp) = trusting_ca_of(&server_pki).await;
+    let (addr, handle, _srv_tmp) =
+        spawn_direct_tls_server(&server_pki, middleware, SourceAuthConfig::Mtls(mtls), DirectClientAuthMode::Required)
+            .await;
+
+    let client_cfg = build_client_config_with_foreign_client_cert(&server_pki, &foreign_pki);
+    match tls_post(addr, client_cfg, "localhost", "/auth").await {
+        Err(_) => {}
+        Ok(resp) => assert!(
+            resp.status == 0 || resp.status >= 400,
+            "expected handshake failure or error response, got {resp:?}",
+        ),
+    }
 
     handle.abort();
 }

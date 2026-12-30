@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::config::types::DirectClientAuthMode;
+use crate::tls_provider;
 
 /// Optional client-certificate (mTLS) configuration for the inbound
 /// listener. When `Some`, the TLS handshake will request a client
@@ -61,7 +62,12 @@ pub fn load_server_config(
         .context("Failed to parse private key")?
         .ok_or_else(|| anyhow::anyhow!("No private key found in {:?}", key_path))?;
 
-    let builder = ServerConfig::builder();
+    // aws-lc-rs: hybrid post-quantum key exchange in the caller's order, and
+    // AES-256-GCM first among the cipher suites, in this listener's order.
+    let provider = Arc::new(tls_provider::server_crypto_provider());
+    let builder = ServerConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .context("Failed to select TLS protocol versions")?;
     let mut config = match client_auth {
         None
         | Some(DirectClientAuth {
@@ -84,7 +90,8 @@ pub fn load_server_config(
                     .add(der.clone())
                     .context("Failed to add client CA certificate to root store")?;
             }
-            let verifier_builder = rustls::server::WebPkiClientVerifier::builder(Arc::new(roots));
+            let verifier_builder =
+                rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider);
             let verifier = match mode {
                 DirectClientAuthMode::Optional => verifier_builder
                     .allow_unauthenticated()
@@ -102,6 +109,7 @@ pub fn load_server_config(
         }
     };
 
+    tls_provider::prefer_server_cipher_order(&mut config);
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
 
     Ok(Arc::new(config))
@@ -123,9 +131,7 @@ pub fn create_client_tls_config(verify: bool) -> Result<Arc<rustls::ClientConfig
         tracing::warn!("TLS certificate verification is disabled for upstream connections");
     }
 
-    let config = rustls::ClientConfig::builder()
-        .with_root_certificates(root_store)
-        .with_no_client_auth();
+    let config = tls_provider::client_config_with_roots(root_store)?.with_no_client_auth();
 
     Ok(Arc::new(config))
 }

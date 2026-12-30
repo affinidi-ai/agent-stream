@@ -558,7 +558,7 @@ mod tests {
     /// A loopback TLS server whose certificate no trust store holds; returns
     /// its port.
     async fn untrusted_tls_server() -> u16 {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = crate::tls_provider::install_process_default();
         let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).expect("a test certificate");
         let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
             certified
@@ -566,10 +566,13 @@ mod tests {
                 .serialize_der()
                 .into(),
         );
-        let config = rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(vec![certified.cert.der().clone()], key)
-            .expect("a server config");
+        let config =
+            rustls::ServerConfig::builder_with_provider(Arc::new(crate::tls_provider::server_crypto_provider()))
+                .with_safe_default_protocol_versions()
+                .expect("TLS protocol versions")
+                .with_no_client_auth()
+                .with_single_cert(vec![certified.cert.der().clone()], key)
+                .expect("a server config");
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await

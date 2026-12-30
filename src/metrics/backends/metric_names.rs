@@ -30,6 +30,9 @@ pub mod prom {
     // Integration event deliveries and the events skipped before one started
     pub const INTEGRATION_EVENTS_TOTAL: &str = "agent_stream_integration_events_total";
 
+    // Inbound TLS handshakes by negotiated key exchange, cipher suite and version
+    pub const TLS_HANDSHAKES_TOTAL: &str = "agent_stream_tls_handshakes_total";
+
     // Auth
     #[allow(dead_code)]
     pub const AUTH_ATTEMPTS_TOTAL: &str = "agent_stream_auth_attempts_total";
