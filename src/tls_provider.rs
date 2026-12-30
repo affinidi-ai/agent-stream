@@ -428,6 +428,15 @@ mod tests {
                 .negotiated_cipher_suite()
                 .map(|s| s.suite())
         );
+        if server_order {
+            // The Access Point records every handshake it completes.
+            record_inbound_handshake(
+                server,
+                "127.0.0.1:443"
+                    .parse()
+                    .unwrap(),
+            );
+        }
         let labels = NegotiatedTls::of_server(server);
         assert_eq!(labels.group, format!("{:?}", group.unwrap()));
         assert_eq!(labels.suite, format!("{suite:?}"));
@@ -492,6 +501,32 @@ mod tests {
                 CipherSuite::TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
             ]
         );
+    }
+
+    fn handshakes_counted(labels: [&str; 5]) -> u64 {
+        crate::metrics::backends::prometheus::TLS_HANDSHAKES
+            .with_label_values(&labels)
+            .get()
+    }
+
+    #[tokio::test]
+    async fn the_metric_counts_classical_fallback_and_tls_1_2_handshakes() {
+        let classical_fallback = ["X25519", "TLS13_CHACHA20_POLY1305_SHA256", "TLSv1_3", "false", "true"];
+        let tls_1_2 = ["X25519", "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384", "TLSv1_2", "false", "false"];
+        let (before_fallback, before_tls_1_2) = (handshakes_counted(classical_fallback), handshakes_counted(tls_1_2));
+
+        to_access_point(provider_with(&[kx_group::X25519], &[cipher_suite::TLS13_CHACHA20_POLY1305_SHA256])).await;
+        handshake(
+            provider_with(&[kx_group::X25519], &[cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384]),
+            Arc::new(server_crypto_provider()),
+            &[&rustls::version::TLS12],
+            true,
+        )
+        .await
+        .unwrap();
+
+        assert!(handshakes_counted(classical_fallback) > before_fallback);
+        assert!(handshakes_counted(tls_1_2) > before_tls_1_2);
     }
 
     #[test]
