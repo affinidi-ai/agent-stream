@@ -55,21 +55,22 @@ Everything in `config.toml` is read once at startup.
 [`server::run_axum_proxy`](src/server/orchestrator.rs), which builds every store and
 router and binds the listeners.
 
-1. Parse arguments; the default bootstrap file is `config.toml`. Some flags (`--generate-bootstrap`, `--decrypt-export`, `--export-storage`) run and exit.
-2. Read the bootstrap TOML. It names every other file under `[config_files]` and sets `server_mode` and `cache_refresh_interval_secs`.
-3. Refuse to start without an explicit encryption-at-rest choice, then check for a pending backup restore, so a restore never writes storage first. Completing one exits the process. Then validate the rest of the bootstrap file.
-4. Load `agent-stream.json` (required), Prompt Guard definitions, logging and OpenTelemetry, and resource limits.
-5. Initialise encryption at rest and run its fail-closed preflight.
-6. Load the internal surface records, validate configuration, and hand over to the orchestrator.
-7. Open the settings, identity, secrets, and policy-definition stores, and the authentication mode (passkey, SAML or OIDC).
-8. Open the gateway, mediator, credential, model catalog, media, and governance stores.
-9. Open the Surface store and report its Prompt Guard rules that cannot be evaluated, compile every Surface and appliance-wide policy, and start the enabled Surfaces.
-10. Compile Trust Fabric policies; a compile failure exits the process.
-11. Open the budget, response-cache, Member, Prompt, and Team stores, seeding default Members and Teams.
-12. Open the telemetry and drift stores and start the governance retention sweep, drift evaluator, and drift scheduler.
-13. Create the connection-point listener manager and start activation in the background. Activation re-reads policy definitions, Surfaces, Members, Teams, spend counters and the other shared state listed in [what promotion does](docs/CONFIGURATION_RELOAD.md#what-promotion-does), recompiles every policy engine, migrates inline integration credentials to the secrets store and pins integration destinations, marks the process ready, then validates integrations and starts the Connection Points in the background.
-14. Build source authentication, the management router, the vault router, and the DID router. A route-prefix collision with the dashboard exits the process.
-15. Bind one server per configured port, then start the periodic metrics and session-cleanup tasks.
+1. Install the rustls crypto provider ([`src/tls_provider.rs`](src/tls_provider.rs)): `aws-lc-rs`, post-quantum hybrid key exchange first, AES-256-GCM only for outbound connections. Every TLS client that doesn't name a provider uses it.
+2. Parse arguments; the default bootstrap file is `config.toml`. Some flags (`--generate-bootstrap`, `--decrypt-export`, `--export-storage`) run and exit.
+3. Read the bootstrap TOML. It names every other file under `[config_files]` and sets `server_mode` and `cache_refresh_interval_secs`.
+4. Refuse to start without an explicit encryption-at-rest choice, then check for a pending backup restore, so a restore never writes storage first. Completing one exits the process. Then validate the rest of the bootstrap file.
+5. Load `agent-stream.json` (required), Prompt Guard definitions, logging and OpenTelemetry, and resource limits.
+6. Initialise encryption at rest and run its fail-closed preflight.
+7. Load the internal surface records, validate configuration, and hand over to the orchestrator.
+8. Open the settings, identity, secrets, and policy-definition stores, and the authentication mode (passkey, SAML or OIDC).
+9. Open the gateway, mediator, credential, model catalog, media, and governance stores.
+10. Open the Surface store and report its Prompt Guard rules that cannot be evaluated, compile every Surface and appliance-wide policy, and start the enabled Surfaces.
+11. Compile Trust Fabric policies; a compile failure exits the process.
+12. Open the budget, response-cache, Member, Prompt, and Team stores, seeding default Members and Teams.
+13. Open the telemetry and drift stores and start the governance retention sweep, drift evaluator, and drift scheduler.
+14. Create the connection-point listener manager and start activation in the background. Activation re-reads policy definitions, Surfaces, Members, Teams, spend counters and the other shared state listed in [what promotion does](docs/CONFIGURATION_RELOAD.md#what-promotion-does), recompiles every policy engine, migrates inline integration credentials to the secrets store and pins integration destinations, marks the process ready, then validates integrations and starts the Connection Points in the background.
+15. Build source authentication, the management router, the vault router, and the DID router. A route-prefix collision with the dashboard exits the process.
+16. Bind one server per configured port, then start the periodic metrics and session-cleanup tasks.
 
 `/api/v1/health` returns 200 once activation has marked the process ready and it is
 Active; `/api/v1/alive` always returns 200. `server_mode` selects `active` or `standby`
@@ -230,7 +231,9 @@ Variant, check that realtime is enabled and the model supports it, source auth, 
 at session open, the team gate, and the budget check for the session's platform key. The
 upstream dial resolves the provider host, refuses loopback, unspecified, link-local and cloud
 metadata addresses, connects only to a checked address, and is bounded as a whole by
-`REALTIME_DIAL_TIMEOUT`. The relay then applies per-turn Jury safety ([`src/pipes/realtime_safety.rs`](src/pipes/realtime_safety.rs)).
+`REALTIME_DIAL_TIMEOUT`. Every dial shares one TLS configuration
+([`shared_websocket_client_config`](src/tls_provider.rs)), with the same post-quantum key
+exchange and AES-256-GCM suites as every other outbound connection. The relay then applies per-turn Jury safety ([`src/pipes/realtime_safety.rs`](src/pipes/realtime_safety.rs)).
 Refusals complete the handshake and close with a reason. See
 [`docs/MODALITIES.md`](docs/MODALITIES.md).
 
@@ -441,6 +444,7 @@ Cost, key sources, and metering live in `pipes/`; see
 | [`backup_restore/`](src/backup_restore/) | Storage backup and restore | [`ENCRYPTION_AT_REST.md`](docs/ENCRYPTION_AT_REST.md) |
 | [`export/`](src/export/) | Redacted, encrypted storage export | [`DEVELOPMENT.md`](docs/development/DEVELOPMENT.md#storage-export-and-backup) |
 | [`component_tests/`](src/component_tests/) | Cross-module tests that need no Docker | [`TESTING.md`](docs/development/TESTING.md) |
+| [`tls_provider.rs`](src/tls_provider.rs) | The rustls providers: key-exchange groups, cipher suites, the shared HTTPS client configuration, the inbound handshake metric | [`CONFIGURATION_REFERENCE.md`](docs/CONFIGURATION_REFERENCE.md#tls-key-exchange-and-cipher-suites) |
 | [`gate.rs`](src/gate.rs) | `Gate`, a request gate's decision: continue, or deny for a reason the handler renders as its response | Source only |
 | [`main.rs`](src/main.rs) | Entry point and module declarations | [Startup](#startup) |
 

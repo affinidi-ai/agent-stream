@@ -250,6 +250,21 @@ lazy_static! {
         counter
     };
 
+    /// Inbound TLS handshakes completed by the listener. Written only through
+    /// `tls_provider::record_inbound_handshake`; every label comes from the
+    /// listener's own groups, cipher suites and protocol versions, so the set
+    /// is fixed.
+    pub static ref TLS_HANDSHAKES: IntCounterVec = {
+        let opts = Opts::new(
+            names::TLS_HANDSHAKES_TOTAL,
+            "Inbound TLS handshakes (group = negotiated key exchange; suite = cipher suite; version = TLSv1_2|TLSv1_3; post_quantum = true|false; fallback = true when the suite is ChaCha20 or AES-128-GCM)",
+        );
+        let counter =
+            IntCounterVec::new(opts, &["group", "suite", "version", "post_quantum", "fallback"]).unwrap();
+        REGISTRY.register(Box::new(counter.clone())).unwrap();
+        counter
+    };
+
     /// Number of identities seen
     pub static ref UNIQUE_IDENTITIES: IntGauge = {
         let opts = Opts::new(names::UNIQUE_IDENTITIES, "Number of unique agent identities observed");
@@ -735,6 +750,27 @@ pub fn track_integration_event(
     INTEGRATION_EVENTS
         .with_label_values(&[event_type, integration_id, result, reason])
         .inc();
+}
+
+/// Count one inbound TLS handshake.
+pub fn track_tls_handshake(
+    group: &str,
+    suite: &str,
+    version: &str,
+    post_quantum: bool,
+    fallback: bool,
+) {
+    TLS_HANDSHAKES
+        .with_label_values(&[group, suite, version, bool_label(post_quantum), bool_label(fallback)])
+        .inc();
+}
+
+fn bool_label(value: bool) -> &'static str {
+    if value {
+        "true"
+    } else {
+        "false"
+    }
 }
 
 /// Track an authentication attempt result

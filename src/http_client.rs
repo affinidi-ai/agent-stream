@@ -29,6 +29,18 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 
 pub const EXTERNAL_TIMEOUT_SECS: u64 = 30;
+
+/// Gives `builder` the TLS configuration all reqwest clients share
+/// ([`crate::tls_provider::shared_https_client_config`]): hybrid post-quantum
+/// key exchange, AES-256-GCM, the platform verifier, one session cache. Not for
+/// a client that sets its own roots, identity or HTTP version: the shared
+/// configuration offers `h2` and `http/1.1` and trusts the platform roots.
+pub fn shared_tls(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    match crate::tls_provider::shared_https_client_config() {
+        Some(config) => builder.tls_backend_preconfigured(config),
+        None => builder,
+    }
+}
 pub const SHORT_TIMEOUT_SECS: u64 = 10;
 
 /// Client for fixed-vendor endpoints. It does not re-check resolved addresses,
@@ -52,7 +64,7 @@ pub fn external() -> Result<reqwest::Client> {
 /// user-supplied URLs — redirects can bypass SSRF guards.
 #[allow(dead_code)]
 pub fn external_with_redirect() -> Result<reqwest::Client> {
-    reqwest::Client::builder()
+    shared_tls(reqwest::Client::builder())
         .timeout(Duration::from_secs(EXTERNAL_TIMEOUT_SECS))
         .build()
         .context("Failed to build external HTTP client with redirect")
@@ -76,7 +88,7 @@ pub fn with_short_timeout() -> Result<reqwest::Client> {
 ///
 /// Use when the timeout is determined at runtime (e.g. per-pipe target config).
 pub fn with_timeout(timeout: Duration) -> Result<reqwest::Client> {
-    reqwest::Client::builder()
+    shared_tls(reqwest::Client::builder())
         .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -95,7 +107,7 @@ pub fn with_timeout(timeout: Duration) -> Result<reqwest::Client> {
 /// Use for user-supplied endpoints that must never reach internal networks
 /// (e.g. the pipe LLM connection-test path).
 pub fn with_strict_validating_resolver(timeout: Duration) -> Result<reqwest::Client> {
-    reqwest::Client::builder()
+    shared_tls(reqwest::Client::builder())
         .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
@@ -109,7 +121,7 @@ pub fn with_strict_validating_resolver(timeout: Duration) -> Result<reqwest::Cli
 /// time so a hostname cannot rebind to loopback, unspecified, link-local or
 /// metadata addresses after configuration validation.
 pub fn with_service_endpoint_resolver(timeout: Duration) -> Result<reqwest::Client> {
-    reqwest::Client::builder()
+    shared_tls(reqwest::Client::builder())
         .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
@@ -130,7 +142,7 @@ pub fn with_service_endpoint_resolver(timeout: Duration) -> Result<reqwest::Clie
 ///   not resolved, so it is not checked here.
 /// - Connection pool tuned for sustained agent-to-agent traffic
 pub fn proxy_with_timeout(timeout: Duration) -> Result<reqwest::Client> {
-    reqwest::Client::builder()
+    shared_tls(reqwest::Client::builder())
         .timeout(timeout)
         .connect_timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())

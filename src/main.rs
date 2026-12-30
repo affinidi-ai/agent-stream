@@ -73,6 +73,7 @@ mod telemetry; // Multi-resolution usage time-series (surfaces, stages, members,
 pub mod tenancy;
 mod terms;
 mod timeseries; // Backend-neutral time-series port + embedded RRD adapter (swappable for external TSDB)
+mod tls_provider; // rustls providers: aws-lc-rs, hybrid post-quantum key exchange, AES-256 suites
 mod uploads; // Generic storage-backed image uploads (avatars, logos)
 mod url_validation; // SSRF protection for user-supplied URLs
 mod vault_identity; // Vault identity generation for API keys and certificates
@@ -141,11 +142,10 @@ fn main() -> Result<()> {
 async fn async_main() -> Result<()> {
     // Note: Can't log here yet - logging not initialized
 
-    // Initialize rustls crypto provider (ring backend)
-    // This must be done before any TLS operations
-    rustls::crypto::ring::default_provider()
-        .install_default()
-        .map_err(|_| anyhow::anyhow!("Failed to install rustls crypto provider"))?;
+    // Install the rustls crypto provider (aws-lc-rs, hybrid post-quantum key
+    // exchange, AES-256 suites) before any TLS client or listener is built.
+    // Both aws-lc-rs and ring are compiled in, so rustls can't pick one itself.
+    tls_provider::install_process_default()?;
 
     // Initialize dashboard start time
     observability::init_start_time();

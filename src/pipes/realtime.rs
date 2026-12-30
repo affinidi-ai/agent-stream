@@ -1207,9 +1207,15 @@ async fn connect_realtime_upstream_within(
     let dial = async {
         let addresses = resolve_realtime_upstream(upstream_url).await?;
         let socket = connect_first_address(&addresses).await?;
-        tokio_tungstenite::client_async_tls_with_config(request, socket, None, None)
+        // One TLS configuration for every dial (crate::tls_provider), rather
+        // than one tokio-tungstenite builds from the system roots each time.
+        let connector = crate::tls_provider::shared_websocket_client_config().map(tokio_tungstenite::Connector::Rustls);
+        tokio_tungstenite::client_async_tls_with_config(request, socket, None, connector)
             .await
-            .map_err(|error| format!("realtime upstream WebSocket handshake failed: {error}"))
+            .map_err(|error| match crate::tls_provider::handshake_refusal(&error) {
+                Some(refusal) => format!("realtime upstream WebSocket handshake failed: {error}: {refusal}"),
+                None => format!("realtime upstream WebSocket handshake failed: {error}"),
+            })
     };
     tokio::time::timeout(deadline, dial)
         .await

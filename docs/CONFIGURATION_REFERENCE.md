@@ -249,6 +249,45 @@ Surface is never rewritten, so the Surface editor still shows only the Surface's
 
 See [`GOVERNANCE_RECORDS.md`](GOVERNANCE_RECORDS.md) and [`INTEGRATIONS.md`](INTEGRATIONS.md).
 
+### `[tls]` key exchange and cipher suites
+
+Nothing in `config.toml` sets these; they are fixed in
+[`src/tls_provider.rs`](../src/tls_provider.rs). TLS runs on rustls with the `aws-lc-rs`
+crypto provider, on TLS 1.3 and TLS 1.2.
+
+Key exchange, in preference order, for the `https` listeners and for outbound connections
+alike: `SecP384r1MLKEM1024` (P-384 with ML-KEM-1024), `MLKEM1024`, `X25519MLKEM768`, then
+the classical X25519, P-256 and P-384. The first three are post-quantum. A listener uses
+the caller's order, so a caller that offers only classical groups is still served.
+Outbound, Agent Stream sends a key share for `SecP384r1MLKEM1024` only, so a server that
+supports just `X25519MLKEM768` or a classical group costs one extra round trip (a
+HelloRetryRequest) on the first connection.
+
+Cipher suites:
+
+| Direction | Suites | When the peer has none of them |
+| --- | --- | --- |
+| Inbound (`https` listeners) | AES-256-GCM, then ChaCha20-Poly1305, then AES-128-GCM, chosen in the listener's order rather than the caller's | The handshake fails. A caller that offers AES-256-GCM always gets it; ChaCha20 or AES-128-GCM is served only to a caller that offers nothing stronger, and is counted as a fallback ([`OBSERVABILITY.md`](OBSERVABILITY.md#prometheus)) |
+| Outbound | `TLS13_AES_256_GCM_SHA384`, `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384`, `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384` only | The connection is refused. A pipe's upstream error names these suites |
+
+Outbound, this covers LLM providers and every other HTTPS call through reqwest, the realtime
+voice WebSocket, and Agent Stream's own TLS clients. The reqwest clients share one TLS
+configuration, and the realtime voice dials share another, each built once, so a
+connection made again to the same host resumes the session. These do
+not use it yet: the AWS SDK clients (KMS, Secrets Manager, Systems Manager, DynamoDB),
+which build their own; OpenTelemetry export over HTTP, the email sender, Pulsar, Kafka and
+credential status-list fetches, which use the system OpenSSL; Redis and OpenTelemetry over
+gRPC, which this build connects without TLS.
+
+A load balancer or reverse proxy that terminates TLS in front of Agent Stream decides the key
+exchange and cipher suite its callers get, so configure it to match. On AWS, an ALB or NLB
+listener uses classical key exchange unless it names a post-quantum policy, such as
+`ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09`; with plain HTTP from the load balancer to
+Agent Stream, `agent_stream_tls_handshakes_total` counts nothing and the load balancer's
+connection logs show the key exchange instead. A client certificate signed with ML-DSA-44, ML-DSA-65 or ML-DSA-87 is
+accepted for mTLS, see [`SOURCE_AUTH.md`](SOURCE_AUTH.md#mtls); the listener's own
+certificate can't be ML-DSA yet.
+
 ## `agent-stream.json`
 
 Network topology, route mounting and appliance identity. Required: startup fails if it is

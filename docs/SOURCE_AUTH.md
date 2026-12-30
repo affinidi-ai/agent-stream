@@ -163,6 +163,11 @@ The certificate arrives from a directly terminated TLS handshake
 header from any other peer is not trusted. `allow_forwarded` (default `true`) lets a
 single surface refuse forwarded certificates.
 
+Client certificates and CAs may be signed with ML-DSA (ML-DSA-44, ML-DSA-65 or
+ML-DSA-87) as well as RSA, ECDSA and Ed25519, in direct handshakes and forwarded
+headers alike. The handshake's key exchange and cipher suites are in
+[`CONFIGURATION_REFERENCE.md`](CONFIGURATION_REFERENCE.md#tls-key-exchange-and-cipher-suites).
+
 The TLS listener's client-certificate trust for direct handshakes is built once at startup
 from the active CA certificates (`kind == Ca`) in the certificate store
 ([`load_inbound_client_auth`](../src/source_auth/peer_cert/direct.rs)). A CA added later can

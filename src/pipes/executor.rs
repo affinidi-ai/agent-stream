@@ -1276,7 +1276,7 @@ impl PipeExecutor {
         let mut config = config.clone();
         config.normalize_guardrails();
 
-        let client = Client::builder()
+        let client = crate::http_client::shared_tls(Client::builder())
             .timeout(StdDuration::from_secs(config.request_timeout_seconds))
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
@@ -1292,7 +1292,7 @@ impl PipeExecutor {
         // a streaming response can legitimately take minutes (e.g. a large local
         // model generating a long output). The connect timeout still fails fast
         // when the upstream is unreachable.
-        let streaming_client = Client::builder()
+        let streaming_client = crate::http_client::shared_tls(Client::builder())
             .connect_timeout(StdDuration::from_secs(HTTP_STREAMING_CONNECT_TIMEOUT_SECS))
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
@@ -2102,7 +2102,7 @@ impl PipeExecutor {
             .await
             .map_err(FetchError::Blocked)?;
         let failed = |e: String| FetchError::Failed(e);
-        let client = reqwest::Client::builder()
+        let client = crate::http_client::shared_tls(Client::builder())
             .timeout(TOTAL_TIMEOUT)
             .connect_timeout(CONNECT_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
@@ -2523,7 +2523,10 @@ impl PipeExecutor {
                 None,
             ))
             .await
-            .map_err(|e| PipeError::RequestFailed(e.to_string()).with_incurred_usage(judge_usage, decider_usage))?;
+            .map_err(|e| {
+                PipeError::RequestFailed(crate::tls_provider::describe_send_error(&e))
+                    .with_incurred_usage(judge_usage, decider_usage)
+            })?;
 
         if !response.status().is_success() {
             let status = response.status();
@@ -2765,7 +2768,7 @@ impl PipeExecutor {
                             .request_timeout_seconds
                     ))
                 } else {
-                    PipeError::RequestFailed(e.to_string())
+                    PipeError::RequestFailed(crate::tls_provider::describe_send_error(&e))
                 });
             }
         };
@@ -2962,7 +2965,7 @@ impl PipeExecutor {
                 None,
             ))
             .await
-            .map_err(|e| PipeError::RequestFailed(e.to_string()))?;
+            .map_err(|e| PipeError::RequestFailed(crate::tls_provider::describe_send_error(&e)))?;
 
         if !response.status().is_success() {
             let status = response.status();
@@ -3143,7 +3146,7 @@ impl PipeExecutor {
                 None,
             ))
             .await
-            .map_err(|e| PipeError::RequestFailed(e.to_string()))?;
+            .map_err(|e| PipeError::RequestFailed(crate::tls_provider::describe_send_error(&e)))?;
 
         if !response.status().is_success() {
             let status = response.status();
@@ -3308,7 +3311,7 @@ impl PipeExecutor {
                 None,
             ))
             .await
-            .map_err(|e| PipeError::RequestFailed(e.to_string()))?;
+            .map_err(|e| PipeError::RequestFailed(crate::tls_provider::describe_send_error(&e)))?;
 
         if !response.status().is_success() {
             let status = response.status();
@@ -5198,7 +5201,7 @@ impl PipeExecutor {
                                     .request_timeout_seconds
                             ))
                         } else {
-                            PipeError::RequestFailed(e.to_string())
+                            PipeError::RequestFailed(crate::tls_provider::describe_send_error(&e))
                         }
                     })?;
 
@@ -6390,7 +6393,7 @@ impl PipeExecutor {
         );
         let response = tracing::Instrument::instrument(request.send(), provider_span)
             .await
-            .map_err(|e| PipeError::RequestFailed(e.to_string()))?;
+            .map_err(|e| PipeError::RequestFailed(crate::tls_provider::describe_send_error(&e)))?;
         if !response.status().is_success() {
             let status = response.status();
             let error_body: String = response
@@ -7037,7 +7040,7 @@ impl PipeExecutor {
                     if e.is_timeout() {
                         PipeError::RequestTimeout(format!("candidate '{}' exceeded the request deadline", candidate.id))
                     } else {
-                        PipeError::RequestFailed(e.to_string())
+                        PipeError::RequestFailed(crate::tls_provider::describe_send_error(&e))
                     }
                 })?;
             if !response.status().is_success() {

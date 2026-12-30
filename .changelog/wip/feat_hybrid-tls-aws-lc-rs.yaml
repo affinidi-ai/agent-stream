@@ -1,0 +1,30 @@
+branch: feat/hybrid-tls-aws-lc-rs
+changes:
+  added:
+    - timestamp: '2026-12-30T10:00:01.000Z'
+      title: Count inbound TLS handshakes by key exchange and cipher suite
+      description: >-
+        agent_stream_tls_handshakes_total counts each handshake on the https listeners,
+        labelled with the key exchange group, cipher suite, TLS version, whether the key
+        exchange was post-quantum and whether the suite was a fallback (ChaCha20 or
+        AES-128-GCM). Each handshake is also logged at debug with the caller's address.
+  changed: []
+  fixed: []
+  removed: []
+  security:
+    - timestamp: '2026-12-30T10:00:00.000Z'
+      title: Use post-quantum hybrid key exchange and AES-256-GCM for TLS
+      description: >-
+        TLS now runs on the aws-lc-rs provider instead of ring. The https listeners and
+        outbound connections prefer SecP384r1MLKEM1024, then MLKEM1024, then X25519MLKEM768,
+        and still accept X25519, P-256 and P-384. The listeners choose AES-256-GCM whenever
+        the caller offers it and serve ChaCha20 or AES-128-GCM only to a caller that offers
+        nothing stronger. Outbound connections through reqwest, the realtime voice WebSocket
+        and Agent Stream's own TLS clients offer AES-256-GCM-SHA384 only, so a server without
+        it is now refused, and a pipe's upstream error names the suites offered. The reqwest
+        clients share one TLS configuration and the realtime voice dials another, so repeat
+        connections resume the session. mTLS
+        accepts client certificates signed with ML-DSA. The AWS SDK clients, and the
+        connections that use the system OpenSSL (OpenTelemetry over HTTP, email, Pulsar,
+        Kafka, credential status lists), are not covered yet.
+  breaking: []

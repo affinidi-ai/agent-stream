@@ -108,7 +108,7 @@ async fn pinned_client(
         .port_or_known_default()
         .ok_or_else(|| "discovery URL has no usable port".to_string())?;
     let addresses = resolve_once(host, port, policy).await?;
-    reqwest::Client::builder()
+    crate::http_client::shared_tls(reqwest::Client::builder())
         .timeout(TOTAL_TIMEOUT)
         .connect_timeout(CONNECT_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())

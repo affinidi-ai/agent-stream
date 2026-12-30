@@ -197,7 +197,7 @@ impl AffinidiTermsProvider {
     ) -> Result<Self, TermsError> {
         // A fixed-vendor HTTPS endpoint (validated `affinidi_terms_url`), so it
         // keeps honouring an egress proxy rather than resolving DNS itself.
-        let client = reqwest::Client::builder()
+        let client = crate::http_client::shared_tls(reqwest::Client::builder())
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
