@@ -119,7 +119,7 @@ async function storeKey(context: vscode.ExtensionContext, endpoint: string, key:
 }
 
 async function issueKey(gateway: Gateway, interactive: boolean): Promise<IssuedKey | undefined> {
-  const session = await acquireToken(interactive, resolveEntraConfig(bootstrapAuth(gateway.bootstrap)));
+  const session = await acquireToken(interactive, resolveEntraConfig(bootstrapAuth(gateway.endpoint, gateway.bootstrap)));
   if (!session) {
     return undefined;
   }
